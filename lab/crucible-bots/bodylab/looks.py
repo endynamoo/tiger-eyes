@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the bots of people.py wear: five pieces of armour and a shader, made from the name like the rest of a character.
 
-  look(name, kind, cls)       what somebody wears: always the same for a name, in each class something else
-  outfits(here, cls, taken)   what everybody here wears, no two alike
-  how_many(cls, kind)         how many different looks the pools below have in them
+  look(name, kind, cls)           what somebody wears: always the same for a name, in each class something else
+  outfits(here, classes, taken)   what everybody here wears, each in armour of their class, no two alike
+  how_many(cls, kind)             how many different looks the pools below have in them
 
 Every kind has its taste, and draws from its own pools: a sweat an exotic of Year 3 and the armour of the Trials and the Iron Banner, a sherpa
 what drops in the raids, a grinder what the Vanguard, the factions and the strikes give, a casual whatever they picked up on the way.
@@ -572,18 +572,19 @@ def look(name, kind, cls):
 
 
 def alike(one, other):
-    """Would you take one for the other? Four of five pieces the same, or the same colours on two of them or on the same exotic."""
+    """Would you take one for the other? Four of five pieces the same, or the same colours on two of them or on the same exotic. (Never two of different
+    classes: no piece is made for two.)"""
     same = [a for a, b in zip(one[0], other[0]) if a == b]
     return len(same) > 3 or one[1] == other[1] and (len(same) > 1 or not AN_EXOTIC.isdisjoint(same))
 
 
-def outfits(here, cls, taken=()):
-    """{bot: look} for {bot: name}: everybody's own, but whoever looks like somebody before them (or like one of `taken`, the player's) changes the
-    colours, and if that is not enough the rest. Somebody nobody knows is left out; so is everybody of a class that has no pools."""
+def outfits(here, classes, taken=()):
+    """{bot: look} for {bot: name} and {bot: class}: everybody's own, but whoever looks like somebody before them (or like one of `taken`, the player's)
+    changes the colours, and if that is not enough the rest. Somebody nobody knows is left out; so is whoever has a class that has no pools."""
     out, seen = {}, list(taken)
-    for bot, name in sorted(here.items()) if cls in SETS else ():
-        kind = next((kind for kind, names in people.NAMES.items() if name in names), None)
-        if kind is None:
+    for bot, name in sorted(here.items()):
+        cls, kind = classes[bot], next((kind for kind, names in people.NAMES.items() if name in names), None)
+        if kind is None or cls not in SETS:
             continue
         out[bot] = next((way for way in ways(name, kind, cls) if not any(alike(way, s) for s in seen)), look(name, kind, cls))
         seen.append(out[bot])
