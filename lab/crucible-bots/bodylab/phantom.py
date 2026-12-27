@@ -319,8 +319,17 @@ def arm(blob, start, guns):
 
 # The game's own way from a gear list to a body's guns (56578, read in the code at 0x9116DB..0x91171D): 0x912240(player handle, &configuration) reads
 # the player's character data and answers 1; what it made then goes into the player's +0x1660, and a body is armed from there. It leaves the gear
-# out when bit 1 of the player's +0x613 is not set, and a bot's is not.
+# out when bit 1 of the player's +0x613 is not set, and a bot's is not. So the bit is set, but only while the function runs, on the game's own thread:
+# set from out here it stood for a tick or two, and the game empties the character of whoever has it and no card (class 0xFF, no level in the
+# name's box). Two of fifteen bots in the Tower had none, 27 Dec.
 BUILD_CONFIGURATION, CONFIGURATION, HAS_CHARACTER = 0x912240, 0x1098, 0x613
+# f(_, args), args: {u64 first, u64 second, u64 -, u64 where the byte with the bit is, u64 function, u8 its answer, u8 the byte as it was}
+WITH_CHARACTER = (b'\x53\x48\x89\xF3'                                          # push rbx; mov rbx, rsi
+                  b'\x48\x8B\x43\x18\x8A\x08\x88\x4B\x29\x80\x08\x02'            # mov rax, [rbx+0x18]; mov cl, [rax]; mov [rbx+0x29], cl; or byte [rax], 2
+                  b'\x8B\x3B\x48\x8B\x73\x08\xFF\x53\x20\x88\x43\x28'            # mov edi, [rbx]; mov rsi, [rbx+8]; call [rbx+0x20]; mov [rbx+0x28], al
+                  b'\x48\x8B\x4B\x18\x8A\x53\x29\x88\x11'                        # mov rcx, [rbx+0x18]; mov dl, [rbx+0x29]; mov [rcx], dl
+                  b'\x0F\xB6\xC0\x5B\xC3')                                       # movzx eax, al; pop rbx; ret
+WITH_ARGS = 0x1800                   # where they go, behind the configuration
 
 
 def build_own(game, index, say):
@@ -332,12 +341,12 @@ def build_own(game, index, say):
     if not at:
         return None
     p.write(at, p.read(r0 + 0x1660, CONFIGURATION))          # (a whole one to begin with: the game resets it before it fills it)
-    flags = p.read(r1 + HAS_CHARACTER, 1)
-    p.write(r1 + HAS_CHARACTER, bytes([flags[0] | 2]))
-    try:
-        made = call_live(game, BUILD_CONFIGURATION, p.u(r1, 'H') << 16 | index, say, rsi=at) & 0xFF
-    finally:
-        p.write(r1 + HAS_CHARACTER, flags)
+    code = p.alloc(0x1000, code=True)
+    if not code:
+        return None
+    p.write(code, WITH_CHARACTER)
+    p.write(at + WITH_ARGS, struct.pack('<5Q', p.u(r1, 'H') << 16 | index, at, 0, r1 + HAS_CHARACTER, game.base + BUILD_CONFIGURATION) + bytes(8))
+    made = call_live(game, code, 0, say, rsi=at + WITH_ARGS, absolute=True) & 0xFF
     return at if made == 1 and p.u(at, 'I') == p.u(r0 + 0x1660, 'I') else None
 
 

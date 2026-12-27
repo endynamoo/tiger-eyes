@@ -55,7 +55,7 @@ def spread(me, n, world, near=10.0, far=55.0, rng=random):
     import strollers
     ground = strollers.Ground(brain.game_nav(os.path.join(HERE, f'navmesh-{world}.json')).nm, tuple(me), rng)
     out = []
-    for apart in (6.0, 3.0, 0.0):
+    for apart in (6.0, 3.0, 0.5):                   # (the last: any other place, not the same one 0.3 m higher)
         left = [p for p in ground.places if near < math.dist(p, me) < far]
         rng.shuffle(left)
         for p in left:
