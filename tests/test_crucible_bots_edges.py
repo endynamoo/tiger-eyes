@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Bots that don't walk off cliffs, and learn from who did (lab/crucible-bots/bodylab/edges.py, brain.py edge_guard). Offline."""
+import json
 import math
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BODYLAB = Path(__file__).resolve().parents[1] / 'lab' / 'crucible-bots' / 'bodylab'
 sys.path.insert(0, str(BODYLAB))
 try:
     import brain
     import edges
+    import navmesh  # noqa: F401 (brain.py loads it when it needs it)
 finally:
     sys.path.remove(str(BODYLAB))
 
@@ -135,6 +138,49 @@ class Guard(unittest.TestCase):
         self.assertLess(self.run_at_it([(0x20, 1.0), (0x24, 0.0)])[0], 10.0)
         for way, on in ((math.pi / 2, True), (math.pi / 2 + 0.4, True), (0.0, False), (math.pi, False), (-math.pi / 2, False)):
             self.assertEqual(self.b.on_way((0.0, 0.0, 0.0), way, 100.0), on, way)
+
+
+class OffTheMap(unittest.TestCase):
+    """brain.Brain.pit_guard on patrol: the walking map ends at x = 10, and a ravine begins that no ray was asked about."""
+
+    def setUp(self):
+        doc = {'tiles': [{'tag': '1', 'layers': [{'verts': [(-20, -20, 0), (10, -20, 0), (10, 20, 0), (-20, 20, 0)], 'polys': [(0, 1, 2, 3)]}]}], 'bridge': 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'm.json').write_text(json.dumps(doc), encoding='utf-8')
+            nav = brain.GameNav(str(Path(tmp, 'm.json')))
+        for name, value in (('NAV', nav), ('PVE', True), ('PVE_ONLY', True), ('RAID', None)):
+            p = mock.patch.object(brain, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.b = types.SimpleNamespace(yaw=0.0, strafe_sign=1.0, trail=[], i=1)
+        self.guard = types.MethodType(brain.Brain.pit_guard, self.b)
+
+    def go(self, at=(0.0, 0.0), secs=5.0, flags=0):
+        x, y, t = *at, 100.0
+        while t < 100.0 + secs:
+            out = [(0x20, 1.0), (0x24, 0.0), (0x38, 1)]
+            self.guard((x, y, 0.0), out, flags, t)
+            mv = dict(out)
+            x, y, t = x + mv[0x20] * 7.0 / 30, y + mv[0x24] * 7.0 / 30, t + 1 / 30
+            self.b.trail = [*self.b.trail, (t, (x, y))][-60:]
+            if x > 14:
+                break
+        return x
+
+    def test_nobody_goes_straight_ahead_where_the_map_ends(self):
+        self.assertLess(self.go(), 10.5)                              # (a map ends half a metre before the edge)
+        self.assertLess(self.go(flags=brain.JUMP), 10.5, 'nor in a hop')
+
+    def test_after_you_beside_the_map(self):
+        self.b.path_used, self.b.nav_path = ('nav', 1e9), [(14.0, 0.0, 0.0), (30.0, 0.0, 0.0)]
+        self.assertGreater(self.go(), 12.0)
+
+    def test_who_stands_beside_it_already_is_left_alone(self):
+        self.assertGreater(self.go(at=(12.0, 0.0)), 14.0)
+
+    def test_against_players_it_is_as_it_was(self):
+        with mock.patch.object(brain, 'PVE_ONLY', False):
+            self.assertGreater(self.go(), 12.0)
 
 
 if __name__ == '__main__':
