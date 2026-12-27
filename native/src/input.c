@@ -19,6 +19,7 @@
 #include <sys/time.h>
 
 #include "d1.h"
+#include "d1auto.h"
 #include "d1mods.h"
 #include "d1rules.h"
 #include "pad_select.h"
@@ -51,6 +52,7 @@ void d1_input_get(PadState* out) {
     pthread_mutex_lock(&in_lock);
     *out = cur;
     pthread_mutex_unlock(&in_lock);
+    d1_auto_pad(out);
 }
 
 void d1_kbm_get(D1KbmGameplayState* out) {

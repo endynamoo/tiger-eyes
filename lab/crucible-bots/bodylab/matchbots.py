@@ -681,7 +681,7 @@ def main():
     if not once:
         end_leftovers()
     cfg = mod_cfg()
-    pve_on = cfg.get('pve_bots', False) and os.environ.get('CB_NO_PVE_BOTS') != '1'
+    pve_on = (cfg.get('pve_bots', False) or os.environ.get('CB_PVE_BOTS') == '1') and os.environ.get('CB_NO_PVE_BOTS') != '1'
     pve_kinds = set(cfg.get('pve_kinds', ['strike', 'raid', 'arena', 'story', 'patrol']))
     # the skip loads the map but leaves the player on no team, so they never spawn: off
     solo_on = cfg.get('solo_launch', False) and os.environ.get('CB_NO_SOLO_LAUNCH') != '1'

@@ -24,6 +24,7 @@
 
 #include "d1.h"
 #include "d1rules.h"
+#include "ui.h"
 
 #define EB 0x400000ull
 
@@ -86,12 +87,11 @@ static int unit_vec(V3 v) {
 }
 
 // the unit, its transform record and its rigid body; 0 and a reason if any link is missing
-static const char* find(u64* unit_out, u64* tr_out, u64* rb_out) {
-    u64 player, unit, tbase, handles, pe, ents, rb;
+static const char* find_body(u64 player, u64* unit_out, u64* tr_out, u64* rb_out) {
+    u64 unit, tbase, handles, pe, ents, rb;
     u32 uh, th, tstride, peh, owner;
     u8 flag;
     s32 idx, count;
-    if (!local_player(&player)) return "no player (loading?)";
     if (!RD(player + 0x644, uh) || !uh || uh == 0xFFFFFFFF) return "no unit (loading?)";
     if (!object(uh, &unit)) return "the unit's handle is stale";
     if (!RD(unit + 0x2C, th)) return "no transform handle";
@@ -107,10 +107,32 @@ static const char* find(u64* unit_out, u64* tr_out, u64* rb_out) {
     return NULL;
 }
 
+static const char* find(u64* unit_out, u64* tr_out, u64* rb_out) {
+    u64 player;
+    if (!local_player(&player)) return "no player (loading?)";
+    return find_body(player, unit_out, tr_out, rb_out);
+}
+
+// Among the bots of lab/crucible-bots our own player can be marked as they are, and local_player can't say which one it is.
+// Then it is the Guardian at the camera; none within reach of it (third person, waiting to respawn): not known.
+static int at_camera(V3* out) {
+    u64 pool, data, unit, tr, rb;
+    float cam[3], best = 2.5f;
+    int found = 0;
+    if (!d1_camera_place(cam) || !RD(EB + 0x273EA80, pool) || !pool || !RD(pool + 8, data) || !data) return 0;
+    for (u64 i = 0; i < 16; i++) {
+        V3 p;
+        if (find_body(data + i * 0x2AF0, &unit, &tr, &rb) || !RD(rb + 0x1C0, p)) continue;
+        float d = sqrtf((p.x - cam[0]) * (p.x - cam[0]) + (p.y - cam[1]) * (p.y - cam[1]) + (p.z - cam[2]) * (p.z - cam[2]));
+        if (d < best) { best = d; *out = p; found = 1; }
+    }
+    return found;
+}
+
 int d1_player_pos(float pos[3]) {
     u64 unit, tr, rb;
     V3 p;
-    if (find(&unit, &tr, &rb) || !RD(rb + 0x1C0, p)) return 0;
+    if ((find(&unit, &tr, &rb) || !RD(rb + 0x1C0, p)) && !at_camera(&p)) return 0;
     pos[0] = p.x; pos[1] = p.y; pos[2] = p.z;
     return 1;
 }
