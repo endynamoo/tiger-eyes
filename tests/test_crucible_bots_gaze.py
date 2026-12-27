@@ -160,7 +160,7 @@ class InTheBrain(unittest.TestCase):
     """brain.Brain.look_about: the view turns, the walk goes on as it was."""
 
     def setUp(self):
-        for name, value in (('POSES', {}), ('ENEMIES', {}), ('RAID', None), ('SC', {})):
+        for name, value in (('POSES', {}), ('ENEMIES', {}), ('RAID', None), ('SC', {}), ('SPOTTED', {})):
             p = mock.patch.object(brain, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -247,7 +247,7 @@ class InTheBrain(unittest.TestCase):
         hand.leave.assert_called_with(1)
 
     def whom(self, foes, secs=12.0):
-        """Whom it is after, step by step; foes: {name: (place, in sight?)}. The game is asked about its target and the nearest other, as in play."""
+        """Whom it is after, step by step; foes: {name: (place, in sight?)}. The game is asked about its target and one of the others by turns, as in play."""
         out = []
         with mock.patch.object(brain.time, 'time', lambda: self.now), mock.patch.object(self.b, 'careful', return_value=True), \
                 mock.patch.multiple(brain, PVE=True, PVE_ONLY=True, LEASH_M=0, STRIKE_ROUTE=[], FOLLOW=False, name_of=lambda e: ''):
@@ -260,13 +260,17 @@ class InTheBrain(unittest.TestCase):
                     self.b.on_since = self.now
                 out.append(self.b.target and self.b.target[0][1])
                 on = self.b.target and self.b.target[0]
-                for eid in [on] + sorted((e for e in brain.ENEMIES if e != on), key=lambda e: math.dist(brain.ENEMIES[e]['pos'], ME))[:1]:
+                others = sorted(e for e in brain.ENEMIES if e != on)
+                for eid in [on] + others[_ % max(1, len(others)):][:1]:
                     if eid:
                         self.b.los_seen[eid] = (int(foes[eid[1]][1]), self.now)
+                        if foes[eid[1]][1]:
+                            brain.SPOTTED[eid] = self.now
                 self.now += 1 / 30
         return out
 
     def test_behind_walls_it_does_not_go_from_one_to_the_next_and_back(self):
+        brain.SPOTTED.update({('e', k): 1e9 for k in 'abcd'})                     # (somebody has just seen them all)
         out = self.whom({'a': (place(0, 60), False), 'b': (place(80, 64), False), 'c': (place(-90, 66), False), 'd': (place(170, 68), False)})
         self.assertLessEqual(sum(a != b for a, b in zip(out, out[1:])), 6)
 
@@ -275,6 +279,16 @@ class InTheBrain(unittest.TestCase):
         self.whom(foes, 0.5)
         foes['b'] = (place(80, 45), True)
         self.assertEqual(self.whom(foes, 1.0)[-1], 'b')
+
+    def test_nobody_hunts_whom_nobody_has_seen(self):
+        far, below, near = place(0, 60), (1.0, 0.0, -6.0), place(40, 12)
+        for at, seen, hunted in ((far, False, False), (below, False, False), (near, False, True), (far, True, True)):
+            brain.ENEMIES.clear(), brain.SPOTTED.clear(), self.b.los_seen.clear()
+            self.b.target = None
+            self.assertEqual(self.whom({'a': (at, seen)}, 2.0)[-1], 'a' if hunted else None, (at, seen))
+        self.assertIsNone(self.whom({'a': (far, False)}, 13.0)[-1], 'and after a while it is forgotten')
+        self.b.hurt_by = (('e', 'a'), self.now)
+        self.assertEqual(self.whom({'a': (far, False)}, 1.0)[-1], 'a', 'unless he shoots')
 
     def test_a_hit_says_where_from(self):
         """By where the enemy is, or, not knowing that, by the side of the body it lies on."""

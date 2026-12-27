@@ -140,6 +140,8 @@ class World:
         for b, eid in self.asked:
             if eid in self.brain.ENEMIES and self.men[b.i].dead_t is None:
                 b.los_seen[eid] = (0 if crosses(self.men[b.i].pos, self.brain.ENEMIES[eid]['pos']) else 1, self.now)
+                if b.los_seen[eid][0]:
+                    self.brain.SPOTTED[eid] = self.now
                 if b.los_seen[eid][0] and b.target and b.target[0] == eid:
                     b.seen_t = self.now
         self.asked = []
