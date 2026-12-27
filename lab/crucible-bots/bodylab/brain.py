@@ -1430,7 +1430,11 @@ class Brain:
         by_ = getattr(self, 'hurt_by', None)
         by_ = by_[0] if by_ and now - by_[1] < 3.0 else None
         who_ = dict.fromkeys([by_, *self.seen_by(me, now), tgt[0] if tgt else None])
-        return [tuple(ENEMIES[k_]['pos'][:3]) for k_ in who_ if k_ in ENEMIES][:2]
+        out_ = [tuple(ENEMIES[k_]['pos'][:3]) for k_ in who_ if k_ in ENEMIES]
+        at_ = getattr(self, 'hurt_at', None)
+        if at_ and now - at_[1] < 4.0:               # hit by somebody nobody has on the list: away from there first
+            out_.insert(0, tuple(at_[0][:3]))
+        return out_[:2]
 
     def way_out(self, me, threats):
         """Where to go when it breaks off: of the places 8 and 16 m around it that take it away from them, the one the fewest of them
@@ -6241,6 +6245,11 @@ def hit_taken(b_, hit_, by_handle, now, at=None, me=None):
     eid_ = next((k_ for k_, e_ in ENEMIES.items() if e_.get('th') is not None and e_['th'] == by_handle), None)
     if eid_ is not None:
         b_.hurt_by = (eid_, now)
+    elif by_handle:                                  # somebody the list of enemies does not have (28 groups were about, and 11 enemies in it)
+        from_ = b_.pve_taken[-1][4]
+        if from_ is not None and (me is None or math.dist(from_, me[:3]) < 200.0):
+            b_.hurt_at = (from_, now)
+        who_is_it(b_, by_handle, from_, now)
     if me is not None and eid_ is not None and ENEMIES[eid_].get('pos'):
         b_.hit_from(now, me, ENEMIES[eid_]['pos'])
     elif me is not None and at is not None and 0.08 < math.dist(at[:2], me[:2]) < 1.5:       # the side of the body it lies on
@@ -6258,6 +6267,39 @@ def thing_at(g_, handle):
         return got_ if all(math.isfinite(v) and abs(v) < 1e5 for v in got_) else None
     except (OSError, AttributeError, struct.error, TypeError):
         return None
+
+
+STRANGERS = {}             # transform -> what who_is_it found: enemies that hit a bot and are not in ENEMIES
+STRANGERS_MOST = 8         # looked up in a run: each takes a tenth of a second
+
+
+def who_is_it(b_, handle, at, now):
+    """Says once what it is that hits them and is on no list: its object's own tags name it (d1-pkg). Looked up by its transform while it is there."""
+    if handle in STRANGERS or len(STRANGERS) >= STRANGERS_MOST:
+        return
+    STRANGERS[handle] = None
+    try:
+        import goto as gt_
+        p_, table_ = b_.g.p, b_.g.base + gt_.OBJECT_TABLE
+        entries_, mask_ = p_.u(table_ + 8, 'Q'), p_.u(table_ + 0x28, 'i') & 0xFFFFFFFFFFFFFFFF
+        raw_ = p_.read(entries_, 0x2000 * 32)
+        for k_ in range(0x2000):
+            v_ = struct.unpack_from('<Q', raw_, k_ * 32 + 8)[0]
+            o_ = (entries_ + k_ * 32 - (mask_ & v_)) & 0xFFFFFFFFFFFFFFFF
+            if not v_ or o_ == entries_ + k_ * 32:
+                continue
+            try:
+                if p_.u(o_ + 0x2C, 'I') != handle:
+                    continue
+                words_ = struct.unpack('<128I', p_.read(o_, 0x200))
+            except OSError:
+                continue
+            STRANGERS[handle] = [f'{w_:08x}' for w_ in dict.fromkeys(words_) if 0x80800000 <= w_ < 0x81800000][:8]
+            break
+        where_ = ' at (%.0f, %.0f, %.0f)' % tuple(at) if at else ''
+        SAY(f'brains: a stranger hits bot {b_.i}: {handle:#x}{where_}, on no list of enemies; its tags: {STRANGERS[handle] or "no object has it"}')
+    except (OSError, AttributeError, struct.error, TypeError) as e_:
+        SC['stranger_err'] = repr(e_)[:80]
 
 
 def killer_line(b_, at, died):
