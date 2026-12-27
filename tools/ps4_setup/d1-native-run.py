@@ -76,9 +76,9 @@ def settings_text(vr, extra):
 
 
 def guardian_profile(who, session, name, bots=None):
-    """The launch profile for a Guardian made for one run, and for bots; None when the session's own will do. It goes on top of that, in the
+    """The launch profile for a Guardian made for one run, and for bots, on top of the session's own, in the
     same folder."""
-    lines = []
+    lines = ["?D1_MISSION1_SHIP_GRANT=1"]  # whoever has done the first mission and has no ship gets the first one: without, orbit is empty
     if who != "own":
         create = "1" if who == "new" else ""  # empty: the session's geared Guardian is there from the first sign-on
         lines += [f"?D1_STORE_DIR=${{STAGING}}/player-store-{name}", f"?D1_CREATE_IF_NEW={create}"]
@@ -88,8 +88,6 @@ def guardian_profile(who, session, name, bots=None):
         lines += ["?D1_MM_MIN_PLAYERS=1", "?D1_MM_START_WAIT_S=5"]
         if bots == "all":  # enemies on patrol (full-game.env: off until the shared servers have run it), or nobody out there has anything to do
             lines.append("?D1_AH_PUBLIC_AMBIENT=1")
-    if not lines:
-        return None
     base = "session-tower.env" if session == "tower" else "session-base.env"
     return "\n".join([f"@include {base}", "", "[server]", *lines, ""])
 

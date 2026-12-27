@@ -45,7 +45,8 @@ class Settings(unittest.TestCase):
 
 class Guardians(unittest.TestCase):
     def test_the_players_own_save_is_left_alone(self):
-        self.assertIsNone(R.guardian_profile("own", "orbit", "native-1"))
+        own = R.guardian_profile("own", "orbit", "native-1")
+        self.assertEqual(own, "@include session-base.env\n\n[server]\n?D1_MISSION1_SHIP_GRANT=1\n", "a first ship for who has none, and nothing else")
         for who in ("geared", "new"):
             lines = R.guardian_profile(who, "orbit", "native-1").splitlines()
             self.assertIn("?D1_STORE_DIR=${STAGING}/player-store-native-1", lines)
