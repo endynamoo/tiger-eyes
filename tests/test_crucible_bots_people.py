@@ -41,7 +41,8 @@ class Characters(unittest.TestCase):
         self.assertEqual(len(names), len({n.lower() for n in names}))
         for n in names:
             self.assertRegex(n, r'^[A-Za-z][A-Za-z0-9_-]{2,15}$')
-        self.assertGreater(len(names), 11 * 3)       # a full match, and still others the next time
+        self.assertGreaterEqual(len(names), 1000)
+        self.assertTrue(all(len(people.NAMES[kind]) >= 150 for kind in people.KINDS))
 
     def test_somebody_is_always_the_same(self):
         self.assertEqual(people.character('LanternLead', 'sherpa'), people.character('LanternLead', 'sherpa'))
@@ -168,18 +169,42 @@ class Cast(unittest.TestCase):
     def test_a_friend_comes_more_often_sits_with_you_and_stays_closer(self):
         def seen(times):
             r = people.Roster()
+            for p in r.people[:20]:                      # people you have come across
+                p.m['matches'] = 1
             friend = next(p for p in r.people if p.name == 'PatrolPigeon')
-            friend.m['with_you'] = times
+            friend.m.update(with_you=times, matches=max(1, times))
             came = mine = 0
             for seed in range(400):
                 for i, p in r.cast(range(1, 6), two_teams, now=0, rng=random.Random(seed)).items():
                     if p.p is friend:
                         came, mine = came + 1, mine + (i % 2 == 0)
             return came, mine / came, people.Player(friend).follow_m()
+        self.assertIn('PatrolPigeon', [p.name for p in people.Roster().people[:20]])
         stranger, friend = seen(0), seen(20)
         self.assertGreater(friend[0], 1.5 * stranger[0])
         self.assertGreater(friend[1], stranger[1] + 0.2)
         self.assertLess(friend[2], stranger[2])
+
+    def test_old_faces_and_new_ones(self):
+        r, rng, met, share = people.Roster(), random.Random(4), set(), []
+        for evening in range(80):
+            who = r.cast(range(1, 9), lambda i: 0, 'pve', now=evening * 21600, rng=rng)
+            here = {p.p.name for p in who.values()}
+            self.assertEqual(len(here), 8)
+            share.append(len(here & met) / 8)
+            met |= here
+            r.remember(who, lambda i: 0, now=1)
+        self.assertEqual(share[0], 0)
+        self.assertTrue(0.35 < statistics.mean(share[-40:]) < 0.65, 'about half of them you know')
+        self.assertGreater(len(met), 150, 'and there is always somebody new')
+
+    def test_when_you_know_everybody_or_only_a_few_are_left(self):
+        r = people.Roster()
+        for p in r.people:
+            p.m['matches'] = 1
+        self.assertEqual(len(r.cast(range(1, 12), two_teams, rng=random.Random(1))), 11)
+        r.people = r.people[:3]
+        self.assertEqual(len(r.cast(range(1, 12), lambda i: 0, 'pve', rng=random.Random(1))), 3)
 
     def test_a_file_nobody_can_read(self):
         Path(self.file).parent.mkdir()
