@@ -524,11 +524,14 @@ class Brain:
         lo_, hi_ = max(0, f_ - 15), min(len(STRIKE_ROUTE), f_ + 16)
         return min(range(lo_, hi_), key=lambda k_: math.dist(pos[:3], STRIKE_ROUTE[k_][:3]))
 
-    def on_way(self, me, now):
-        """Is it on a way over the map (or your footsteps), which may lead down, or across a gap?"""
+    def on_way(self, me, way, now):
+        """Does this move (its direction) follow a way over the map or your footsteps, which may lead down, or across a gap?"""
         pu_ = getattr(self, 'path_used', None)
         rp_ = getattr(self, 'nav_path' if pu_ and pu_[0] == 'nav' else 'navt_path', None)
-        return bool(rp_) and pu_ is not None and now - pu_[1] < 1.0 and math.dist(rp_[0][:2], me[:2]) < 6.0
+        if not rp_ or pu_ is None or now - pu_[1] >= 1.0:
+            return False
+        far_ = math.dist(rp_[0][:2], me[:2])
+        return far_ < 6.0 and abs(wrap(math.atan2(rp_[0][1] - me[1], rp_[0][0] - me[0]) - way)) < 0.6
 
     def edge_guard(self, me, over, flags, now):
         """Nobody runs, slides or hops off a cliff: what the game's rays say of the ground where this move leads, sideways and backwards too, and
@@ -544,7 +547,7 @@ class Brain:
         yaw_ = mv_.get(0x08, self.yaw)
         way_ = wrap(yaw_ + math.atan2(s_, f_))
         self.edge_dir = (math.cos(way_), math.sin(way_), now)          # (ray_tick asks about the ground there)
-        if self.on_way(me, now):
+        if self.on_way(me, way_, now):
             self.edge_since = None
             return flags
         seen_ = getattr(self, 'ground_ahead', None)
@@ -4938,7 +4941,7 @@ def steps_watch(now):
     if STEPS[0] is None:
         STEPS[0], STEPS_AT[0] = footsteps.Footsteps(os.path.join(HERE, f'walked-{MAP_KEY}.json')), now
     you_ = POSES.get(0)
-    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None)
+    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None, now)
     if now - STEPS_AT[0] > 5.0:
         STEPS_AT[0] = now
         try:
