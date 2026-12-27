@@ -171,6 +171,24 @@ class OffTheMap(unittest.TestCase):
         self.assertLess(self.go(), 10.5)                              # (a map ends half a metre before the edge)
         self.assertLess(self.go(flags=brain.JUMP), 10.5, 'nor in a hop')
 
+    def test_nobody_hops_over_the_edge_in_a_fight(self):
+        """With a body that flies: in the air (lab_gate: faster than 1.5 m/s up or down) no guard holds anybody, so the hop itself is taken back."""
+        for name in ('off_map', 'on_way', 'edge_guard'):
+            setattr(self.b, name, types.MethodType(getattr(brain.Brain, name), self.b))
+        self.b.unstick_until = 0.0
+        x = z = up = 0.0
+        with mock.patch.object(brain, 'RAY_CLIFF', True), mock.patch.object(brain, 'FALLS', [None]):
+            for k in range(600):
+                t, out = 100.0 + k / 30, [(0x20, 1.0), (0x24, 0.0), (0x38, 1)]
+                flags = self.guard((x, 0.0, z), out, brain.JUMP if k % 90 < 9 else 0, t)          # (a hop of 0.3 s every three seconds)
+                flags = self.b.edge_guard((x, 0.0, z), out, flags, t)
+                up = 5.0 if flags & brain.JUMP and z <= 0.0 else up - 10.0 / 30
+                x, z = x + dict(out)[0x20] * 6.0 / 30, max(0.0, z + up / 30)
+                up = up if z > 0.0 else 0.0
+                self.b.air_now = abs(up) > 1.5
+                self.b.trail = [*self.b.trail, (t, (x, 0.0))][-60:]
+        self.assertLess(x, 10.6)
+
     def test_after_you_beside_the_map(self):
         self.b.path_used, self.b.nav_path = ('nav', 1e9), [(14.0, 0.0, 0.0), (30.0, 0.0, 0.0)]
         self.assertGreater(self.go(), 12.0)
