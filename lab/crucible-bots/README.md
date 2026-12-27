@@ -138,6 +138,22 @@ whether they feel right to play with.
 Known gap: some levels hold surfaces the game does not show and one walks through (in The Devils' Lair one closes a door and a staircase). What marks them is not
 found; a part without a texture is left out, that one has one.
 
+## In the Tower (`strollers.py`)
+
+With `people`, 15 of them (`"tower_people"` in `mod.json`) are about in the Tower and the other social places. They walk to somewhere, stop, look round, and turn to you
+when you come up to them; a sweat runs and hops, a casual strolls. Only floor that is connected on foot to where you stand is used.
+Seen in the Tower (56578, d1native on Windows, 27 Dec): 16 with their names, walking about at 60 frames a second. 17 stood there for 12 s; with 18 the game ended itself
+(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they wear what you wear, don't go to the vendors, and don't dance.
+
+## Strangers on patrol (`strollers.Errand`)
+
+With `people`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They have errands of their own
+within 110 m of you, fight what they meet, and come back somewhere else when they die, not beside you. `d1-native-run.py --bots all` turns the patrol enemies on
+(`D1_AH_PUBLIC_AMBIENT`).
+
+You land on a ledge that is not on the walking map. While you stand off the map nobody is put beside you, but on the nearest floor that is on it: in a circle round you
+they fell off the cliff.
+
 ## Bots every player sees (`together.py`)
 
 The bots above live inside one client: nobody else sees them. With `"pve_bots": true` and `"shared_bots": true` in `mod.json`, `matchbots.py` fills strikes, raids,
@@ -442,6 +458,7 @@ a row says otherwise.
 | `bodylab/goto.py`, `bodylab/shot.py`, `bodylab/noafk.py` | Positions, window screenshots, the inactivity kick |
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
 | `bodylab/footsteps.py`, `bodylab/edges.py` | Where you walked; not walking off cliffs |
+| `bodylab/strollers.py` | The people in the Tower and the strangers on patrol |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
 | `bodylab/navmaps.py`, `bodylab/walkmap.py`, `bodylab/navmesh.py` | Walking maps from your packages, from the level, and routes on them |
 | `bodylab/navscan.py` | The nav-data memory scan, where the packages give nothing |

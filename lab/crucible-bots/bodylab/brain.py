@@ -763,6 +763,8 @@ class Brain:
                 you = actions.pose(self.g, 0)
             except OSError:
                 you = None
+            if self.i in ERRANDS:                     # a stranger on patrol goes their own way (strollers.py)
+                return ERRANDS[self.i].goal(time.time(), me, you and you[0])
             if you and math.dist(me[:2], you[0][:2]) > (self.who.follow_m() if self.who else 7.0):
                 return you[0]
             return None
@@ -4967,6 +4969,21 @@ NAV = None
 NAV_WATCH = {'proc': None, 'last': 0.0, 'far_since': None, 'scans': 0, 'polys': None, 'nogain_at': None, 'scan_at': None}
 
 
+ERRANDS = {}            # bot -> strollers.Errand: strangers on patrol, who are not with you
+GROUND = [None, None, 0.0]     # the floor to be reached from where you are: (strollers.Ground, where it was made, when)
+
+
+def errand_spot(near, reach):
+    """A place for a stranger to go to, on floor that hangs together with yours."""
+    you_ = POSES.get(0)
+    if not isinstance(NAV, GameNav) or not you_:
+        return None
+    if GROUND[0] is None or (not GROUND[0].places and time.time() - GROUND[2] > 5.0) or (math.dist(GROUND[1][:2], you_[:2]) > 60.0 and time.time() - GROUND[2] > 10.0) or GROUND[0].nm is not NAV.nm:
+        import strollers
+        GROUND[:] = strollers.Ground(NAV.nm, tuple(you_[:3]), random), tuple(you_[:3]), time.time()
+    return GROUND[0].spot(tuple(near[:3]), reach)
+
+
 FALLS = [None]          # edges.Falls of this world
 STEPS = [None]          # footsteps.Footsteps of this world, where the bots follow you
 
@@ -7455,6 +7472,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         if STRIKE_ROUTE and poses.get(0) is not None and math.dist(p0_[:2], poses[0][:2]) > 60.0:
                             p0_ = poses.get(0)
                             SC['respawn_at_you'] = SC.get('respawn_at_you', 0) + 1
+                        # a stranger: somewhere else, not beside you. And anybody, while you stand off the map (on the ledge you land on
+                        # with a patrol they walked straight off the cliff): on the floor nearest to it
+                        if b.i in ERRANDS or poses.get(0) and not STRIKE_ROUTE and isinstance(NAV, GameNav) and not NAV.nm.locate_all(*poses[0][:3], 3.0, 1):
+                            p0_ = poses.get(0) and errand_spot(poses[0], 60.0)
                         if RAID is not None and p0_ is not None:
                             p0_ = RAID.comes_back(b.i, p0_)            # out there, when it has to open the way home
                         if p0_ is None or NAV is None or not hasattr(NAV, 'near_spot'):

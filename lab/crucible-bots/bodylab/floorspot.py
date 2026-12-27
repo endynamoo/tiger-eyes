@@ -2,7 +2,7 @@
 """Where the bots are put beside you: only where there is floor (at the Oracles' start one of the five was put beside
 the ledge you stand on, fell 26 m and died before the brains had begun). The floor is the world's walking map
 (navmesh-<world>.json, made from your own game files); without one the ring stands as it is."""
-import json, math, os, time
+import json, math, os, random, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDGE, APART, OFF_YOU, STEP = 0.7, 2.0, 1.5, 1.6      # m: floor all round a spot; between two; from you; floor above/below yours (ours)
@@ -47,6 +47,21 @@ def coming(world, n, seconds=90):
     with open(p + '.tmp', 'w', encoding='utf-8') as f:
         json.dump({'t': time.time(), 'until': time.time() + seconds, 'world': world, 'n': n}, f)
     os.replace(p + '.tmp', p)
+
+
+def spread(me, n, world, near=10.0, far=55.0, rng=random):
+    """n places about you, not beside you, on floor you can be walked to from: as people who were there already."""
+    import brain
+    import strollers
+    ground = strollers.Ground(brain.game_nav(os.path.join(HERE, f'navmesh-{world}.json')).nm, tuple(me), rng)
+    out = []
+    for apart in (6.0, 3.0, 0.0):
+        left = [p for p in ground.places if near < math.dist(p, me) < far]
+        rng.shuffle(left)
+        for p in left:
+            if len(out) < n and all(math.dist(p, q) > apart for q in out):
+                out.append([p[0], p[1], p[2] + 0.3])
+    return out
 
 
 def ring(me, n, world, r=3.5):

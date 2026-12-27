@@ -572,7 +572,11 @@ def one_pve(world, kind, h):
     say(f'{kind} {name} on {world}: fireteam of {size}, {n} bot(s); '
         + (f'they lead along your route {route} ({why})' if route else f'they follow you ({why})'))
     env = dict(os.environ, CB_MAP_KEY=world, **({'CB_SHARED_BOTS': '1'} if shared else {}))
-    invite(env, n, 'pve', lambda i: 0)
+    strangers = 0
+    if kind == 'patrol' and PEOPLE and not shared:             # others who are out there, as on a server with people on it
+        strangers = max(0, min(int(cfg.get('patrol_strangers', 9)), 11 - n))      # (brainsrun.py plays 11)
+        env.update(CB_SPREAD='1', CB_WITH_YOU=str(n))
+    invite(env, n + strangers, 'social' if strangers else 'pve', lambda i: 0)
     ensure_mesh(world, world)
     rec = None
     if cfg.get('record_pve', True) and not cfg.get('record') and not recorder_running() \
@@ -587,7 +591,7 @@ def one_pve(world, kind, h):
         except OSError as e:
             say(f'recorder not started ({e})')
     try:
-        rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
+        rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n + strangers}', env=env, timeout=900)
         say(f'bots placed: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
         mend_mesh(world)
         args = ['10800', 'pveonly', 'follow', f'map={world}', 'withyou', 'unlimited', 'nosynth'] + ([f'route={route}'] if route else [])
@@ -596,6 +600,8 @@ def one_pve(world, kind, h):
             args.append(f"leash={cfg.get('arena_leash_m', 30)}")
         elif kind == 'raid':
             args.append(f"leash={cfg.get('raid_leash_m', 40)}")
+        if strangers:
+            args.append('strangers=' + ','.join(str(i) for i in range(n + 1, n + strangers + 1)))
         rc, out = py('brainsrun.py', *args, *PEOPLE, env=env)
         say(ended(rc, out))
     finally:
@@ -612,6 +618,25 @@ def one_pve(world, kind, h):
             except OSError:
                 pass
             say('recorder stopped: your walk is saved in training\\runs')
+
+
+def one_social(world, name):
+    """The Tower and places like it: people who walk about (strollers.py), spread over the place, until you leave."""
+    n = max(0, min(int(mod_cfg().get('tower_people', 15)), int(os.environ.get('CB_MAX_BOTS', '15'))))
+    if n == 0:
+        return
+    end_leftovers()
+    if brains_running():
+        say(f'{name}: another brain run is already going (a lab job?): nobody added')
+        return
+    env = dict(os.environ, CB_MAP_KEY=world, CB_SPREAD='1')
+    invite(env, n, 'social', lambda i: 0)
+    ensure_mesh(world, world)
+    rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
+    say(f'{name} on {world}: {n} people about: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
+    rc, out = py('strollers.py', '10800', str(n), env=env)
+    told = [ln for ln in out.splitlines() if 'strollers:' in ln][-2:]
+    say('they are gone' + (f' ({rc}): {out.strip()[-600:]}' if rc else ': ' + ' | '.join(ln[:300] for ln in told)))
 
 
 WATCHER_FILE = os.path.join(HERE, 'matchbots.pid')
@@ -732,7 +757,16 @@ def main():
             except BaseException as e:  # noqa: BLE001
                 kind = None
                 say(f'{world}: could not tell what kind of activity it is ({e})')
-            if kind in pve_kinds:
+            if kind == 'social' and PEOPLE:
+                time.sleep(5)
+                try:
+                    one_social(world, session.activity_name(world, h_launch))
+                except Exception as e:  # noqa: BLE001
+                    say(f'{world}: nobody came ({e!r})')
+                if once:
+                    return
+                st, world = client()
+            elif kind in pve_kinds:
                 time.sleep(5)
                 try:
                     one_pve(world, kind, h_launch)

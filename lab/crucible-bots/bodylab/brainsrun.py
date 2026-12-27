@@ -212,6 +212,12 @@ if 'people' in sys.argv[2:]:       # each bot is somebody (people.py): a charact
     brain.WHO.update(ROSTER.seat(names) if names else ROSTER.cast(BOTS, brain.team_of, 'pve' if brain.PVE_ONLY else 'pvp'))
     for i, who in sorted(brain.WHO.items()):
         say(f'people: bot {i} is {who}, on {"your" if brain.team_of(i) == brain.team_of(0) else "the other"} side')
+for a_ in sys.argv[2:]:
+    if a_.startswith('strangers=') and ROSTER is not None:       # on patrol: these are not with you (strollers.Errand)
+        import random
+        import strollers
+        brain.ERRANDS.update({i: strollers.Errand(brain.WHO[i], random.Random(), brain.errand_spot) for i in map(int, a_[10:].split(',')) if i in brain.WHO})
+        say('people: strangers about: ' + ', '.join(brain.WHO[i].p.name for i in sorted(brain.ERRANDS)))
 try:
     brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)
 finally:

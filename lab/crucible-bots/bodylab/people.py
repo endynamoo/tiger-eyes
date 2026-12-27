@@ -42,7 +42,8 @@ KINDS = {
 }
 SPREAD = 0.06                    # how much people of one kind differ (standard deviation)
 # how often each kind turns up
-MIX = {'pvp': {'grinder': 3, 'sherpa': 1, 'sweat': 3, 'casual': 3}, 'pve': {'grinder': 5, 'sherpa': 3, 'sweat': 1, 'casual': 2}}
+MIX = {'pvp': {'grinder': 3, 'sherpa': 1, 'sweat': 3, 'casual': 3}, 'pve': {'grinder': 5, 'sherpa': 3, 'sweat': 1, 'casual': 2},
+       'social': {'grinder': 4, 'sherpa': 2, 'sweat': 2, 'casual': 4}}
 
 # What each kind likes to carry: [(primary, special, heavy), ...] by item hash, as the game knows them (ps4/fixtures/56578/items). A sweat has what
 # won in the Crucible, a sherpa what works in a raid, a grinder what dropped, a casual whatever looked nice.

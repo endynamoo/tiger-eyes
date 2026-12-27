@@ -30,7 +30,7 @@ class KindTests(unittest.TestCase):
         self.assertEqual(k('ACTIVITY_TYPE_ARENA'), 'arena')
         self.assertEqual(k('ACTIVITY_TYPE_PVP_MAYHEM_CLASH'), 'crucible')
         self.assertEqual(k('ACTIVITY_TYPE_SPARROW_RACING'), 'racing')
-        self.assertIsNone(k('ACTIVITY_TYPE_SOCIAL'))
+        self.assertEqual(k('ACTIVITY_TYPE_SOCIAL'), 'social')         # (people walk about there; matchbots.py: with `people` only)
         self.assertIsNone(k(None))
 
     def test_unnamed_worlds_go_by_their_name(self):
@@ -43,6 +43,13 @@ class KindTests(unittest.TestCase):
         self.assertEqual(self.s.kind_of('arena_made_up'), 'arena')
         self.assertEqual(self.s.kind_of('mission_made_up'), 'story')
         self.assertIsNone(self.s.kind_of(''))
+
+    def test_places_where_nobody_fights(self):
+        s = load('session')                 # (the test below gives this class's one an empty world table)
+        s.launcher_rows = lambda: {}
+        s.world_table = lambda: [(0, 1, 'Tower', 'ACTIVITY_TYPE_SOCIAL', 'city_tower_x'), (1, 2, 'Efrideet', 'ACTIVITY_TYPE_SOCIAL', 'cinematic_x')]
+        self.assertEqual(s.kind_of('city_tower_x'), 'social')
+        self.assertIsNone(s.kind_of('cinematic_x'))
 
 
 class WatcherTests(unittest.TestCase):

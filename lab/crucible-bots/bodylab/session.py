@@ -10,7 +10,7 @@ update that changes one of them turns a feature off with a message instead of br
                     activity host's own log line 'the client launched activity hash 0x... = index N'
   status(folder)    the servers' Discord status file (details = the activity's name), or {}
   kind_of(world, launched_hash)
-                    'crucible', 'strike', 'raid', 'arena' (Prison of Elders), 'story', 'patrol', 'racing' or None:
+                    'crucible', 'strike', 'raid', 'arena' (Prison of Elders), 'story', 'patrol', 'racing', 'social' or None:
                     from the app's own world table (the game's activity types), then the launcher's list, then the
                     world's name
 Mod only. No local paths: every location comes from mod.json and the app."""
@@ -188,8 +188,10 @@ def kind_of_type(type_):
         return 'arena'                      # Prison of Elders, Challenge of the Elders
     if 'EXPLORE' in t_:
         return 'patrol'
-    if 'CINEMATIC' in t_ or 'CREDITS' in t_ or 'SOCIAL' in t_:
+    if 'CINEMATIC' in t_ or 'CREDITS' in t_:
         return None
+    if 'SOCIAL' in t_:
+        return 'social'                     # the Tower, the Reef, Felwinter Peak, Mercury: nobody fights
     if 'STORY' in t_ or t_.startswith('QUEST'):
         return 'story'
     return None
@@ -198,7 +200,7 @@ def kind_of_type(type_):
 def kind_of(world, launched_hash=None):
     """'crucible', 'strike', 'raid', 'arena', 'story', 'patrol', 'racing' or None for a loaded world: the launched
     activity's own type when its row names this world (or no world), else the types of every activity played there."""
-    if not world:
+    if not world or world.startswith('cine'):   # (a film: one of them has a social activity's type)
         return None
     rows_ = world_table()
     if launched_hash is not None:
@@ -212,7 +214,7 @@ def kind_of(world, launched_hash=None):
     if world.startswith('pvp_'):
         return 'crucible'
     kinds_ = [kind_of_type(r_[3]) for r_ in rows_ if r_[4] == world]
-    for k_ in ('strike', 'raid', 'arena', 'story', 'patrol', 'crucible', 'racing'):
+    for k_ in ('strike', 'raid', 'arena', 'story', 'patrol', 'crucible', 'racing', 'social'):
         if k_ in kinds_:
             return k_
     row_ = launcher_rows().get(world)
