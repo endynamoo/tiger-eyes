@@ -64,6 +64,13 @@ class Falling(unittest.TestCase):
         f.see(1, 0.2, (0.0, 0.0, -200.0))                           # (a body cleared away)
         self.assertIsNone(f.died(1))
 
+    def test_a_file_nobody_can_write_ends_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = edges.Falls(str(Path(tmp, 'no such folder', 'falls.json')))
+            f.see(1, 100.0, (0, 0, 20)), f.see(1, 100.2, (1, 0, 20)), f.see(1, 101.0, (2, 0, 5))
+            self.assertEqual(f.died(1), (1.0, 0.0, 20.0))
+            self.assertEqual(len(f.edges), 1)
+
     def test_the_same_edge_once(self):
         f = edges.Falls()
         self.fall(f)
@@ -119,8 +126,15 @@ class Guard(unittest.TestCase):
 
     def test_a_way_that_leads_down_is_taken(self):
         self.b.path_used, self.b.navt_path = ('navt', 1e9), [(0.0, 0.0, 0.0), (12.0, 0.0, -3.0)]
-        self.b.on_way = lambda me, now: True
+        self.b.on_way = lambda me, way, now: True
         self.assertGreater(self.run_at_it([(0x20, 1.0), (0x24, 0.0)])[0], 10.0)
+
+    def test_a_way_that_leads_elsewhere_is_no_leave_to_fall(self):
+        self.b.path_used = ('navt', 1e9)
+        self.b.navt_path = [(0.0, 4.0, 0.0), (0.0, 30.0, 0.0)]         # its way leads along y, the fight pushes it along x
+        self.assertLess(self.run_at_it([(0x20, 1.0), (0x24, 0.0)])[0], 10.0)
+        for way, on in ((math.pi / 2, True), (math.pi / 2 + 0.4, True), (0.0, False), (math.pi, False), (-math.pi / 2, False)):
+            self.assertEqual(self.b.on_way((0.0, 0.0, 0.0), way, 100.0), on, way)
 
 
 if __name__ == '__main__':
