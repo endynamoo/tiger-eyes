@@ -27,6 +27,7 @@
 #include "vk_int.h"
 #include "d1mods.h"
 #include "d1pacer.h"
+#include "d1xr.h"
 #include "fsr.h"
 #include "geo_slots.h"
 #include "settings.h"
@@ -59,6 +60,7 @@ static struct {
     VkSemaphore sc_done[8];
     u32 sc_n;
     int srgb;
+    int sc_src;  // the window's images can be copied from
     VkPresentModeKHR present_mode;
     u64 next_acquire_rebuild;
     int acquire_stalled;  // the current stall is logged
@@ -146,6 +148,7 @@ static int shot_every(void) {
 static int make_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
     CK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps));
+    vk.sc_src = !!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == 0xFFFFFFFF) {  // Wayland: the window's size is ours to pick, so follow it
         u32 w = 1280, h = 720;
@@ -1193,7 +1196,7 @@ static int dev_init(void) {
     if (!nwext || strcmp(wext[0], "VK_KHR_surface")) { d1_log("[vk] this Vulkan has no window surfaces"); return -1; }
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "Destiny (d1native)", 1, "d1native", 1, VK_API_VERSION_1_3};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, nwext, wext};
-    CK(vkCreateInstance(&ici, NULL, &vk.inst));
+    if (!d1_xr_create_instance(gipa, &ici, &vk.inst)) CK(vkCreateInstance(&ici, NULL, &vk.inst));
 #define X(n) n = (PFN_##n)gipa(vk.inst, #n);
     FUNCS(X)
 #undef X
@@ -1204,6 +1207,7 @@ static int dev_init(void) {
     VkResult er = vkEnumeratePhysicalDevices(vk.inst, &npd, pds);
     if (er < 0) { d1_log("[vk] vkEnumeratePhysicalDevices failed: %d", er); return -1; }
     int best = -1, best_score = -1;
+    VkPhysicalDevice headset = d1_xr_physical(vk.inst);  // D1_VR=1: the picture has to be made on the headset's card
     for (u32 i = 0; i < npd; i++) {
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(pds[i], &p);
@@ -1217,10 +1221,12 @@ static int dev_init(void) {
         }
         int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
         if (getenv("D1_VK_DEVICE") && strstr(p.deviceName, getenv("D1_VK_DEVICE"))) score = 100;
+        if (headset && pds[i] == headset) score = 1000;
         if (score > best_score) { best_score = score; best = (int)i; }
     }
     if (best < 0) { d1_log("[vk] no usable Vulkan device"); return -1; }
     vk.pd = pds[best];
+    if (headset && vk.pd != headset) d1_xr_off("the headset's graphics card can't run the game's renderer");
     VkPhysicalDeviceSubgroupProperties sgp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT, &sgp};
     VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hostp};
@@ -1316,7 +1322,7 @@ static int dev_init(void) {
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, vk.qfam, 1, &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &en, 0, 1, &qci, 0, NULL, ndext, dext, NULL};
-    CK(vkCreateDevice(vk.pd, &dci, NULL, &vk.dev));
+    if (!d1_xr_create_device(gipa, vk.pd, &dci, &vk.dev)) CK(vkCreateDevice(vk.pd, &dci, NULL, &vk.dev));
     // the device's own functions, without the loader's step in between
     PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(vk.inst, "vkGetDeviceProcAddr");
 #define X(n) { PFN_vkVoidFunction f = gdpa && device_level(#n) ? gdpa(vk.dev, #n) : NULL; if (f) n = (PFN_##n)f; }
@@ -1422,6 +1428,8 @@ int d1_vk_init(void* window) {
         d1_log("[vk] Vulkan setup failed; the game keeps running without a picture (D1_GPU=null for the info screen)");
         return -1;
     }
+    if (!vk.sc_src || vk.srgb) d1_xr_off("this window's picture can't be copied");
+    d1_xr_start(vk.inst, vk.pd, vk.dev, vk.qfam);
     // Map the Wayland surface before handing exclusive use of the swapchain
     // and its acquire semaphores to the video thread.
     present_frame(0, 0, 0, 0, NULL);
@@ -2275,6 +2283,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
         barrier(cb, sc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     }
+    int in_headset = d1_xr_record(cb, sc, vk.sc_extent);
     shot_record(cb, f, sc);
     barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     vkEndCommandBuffer(cb);
@@ -2283,6 +2292,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &vk.acquired[f], &ws, 1, &cb, 1, &vk.sc_done[idx]};
     r = vkQueueSubmit(vk.q, 1, &si, vk.fence[f]);
     if (r) d1_gpu_gone("submitting the picture for the screen", r);  // its fence would never signal
+    if (in_headset) d1_xr_submitted();
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &vk.sc_done[idx], 1, &vk.sc, &idx, NULL};
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);

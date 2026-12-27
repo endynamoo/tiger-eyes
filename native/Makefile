@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1discord.c
+SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -339,6 +339,8 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
+build/check/xr_screen_test$(CHECK_SUFFIX): src/d1xr.c src/d1xr.h src/vk_int.h src/d1.h
+build/check/xr_screen_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
 build/check/net_bind_test: src/hle_net.c src/d1.h src/d1_moved.h
 build/check/net_moved_test$(CHECK_SUFFIX): src/d1_moved.h
 build/check/net_bind_test: CHECK_LIBS := -pthread -ldl
