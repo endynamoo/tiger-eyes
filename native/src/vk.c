@@ -2216,6 +2216,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
     VkBuffer gb;
     u64 goff;
     int shown = 0;
+    D1XrPicture seen = {.win = sc, .win_size = vk.sc_extent, .pic = sc, .w = vk.sc_extent.width, .h = vk.sc_extent.height};
     VkImage drawn = VK_NULL_HANDLE;
     VkImageView drawn_view = VK_NULL_HANDLE;
     u32 dw_, dh_;
@@ -2249,6 +2250,10 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
         u32 dw = W, dh = (u32)((u64)W * h / w);
         if (dh > H) { dh = H; dw = (u32)((u64)H * w / h); }
         s32 x0 = (s32)(W - dw) / 2, y0 = (s32)(H - dh) / 2;
+        // stereo takes the game's picture itself where there is one ready to copy, else its part of the window
+        seen.tag = timing ? timing->tag : 0;
+        seen.x = x0; seen.y = y0; seen.w = dw; seen.h = dh;
+        if (gamma == 1.0f) { seen.pic = src; seen.layout = src_layout; seen.x = seen.y = 0; seen.w = w; seen.h = h; }
         VkClearColorValue black = {{0, 0, 0, 1}};
         VkImageSubresourceRange rr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
@@ -2283,7 +2288,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
         barrier(cb, sc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     }
-    int in_headset = d1_xr_record(cb, sc, vk.sc_extent);
+    int in_headset = d1_xr_record(cb, &seen);
     shot_record(cb, f, sc);
     barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     vkEndCommandBuffer(cb);

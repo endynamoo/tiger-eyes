@@ -56,6 +56,7 @@
 #include <time.h>
 
 #include "d1.h"
+#include "d1vr.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -107,6 +108,8 @@ static float g_dx, g_dy;
 static float g_in_flight_yaw, g_in_flight_pitch;  // Stage 2: consumed by on_look, awaiting camera tick snapshot
 // Bumped whenever the look state changes: a camera sample older than that is not refreshed.
 static u64 g_mouse_generation;
+static float g_vr_ref;     // D1_VR=2: the head's yaw the aim has followed so far (with the in-flight angles, under g_mm)
+static int g_vr_have_ref;
 static float g_zoom_yaw = 1.0f, g_zoom_pitch = 1.0f;
 static int g_last_aiming;
 static u64 g_cursor_ms;       // last frame the active menu cursor update ran
@@ -202,7 +205,10 @@ int d1_mouse_in_sword(void) {
     return (ctx & D1_VEH_CTX_MASK) == 0 && (ctx & D1_SWORD_CTX_MASK) != 0;
 }
 
+static int look_on(void) { return g_set.mouse || d1_vr_on(); }  // D1_VR=2 turns the aim through the mouse's path
+
 static int kbm_active(void) {
+    if (d1_vr_on()) return 1;  // no stick aids, no recentring: the head aims
     return g_set.mouse && d1_input_active_device() == D1_INPUT_DEV_KBM;
 }
 
@@ -392,7 +398,7 @@ void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset
 int d1_mouse_look_active(void) {
     u64 now = now_ms();
     u64 look_t = __atomic_load_n(&g_last_look_ms, __ATOMIC_RELAXED);
-    return g_native_look_ok && g_set.mouse && !d1_mouse_menu() && look_t && (now - look_t < 150);
+    return g_native_look_ok && look_on() && !d1_mouse_menu() && look_t && (now - look_t < 150);
 }
 
 static int sample_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
@@ -432,6 +438,18 @@ u64 d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight
     *active_out = sample_angles(pend_yaw, pend_pitch, in_flight_yaw, in_flight_pitch, &generation, 0);
     if (!*active_out) *pend_yaw = *pend_pitch = *in_flight_yaw = *in_flight_pitch = 0.0f;
     return generation;
+}
+
+// D1_VR=2: the yaw not in the camera yet, and the head's yaw the aim has followed, read together: apart, a look pass in
+// between would turn the picture for one frame.
+void d1_mouse_vr_angles(float* late_yaw, float* ref_yaw) {
+    int active = d1_mouse_look_active();
+    pthread_mutex_lock(&g_mm);
+    float dx = g_dx < -16384.0f ? -16384.0f : g_dx > 16384.0f ? 16384.0f : g_dx;
+    float sens = g_set.mouse ? g_set.look_sens * (g_last_aiming ? g_set.ads_mult : 1.0f) : 0.0f;
+    *late_yaw = active ? g_in_flight_yaw - dx * k_rad_per_count * sens * g_zoom_yaw : 0.0f;
+    *ref_yaw = g_vr_ref;
+    pthread_mutex_unlock(&g_mm);
 }
 
 // Replace the whole prediction, including reversals to zero. Neither read
@@ -1133,7 +1151,7 @@ static void on_look(u64* r, float* x) {
     tl_lp.zoom_frame = 0;
     tl_lp.zoom_seen = 0;
 
-    if (!g_set.mouse || d1_mouse_menu()) {
+    if (!look_on() || d1_mouse_menu()) {
         clear_motion();
         return;
     }
@@ -1145,16 +1163,24 @@ static void on_look(u64* r, float* x) {
     int aiming = !d1_mouse_in_vehicle() && !d1_mouse_in_sword() && (((const u8*)r13)[2] != 0);
     tl_lp.zoom_frame = rbp;
 
+    // D1_VR=2: the head's turn since the last pass, and the stick's, which this path would otherwise skip.
+    PadState pad;
+    d1_input_get(&pad);
+
     // Drain Stage 1 counts and book Stage 2 in-flight angles atomically under g_mm so Phase 4
     // late-latch never observes a gap or double-count between Stage 1 and Stage 2.
     pthread_mutex_lock(&g_mm);
     g_mouse_generation++;
     float dx = g_dx, dy = g_dy;
     g_dx = g_dy = 0.0f;
+    if (!g_set.mouse) dx = dy = 0.0f;
     g_last_aiming = aiming;
     float est_zy = g_zoom_yaw, est_zp = g_zoom_pitch;
+    float vr_ref = g_vr_ref;
+    D1VrLook vr;
+    int vr_look = d1_vr_look(g_vr_have_ref, &vr_ref, d1_vr_game_pitch() + g_in_flight_pitch, dt, ((float)pad.rx - 127.5f) / 127.5f, &vr);
 
-    if (dx == 0.0f && dy == 0.0f) {
+    if (dx == 0.0f && dy == 0.0f && !vr_look) {
         pthread_mutex_unlock(&g_mm);
         return;  // idle mouse leaves controller stick look completely untouched
     }
@@ -1171,6 +1197,12 @@ static void on_look(u64* r, float* x) {
     float target_yaw_rad = -dx * rad;
     float target_pitch_in = (g_set.invert_y ? -dy : dy) * rad;        // input-record sign (+ = down)
     float target_pitch_geom = (g_set.invert_y ? dy : -dy) * rad;      // world elevation sign (+ = up)
+    if (vr_look) {  // the engine scales look by the weapon's zoom; a head turns as far as it turns
+        float zy = est_zy > 0.05f ? est_zy : 1.0f, zp = est_zp > 0.05f ? est_zp : 1.0f;
+        target_yaw_rad += (vr.head + vr.turn) / zy;
+        target_pitch_geom = vr.pitch / zp;  // the mouse turns the body, and leaves up and down to the neck
+        target_pitch_in = -target_pitch_geom;
+    }
 
     int yaw_ok = isfinite(rates[0]) && fabsf(rates[0]) > 1e-4f;
     int pitch_ok = isfinite(rates[1]) && fabsf(rates[1]) > 1e-4f;
@@ -1186,6 +1218,10 @@ static void on_look(u64* r, float* x) {
 
     g_in_flight_yaw += raw_yaw * est_zy;
     g_in_flight_pitch += raw_pitch * est_zp;
+    if (vr_look && (yaw_ok || !g_vr_have_ref)) {
+        g_vr_ref = vr_ref + (yaw_ok ? vr.head : 0.0f);
+        g_vr_have_ref = 1;
+    }
     pthread_mutex_unlock(&g_mm);
 
     if (g_native_look_ok) {
@@ -1261,7 +1297,7 @@ static void on_assist(u64* r, float* x) {
         if (!tl_lp.zoom_seen) update_zoom_estimate(1.0f, 1.0f);
         tl_lp.zoom_frame = 0;
     }
-    if (!g_set.mouse || d1_mouse_menu()) return;
+    if (!look_on() || d1_mouse_menu()) return;
     u64 input = 0;
     memcpy(&input, (const void*)(rbp - 0x348), 8);
     if (input != EB + VA_PLAYER0_INPUT) return;
@@ -1282,7 +1318,7 @@ static void on_recoil_offset(u64* r, float* x) {
     u64 rbp = r[11], r15 = r[1];
     int override_pass = tl_lp.mouse_frame != 0 && tl_lp.mouse_frame == rbp;
     tl_lp.mouse_frame = 0;
-    if (!override_pass || !g_set.mouse || d1_mouse_menu()) return;
+    if (!override_pass || !look_on() || d1_mouse_menu()) return;
     u64 look_rec = 0, input_rec = 0;
     memcpy(&look_rec, (const void*)(rbp - 0x330), 8);
     memcpy(&input_rec, (const void*)(rbp - 0x340), 8);

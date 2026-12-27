@@ -114,11 +114,13 @@ int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
 int d1_render_cap(void);            // host render limit, zero when uncapped or coupled
 int d1_interp_boot(void);           // d1interp.c: decoupled fixed-sim + interpolated render
 int d1_interp_enabled(void);
+int d1_interp_flips(void);          // d1interp.c: flips can be matched to their view (stereo, d1vr.c)
 void d1_cloth_tick_boot(void);      // d1interp.c: the cloth step without interpolation
 void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset_only); // d1mouse.c: Phase 4 late-latch
 #include "input_timing.h"
 int d1_mouse_look_active(void);
 // Returns the look state's generation, which d1_mouse_refresh_angles checks.
+void d1_mouse_vr_angles(float* late_yaw, float* ref_yaw);  // d1mouse.c: for d1_vr_view
 u64 d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
                                     float* in_flight_pitch, int* active_out);
 int d1_mouse_refresh_angles(u64 generation, float* yaw, float* pitch);
@@ -141,7 +143,7 @@ int d1_mouse_vehicle_ctx(void);
 int d1_mouse_in_vehicle(void);
 int d1_mouse_in_sword(void);
 void d1_mouse_focus_lost(void);
-void d1_flip_submitted(u64 dcb_array, u64 gnm_ns);  // for late extraction
+u32 d1_flip_submitted(u64 dcb_array, u64 gnm_ns);  // for late extraction; returns the frame's eye tag (d1vr.h) or 0
 #ifdef __linux__
 void d1_submit_irq(void);
 void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value);

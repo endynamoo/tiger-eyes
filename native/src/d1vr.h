@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: head tracking and stereo (D1_VR=2), between the game's camera (d1interp.c, d1mouse.c, d1rate.c) and
+// the headset (d1xr.c). See d1vr.c for how the two eyes are made.
+//
+// OpenXR's axes: x right, y up, -z ahead, metres. The game's: z up, right-handed, x ahead at yaw 0.
+#pragma once
+#include "d1.h"
+
+typedef struct { float pos[3], q[4]; } D1VrPose;                    // OpenXR's axes; q is xyzw
+typedef struct { D1VrPose eye[2]; float tan[2][4]; } D1VrHead;       // left, right; tan: left, right, up, down (left and down negative)
+typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov; } D1VrCam;  // the game's axes and its own unit of angle
+
+// The headset (d1xr.c). 1: it is on and tracked; where its eyes will be when a frame begun now is seen.
+typedef int (*D1VrSource)(D1VrHead* out);
+void d1_vr_source(D1VrSource head);
+
+int d1_vr_wanted(void);        // D1_VR=2
+void d1_vr_ready(int clock);   // the hooks are in; clock: time can be held between the eyes
+int d1_vr_on(void);            // wanted, and the hooks are in
+
+// The view build of one frame (d1interp.c), after interpolation. game: the camera the game would draw; late_yaw: look the
+// simulation has taken or will take that isn't in it yet; ref_yaw: the head's yaw the aim has followed so far (d1mouse.c).
+// Turns *game into one eye's camera. *aim: where the head faces, for the weapon; shift: what moves the weapon, stored
+// relative to the eye, from the middle of the head to this eye.
+// The frame's tag, or 0: not a stereo frame, and nothing is changed.
+u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D1VrCam* aim, float shift[3]);
+// After a first-person view is built with this field of view: its projection matrix. Nothing is drawn in stereo
+// until one has made sense.
+void d1_vr_projection(u32 tag, float fov, const float m[16]);
+void d1_vr_recenter(void);     // the player recentred in the headset's own menu
+
+// The frame's elapsed seconds (d1rate.c): held still between the eyes of a pair, and given back after it.
+float d1_vr_clock(float dt);
+
+// Which frame a flip shows. packet: at the view build, and when the world is flipped; record: the flip's own.
+void d1_vr_packet(u64 packet, u32 tag);
+void d1_vr_record(u64 record, u64 packet);
+u32 d1_vr_flip(u64 record);
+
+// Aim follows the head (d1mouse.c), once a look pass: what to add to the look angles, radians, left and up positive.
+// ref_yaw: as above, the caller's to keep: head is what it moves by. turn: the stick's. 0: no headset, nothing to add.
+typedef struct { float head, turn, pitch; } D1VrLook;
+int d1_vr_look(int have_ref, float* ref_yaw, float game_pitch, float dt, float stick_x, D1VrLook* out);
+void d1_vr_set_pitch(float pitch);  // of the latest simulated camera
+float d1_vr_game_pitch(void);
+
+static inline int d1_vr_eye(u32 tag) { return (int)(tag & 1u); }       // 0 left, 1 right
+static inline u32 d1_vr_pair(u32 tag) { return tag >> 1; }             // from 1
+// The poses and the picture's half angles (tangents: across, up) a pair was drawn with, and when its head pose was taken
+// (CLOCK_MONOTONIC). 0: too old, or never complete.
+int d1_vr_drawn(u32 pair, D1VrPose eye[2], float half[2], u64* ns);
+float d1_vr_env(const char* name, float def, float lo, float hi);  // a number from the environment, checked
