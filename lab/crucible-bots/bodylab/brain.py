@@ -1381,6 +1381,15 @@ class Brain:
         Not in a raid (raid.py says who hides, and measured that hiding costs lives there), and never against players."""
         return PVE and PVE_ONLY and PVE_CARE and not (RAID is not None and RAID.on)
 
+    def stays(self, on, other, me):
+        """Does it stay on whom it has just chosen (for STAY_S), though this one looks better now? Not when that one stands at its throat, or is in sight
+        and its own is not."""
+        now_ = time.time()
+        if now_ - getattr(self, 'on_since', 0.0) >= STAY_S or math.dist(me[:2], other[1][:2]) < THROAT_M:
+            return False
+        sees_ = lambda e_: bool((v_ := self.los_seen.get(e_[0])) and v_[0] != 0 and now_ - v_[1] < 1.0)
+        return sees_(on) or not sees_(other)
+
     def in_sight(self, eid, now):
         """Does the game say this one is in sight? One it was not asked about yet is not: hidden_ in step() takes him for seen, and
         with a new target every third of a second the bots were 'fighting' two thirds of their time, a wall in between."""
@@ -1754,7 +1763,7 @@ class Brain:
             SC['raid_rush'] = SC.get('raid_rush', 0) + 1
             return None, 1e9
         route_free_ = bool(STRIKE_ROUTE) and not script_waiting()
-        rank_ = []
+        rank_, kept_ = [], None
         for eid, e in (list(ENEMIES.items()) if PVE else []):
             if time.time() < self.blocked.get(eid, 0) or time.time() < INVULN.get(eid, 0):
                 continue
@@ -1820,8 +1829,6 @@ class Brain:
             on_it_ = self.target is not None and self.target[0] == eid
             if on_it_:
                 d -= STAY_M            # the crosshair takes its time to come round: no change for a few metres
-                if raid_d_ is None and time.time() - getattr(self, 'on_since', 0.0) < STAY_S:
-                    d -= STAY_NEW_M    # and none at all, nearly, before it has even got there (three changes a second, seen on patrol)
                 # (they changed their targets once a second, most of them without a shot:) the one it is hitting it finishes, unless somebody
                 # stands at its throat
                 if v_ and v_[0] and time.time() - getattr(self, 'last_dmg', (None, 0.0))[1] < 2.5 and self.last_dmg[0] == eid:
@@ -1834,7 +1841,9 @@ class Brain:
                 full_ = ENEMY_MAXH.get(e['type'], 0.0)
                 if full_ > 0.0 and max(0.0, po_[0] - po_[2]) < 0.5 * full_ and po_[1] - po_[3] <= 1.0:
                     d -= 6.0
-            if v_ and time.time() - v_[1] < (1.0 if v_[0] or raid_d_ is None else 3.0):      # (in the raid: behind a wall counts for 3 s)
+            # (behind a wall counts for longer: the game is only asked about its target and the two nearest, so with 1 s for both a bot went from one
+            # behind a wall to the next and back, as the word on each ran out, twice a second)
+            if v_ and time.time() - v_[1] < (1.0 if v_[0] else 3.0 if raid_d_ is not None else HIDDEN_S if self.careful() else 1.0):
                 if v_[0] == 0 and on_it_ and time.time() - getattr(self, 'seen_t', 0.0) < 0.5:
                     d -= 25.0          # (a leg, a post, another Vex in between: it is there again in a moment)
                 elif v_[0] == 0:
@@ -1852,8 +1861,12 @@ class Brain:
             # boss, the Walker, the guards) is 15 m more attractive than one it is not
             if e.get('wanted'):
                 d -= 15.0
+            if on_it_:
+                kept_ = (eid, enemy_now(e)), d
             if d < bd and (d < 60 or PVE_ONLY):
                 best, bd = (eid, enemy_now(e)), d
+        if kept_ and best and best[0] != kept_[0][0] and self.careful() and self.stays(kept_[0], best, me):
+            best, bd = kept_
         self.raid_rank = sorted(rank_, key=lambda r_: r_[0])[:4]
         for j in (range(12) if not PVE_ONLY else ()):
             if j == self.i or team_of(j) == self.team or (j == 0 and SPARE_YOU):
@@ -2320,6 +2333,8 @@ class Brain:
         if now < self.unstick_until and not (STREAMER and in_sight_):
             want = self.unstick_yaw          # (15:10 audit: never while a target is in sight - it turned bots away mid-fight)
         self._aims = bool(tgt), in_sight_
+        if tgt and self.careful():               # (on patrol: one the game was not asked about is not in sight, and one behind a wall is not stared at)
+            self._aims = (now - getattr(self, 'seen_last_t', -99.0) < WATCH_S,) * 2
         err = wrap(want - self.yaw)
         y_prev = self.yaw
         # 22:15 pro: track a moving target by its bearing rate (feed-forward), not only by the error left over, and turn
@@ -5500,7 +5515,9 @@ GOD_EYE, GOD_AIM_Z, GOD_LEAD, GOD_FWD = [EYE_STAND], float(os.environ.get('CB_GO
 GOD_FWD = float(os.environ.get('CB_GOD_FWD', GOD_FWD))   # A/B the eye point ahead of the head
 SELFHIT = []   # self-hit samples (see the damage loop)
 STAY_HIT_M = float(os.environ.get('CB_STAY_HIT_M', '14'))      # and so much more while its shots are hitting him
-STAY_S, STAY_NEW_M = 1.5, 20.0      # s, m: whom it has just chosen it does not leave so soon
+STAY_S, THROAT_M = 2.0, 8.0         # s: whom it has just chosen it does not leave so soon (Brain.stays); m: unless another one stands so near
+HIDDEN_S = 6.0                      # s: so long it counts that an enemy was behind a wall
+WATCH_S = 2.5                       # s: so long it watches where an enemy went out of sight; then it looks where it goes, and not at a wall
 STAY_M = float(os.environ.get('CB_STAY_M', '8'))      # m another AI enemy must be better by than the one a bot is on
 AIMLOG = [None, 0]      # the open trace of the aim (brainsrun.py opens it) and its lines
 BAD_PA = {}     # (body part's address, enemy) -> when it read as no real point (the transform is aimed at instead)

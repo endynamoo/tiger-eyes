@@ -69,7 +69,7 @@ class Gaze:
         """They stand somewhere. things: what there is to look at now."""
         by = {t.key: t for t in things}
         towards = lambda t: math.atan2(t.at[1] - me[1], t.at[0] - me[0])
-        if self.focus and (self.focus not in by or now >= self.until):
+        if self.focus is not None and (self.focus not in by or now >= self.until):      # (0 is somebody: you)
             self.seen[self.focus] = now + BORED_S * self.rng.uniform(0.6, 1.4)
             self.focus = None
         best = None
@@ -87,7 +87,7 @@ class Gaze:
             self.focus, self.until = t.key, now + self.rng.uniform(*t.hold)
             if abs(wrap(towards(t) - self.rest)) > GLANCE:
                 self.rest = towards(t)               # the body goes with it
-        if self.focus:
+        if self.focus is not None:
             self.want = towards(by[self.focus])
             self.how = 'turn' if abs(wrap(self.want - self.yaw)) > GLANCE else 'glance'
         else:
