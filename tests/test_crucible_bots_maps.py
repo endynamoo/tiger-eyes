@@ -1,16 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The bots' walking maps: which packages a world's is in (navmaps.py), and one made from a level (walkmap.py). Offline, on made-up levels and packages."""
+import concurrent.futures
+import contextlib
+import gc
+import io
 import json
 import math
+import os
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BODYLAB = Path(__file__).resolve().parents[1] / 'lab' / 'crucible-bots' / 'bodylab'
 sys.path.insert(0, str(BODYLAB))
 try:
+    import brain
     import navmaps
     import navmesh
     try:
@@ -20,6 +27,98 @@ try:
         np = None
 finally:
     sys.path.remove(str(BODYLAB))
+
+
+class Tries(unittest.TestCase):
+    """navmaps.once: what the watcher asks for at the start of every match without a map."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.clock, self.made = 0.0, []
+        for what, name, value in ((navmaps, 'HERE', folder.name), (navmaps.time, 'monotonic', lambda: self.clock), (navmaps, 'main', self.main)):
+            p = mock.patch.object(what, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def main(self, world, key):
+        self.made.append(key)
+        self.assertTrue(list(self.folder.glob('*.mending')), 'nobody else begins meanwhile')
+        self.clock += self.takes
+        if isinstance(self.gives, BaseException):
+            raise self.gives
+        return self.gives
+
+    def matches(self, n, takes, gives=1, spawns=0):
+        """How often a map is really tried for in that many matches."""
+        self.takes, self.gives, self.made = takes, gives, []
+        (self.folder / 'spawnmap.json').write_text(json.dumps({'x': {'spawns': [[0, 0, 0, 1]] * spawns}}), encoding='utf-8')
+        for _ in range(n):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    navmaps.once('x', 'x')
+            except type(gives):
+                pass
+        self.assertEqual(list(self.folder.glob('*.mending')), [])
+        return len(self.made)
+
+    def test_what_took_long_and_gave_nothing_is_not_done_at_every_match(self):
+        self.assertEqual(self.matches(3, takes=200), 1)
+
+    def test_nor_what_went_wrong_after_a_while(self):
+        self.assertEqual(self.matches(3, takes=200, gives=MemoryError()), 1)
+
+    def test_what_fails_at_once_may_be_done_again(self):
+        self.assertEqual(self.matches(3, takes=1), 3)
+        self.assertEqual(self.matches(3, takes=1, gives=FileNotFoundError('d1-oracle')), 3)
+
+    def test_another_try_when_more_is_known(self):
+        self.assertEqual([self.matches(2, takes=200, spawns=n) for n in (0, 1, 2, 3, 4, 7, 8, 9)], [1, 0, 1, 0, 1, 0, 1, 0])
+
+    def test_one_at_a_time(self):
+        (self.folder / 'navmesh-x.mending').write_text('1', encoding='utf-8')
+        self.takes, self.gives = 1, 0
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(navmaps.once('x', 'x'), 1)
+        self.assertIn('being made already', said.getvalue())
+        self.assertEqual(self.made, [])
+
+    def test_the_spawn_points_of_rusted_lands_are_under_its_old_key(self):
+        (self.folder / 'spawnmap.json').write_text('{"default": {"spawns": [[1, 2, 3, 0]]}}', encoding='utf-8')
+        self.assertEqual(navmaps.learned('factory'), [(1, 2, 3)])
+        self.assertEqual(navmaps.learned('pvp_x'), [])
+
+
+class WhilePlaying(unittest.TestCase):
+    """The mended map is taken from where it was built, on a system with a folder for such things (LOCALAPPDATA) and on one without."""
+
+    def taken(self, **env):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env), mock.patch.object(tempfile, 'tempdir', tmp), \
+                mock.patch.object(brain, 'HERE', tmp), mock.patch.object(brain, 'MAP_KEY', 'w'), mock.patch.object(brain, 'NAV', None), \
+                mock.patch.dict(brain.NAV_WATCH), mock.patch.dict(brain.NAV_CACHE, clear=True):
+            if 'LOCALAPPDATA' not in env:
+                os.environ.pop('LOCALAPPDATA', None)
+            path = os.path.join(tmp, 'navmesh-w.json')
+
+            def write(n, at):
+                verts = [q for k in range(n) for q in ((k * 5, 0, 0), (k * 5 + 5, 0, 0), (k * 5 + 5, 5, 0), (k * 5, 5, 0))]
+                Path(path).write_text(json.dumps({'tiles': [{'layers': [{'verts': verts, 'polys': [[4 * k + c for c in range(4)] for k in range(n)]}]}]}), encoding='utf-8')
+                os.utime(path, (at, at))
+                nav = brain.game_nav(path)
+                os.utime(brain.built_at(path), (at + 1, at + 1))
+                return nav
+            brain.NAV = write(2, 1000)
+            brain.nav_mended(100.0, print)
+            write(5, 2000)                                              # (navmaps.py --mend does this in a process of its own)
+            with contextlib.redirect_stdout(io.StringIO()):
+                brain.nav_mended(110.0, print)
+            return len(brain.NAV.c)
+
+    def test_it_is_taken_on_every_system(self):
+        with tempfile.TemporaryDirectory() as own:
+            self.assertEqual(self.taken(LOCALAPPDATA=own), 5)
+        self.assertEqual(self.taken(), 5)
 
 
 class Packages(unittest.TestCase):
@@ -166,6 +265,49 @@ class Level(unittest.TestCase):
         self.assertEqual(tri.shape, (4, 3, 3))
         self.assertTrue(np.allclose(sorted(map(tuple, tri[0].round(3))), [(9, -2, 5), (11, 2, 5), (9, 2, 5)][::1] and sorted([(11, -2, 5), (11, 2, 5), (9, 2, 5)])), tri[0])
         self.assertTrue(np.allclose(tri[2:].reshape(-1, 3).min(0), (-1, -1, 0)))
+
+
+@unittest.skipIf(np is None, 'needs numpy')
+class Memory(unittest.TestCase):
+    """It works beside the game, so it must not take the memory of the game."""
+
+    def test_a_few_large_walls_are_not_worked_on_all_at_once(self):
+        walls = [slab(k * 0.3, 0, k * 0.3 + 0.1, 40, 40, 40)[n] for k in range(20) for n in range(12)]
+        most, spread = [], walkmap._spread
+        with mock.patch.object(walkmap, '_spread', side_effect=lambda counts: (most.append(int(counts.sum())), spread(counts))[1]):
+            walkmap.floors(np.array(walls, np.float32), (-1, -1, 41, 41, -1, 41))
+        self.assertGreater(sum(most), 2_500_000, 'there is much to do')
+        self.assertLess(max(most), 1_100_000)
+
+    def test_portions_are_all_of_it_in_order(self):
+        for counts in ([], [5], [3_000_000], [400_000] * 7, [1, 2_500_000, 1, 1], [1_000_000, 1_000_000]):
+            got = walkmap._portions(np.array(counts, int))
+            self.assertEqual(np.concatenate(got).tolist(), list(range(len(counts))))
+            self.assertTrue(all(sum(counts[k] for k in part[:-1]) < walkmap.AT_ONCE for part in got), counts)
+
+    def test_the_level_is_let_go_of(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_level(Path(tmp, 'a.glb'), slab(0, 0, 9, 9, 0))
+            gc.collect()
+            gc.disable()
+            self.addCleanup(gc.enable)
+            tri = walkmap.triangles(str(Path(tmp, 'a.glb')))
+            self.assertGreater(len(tri), 0)
+            self.assertLess(gc.collect(), 5, 'what is left for the collector is kept until it comes: the whole level, twice')
+
+    def test_few_patches_at_once(self):
+        polys = [[(x, y, 0), (x + 9, y, 0), (x + 9, y + 9, 0), (x, y + 9, 0)] for x in range(0, 400, 40) for y in range(0, 200, 40)]
+        cells, asked, at_once = [(x, y) for x in range(10) for y in range(5)], [], []
+
+        def pool(n):
+            at_once.append(n)
+            return concurrent.futures.ThreadPoolExecutor(1)
+        with mock.patch.object(walkmap, '_patches', side_effect=lambda level, jobs: (asked.extend(j[0] for j in jobs), [len(jobs)])[1]), \
+                mock.patch.object(walkmap.concurrent.futures, 'ProcessPoolExecutor', pool), mock.patch.object(walkmap.os, 'cpu_count', return_value=64):
+            sizes = walkmap.patches('level', polys, [0] * len(polys), cells)
+        self.assertEqual(asked, cells)
+        self.assertLessEqual(max(sizes), 8)
+        self.assertLessEqual(at_once[0], 4)
 
 
 def write_level(path, solids, unseen=()):

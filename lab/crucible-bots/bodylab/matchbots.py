@@ -240,9 +240,27 @@ def mode_for(hash_):
 
 
 def py(*a, env=None, timeout=None):
-    r = subprocess.run([sys.executable, os.path.join(HERE, a[0]), *a[1:]], cwd=MOD, env=env, capture_output=True, text=True,
-                       timeout=timeout, **NO_WINDOW)
+    """(exit code, what it said) of one of the programs here. One that takes longer than the timeout is ended, and its code is None: the match goes on
+    without what it was for."""
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, a[0]), *a[1:]], cwd=MOD, env=env, capture_output=True, text=True,
+                           timeout=timeout, **NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return None, f'{a[0]} took longer than {timeout:.0f} s'
     return r.returncode, (r.stdout + r.stderr)
+
+
+def py_beside(*a, wait_s):
+    """As py(), but one that takes longer is not ended: it goes on beside the game, and is there for the next match."""
+    out = os.path.join(HERE, a[0][:-3] + '.txt')
+    with open(out, 'w', encoding='utf-8') as f:
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, a[0]), *a[1:]], cwd=MOD, stdout=f, stderr=subprocess.STDOUT, **NO_WINDOW)
+    try:
+        rc = p.wait(wait_s)
+    except subprocess.TimeoutExpired:
+        return None, f'{a[0]} takes longer than {wait_s:.0f} s: it goes on while you play, for the next match'
+    with open(out, encoding='utf-8', errors='replace') as f:
+        return rc, f.read()
 
 
 def mode_env(mode):
@@ -309,13 +327,16 @@ def one_match(world):
     crucible_join_and_run(world, key, n, ffa, env, mode)
 
 
+MAP_WAIT_S = 120             # the bots join when the map is there; a large level on a slow disk takes longer
+
+
 def ensure_mesh(world, key):
     """The world's nav mesh: navmesh-<key>.json if kept, else from your packages (navmaps.py), else a scan of the loaded world (navscan.py)."""
     mesh = os.path.join(HERE, 'navmesh-factory.json' if key == 'default' else f'navmesh-{key}.json')
     if not os.path.exists(mesh):
-        rc, out = py('navmaps.py', world, 'factory' if key == 'default' else key, timeout=300)
+        rc, out = py_beside('navmaps.py', world, 'factory' if key == 'default' else key, wait_s=MAP_WAIT_S)
         say('walking map: ' + (out.strip().splitlines() or ['nothing said'])[-1][:200])
-        if rc == 0 and os.path.exists(mesh):
+        if rc is None or rc == 0 and os.path.exists(mesh):       # (still being made: no scan for it either, the match has waited long enough)
             return
     # 16 Dec 01:55 (you, G3: navigation scanning took 78 s of a 125 s match start): navscan finds no nav tags outside
     # Rusted Lands, and an empty scan was not kept, so EVERY match on those maps scanned again before the bots joined.
@@ -337,7 +358,7 @@ def ensure_mesh(world, key):
             say(f'nav mesh for {world} saved ({os.path.basename(mesh)}: {len(tiles_)} tags, {layers} layers)')
         else:
             say(f'nav mesh for {world} not found ({out.strip()[-200:]}); bots route over the learned floor; not scanning this map again')
-            if rc == 0:
+            if rc in (0, None):                             # (None: it took ten minutes and was ended; it would again)
                 open(none_, 'w').write(time.strftime('%Y-%m-%d %H:%M:%S') + ' navscan found no nav mesh layers\n')
 
 

@@ -3304,15 +3304,19 @@ def who_has(game, thing):
         return False
 
 
+def built_at(path):
+    """Where the walking map at that path is kept once it is built: in the user's own folder for such things, not in the mod's."""
+    import tempfile
+    return os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'matchmaking-bots', os.path.basename(path) + '.built')
+
+
 def game_nav(path):
-    """The walking map at that path, built once and kept (in the user's own folder for such things, not in the mod's): a raid's takes a minute and a half to
-    build, and until then the bots stand there."""
-    import hashlib, inspect, pickle, sys, tempfile
+    """The walking map at that path, built once and kept (built_at): a raid's takes a minute and a half to build, and until then the bots stand there."""
+    import hashlib, inspect, pickle, sys
     import navmesh as nm_
     try:
-        st, at = os.stat(path), os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'matchmaking-bots')
-        os.makedirs(at, exist_ok=True)
-        kept = os.path.join(at, os.path.basename(path) + '.built')
+        st, kept = os.stat(path), built_at(path)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
         with open(nm_.__file__, 'rb') as f_:
             key = [os.path.abspath(path), st.st_size, st.st_mtime_ns, sys.version, hashlib.sha1(f_.read()).hexdigest(), hashlib.sha1(inspect.getsource(GameNav).encode()).hexdigest()]
         try:
@@ -5109,7 +5113,7 @@ def nav_mended(now, say):
     w['looked'] = now
     mesh_ = os.path.join(HERE, f'navmesh-{MAP_KEY}.json')
     try:
-        built_ = os.path.getmtime(os.path.join(os.environ.get('LOCALAPPDATA') or '', 'matchmaking-bots', os.path.basename(mesh_) + '.built'))
+        built_ = os.path.getmtime(built_at(mesh_))
         was_, w['built'] = w.get('built', built_), built_
         if built_ == was_ or built_ < os.path.getmtime(mesh_):
             return
