@@ -390,6 +390,21 @@ display-pacer, input-timing and settings checks on made-up records.
 
 Closing the window stops the game and prints the summary.
 
+### The game on a screen in a VR headset (experimental, off by default)
+
+`D1_VR=1` shows the window's picture on a large flat screen in a PC VR headset, through OpenXR. The game itself
+does not change: no stereo, no head tracking of the view and no motion controllers. Not yet run with the game or a
+headset; `make check` covers it with a made-up runtime (`tools/xr_screen_test.c`).
+
+- Connect the headset and start its program first, and set that program as the PC's OpenXR runtime. Without a headset
+  the log says so (`[xr]`) and the game runs in its window as usual.
+- It needs the OpenXR loader: `openxr_loader.dll` beside `d1native.exe`, or `libopenxr_loader.so.1` on Linux.
+- The build needs the OpenXR headers (`openxr/openxr.h`): `build-win.ps1 -OpenXrInclude <folder>` or `$env:OPENXR_INCLUDE`
+  on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
+- The screen shows what the window shows, F10 included, at the window's size: a larger window is a sharper screen, and a
+  minimised one stops the picture.
+- `D1_VR_SCREEN_WIDTH=3` and `D1_VR_SCREEN_DISTANCE=2.5`: the screen's width and distance in metres (0.5 to 20).
+
 ## Network (Project Tiger This PC servers)
 
 d1native uses real Linux sockets, and an HTTP/HTTPS client that loads the system OpenSSL
@@ -502,6 +517,7 @@ Not yet tested in the game, or between two PCs.
 - `src/draw.c`: draw execution (targets, pipelines, descriptors, GCN state -> Vulkan)
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
+- `src/d1xr.c`: the screen in a VR headset (`D1_VR=1`), through OpenXR
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)
