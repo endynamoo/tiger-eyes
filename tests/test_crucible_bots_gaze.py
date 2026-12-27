@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Where the bots look (lab/crucible-bots/bodylab/gaze.py): at something, and not round and round. Offline."""
 import math
+import os
 import random
 import sys
 import unittest
@@ -151,10 +152,13 @@ class InTheBrain(unittest.TestCase):
         self.assertFalse(self.b.eyes_on)
 
     def test_in_a_raid_and_switched_off_too(self):
-        for name, value in (('RAID', mock.Mock(on=True)), ('EYES', False)):
+        for name, value in (('RAID', mock.Mock(on=True)), ('LOOK_ABOUT', False)):
             with mock.patch.object(brain, name, value):
                 self.b.hit_from(self.now, ME, place(160, 25))
                 self.assertEqual({v for v, *_ in self.walk(1.0)}, {0.0}, name)
+
+    def test_the_switch_is_what_the_environment_says(self):
+        self.assertIs(brain.LOOK_ABOUT, os.environ.get('CB_EYES', '1') != '0', 'no other thing of that name')
 
     def test_an_enemy_it_sees_is_looked_at_and_one_behind_a_wall_is_not(self):
         brain.ENEMIES['e'] = {'pos': place(60, 20)}
