@@ -15,8 +15,8 @@ import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ANSWER, SITE, NO = 0x6B5410, 0x6B5420, 0x6B5526              # the answer's function, the question in it, and its way out without a prompt
-OWNER = 0x913FA0                                             # (a body) -> its player's handle, or -1
+ANSWER, SITE, NO = 0x6B5410, 0x6B5420, 0x6B5526              # 56578: the answer's function, the question in it, and its way out without a prompt
+OWNER = 0x913FA0                                             # 56578: (a body) -> its player's handle, or -1
 WAS = bytes.fromhex('8b432c' 'b905080000' 'c4e270f7c8' '488d1524aafc01' '8b0c8a' '4530ff' '0fa3c1' '0f83e3000000')
 NOW = (bytes.fromhex('4189d7' '8b7b2c' 'e8') + struct.pack('<i', OWNER - (SITE + 11))           # mov r15d, edx (who asks); mov edi, [rbx+0x2C] (the body); call OWNER
        + bytes.fromhex('4439f8' '41b700' '0f85') + struct.pack('<i', NO - (SITE + 23))          # cmp eax, r15d; mov r15b, 0; jne NO
