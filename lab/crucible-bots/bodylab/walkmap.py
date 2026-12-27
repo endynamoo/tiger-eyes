@@ -63,9 +63,9 @@ def _near(lo, hi, boxes):
 def triangles(path, boxes=None):
     """The level of a GLB of d1-world-geometry's: (n, 3, 3) metres, z up (its root turns that to glTF's y up, which is left out).
     boxes: only what touches one of these (x0, y0, x1, y1); a whole destination is some 70 million triangles."""
-    b = open(path, 'rb').read()
+    b = np.memmap(path, np.uint8, 'r')                  # (not read: several processes look into the same one)
     n = struct.unpack_from('<I', b, 12)[0]
-    j, data = json.loads(b[20:20 + n]), memoryview(b)[20 + n + 8:]
+    j, data = json.loads(b[20:20 + n].tobytes()), b[20 + n + 8:]
     kinds = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
     wide = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 
@@ -79,9 +79,9 @@ def triangles(path, boxes=None):
         out = np.ascontiguousarray(rows).view(t).reshape(a['count'], w)
         return np.maximum(out / float(np.iinfo(t).max), -1.0) if a.get('normalized') else out
 
-    out = []
-
-    def walk(i, above):
+    out, todo = [], [(i, None) for i in reversed(j['scenes'][j.get('scene', 0)]['nodes'])]
+    while todo:                                         # (no function that calls itself: it would keep all of this alive after the return)
+        i, above = todo.pop()
         node = j['nodes'][i]
         m = above @ _matrix(node) if above is not None else np.eye(4)
         if 'mesh' in node:
@@ -102,8 +102,8 @@ def triangles(path, boxes=None):
                 rr, ss, tt = r, s, t
                 if boxes is not None:
                     at = tt @ m[:3, :3].T + m[:3, 3]
-                    wide = np.abs(ss).max(1) * np.linalg.norm(v, axis=1).max() * np.linalg.norm(m[:3, :3], 2)
-                    mine = _near(at - wide[:, None], at + wide[:, None], boxes)
+                    size = np.abs(ss).max(1) * np.linalg.norm(v, axis=1).max() * np.linalg.norm(m[:3, :3], 2)
+                    mine = _near(at - size[:, None], at + size[:, None], boxes)
                     rr, ss, tt = rr[mine], ss[mine], tt[mine]
                     if not len(tt):
                         continue
@@ -113,10 +113,7 @@ def triangles(path, boxes=None):
                     n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
                     p = p[np.abs(n[:, 2]) >= SLOPE * np.linalg.norm(n, axis=1)]
                 out.append(p if boxes is None else p[_near(p.min(1), p.max(1), boxes)])
-        for k in node.get('children', ()):
-            walk(k, m)
-    for root in j['scenes'][j.get('scene', 0)]['nodes']:
-        walk(root, None)
+        todo += [(k, m) for k in reversed(node.get('children', ()))]
     return np.concatenate(out) if out else np.zeros((0, 3, 3), np.float32)
 
 
@@ -125,6 +122,16 @@ def _spread(counts):
     """For items with these counts: which item each of all the pieces belongs to, and its number in it."""
     item = np.repeat(np.arange(len(counts)), counts)
     return item, np.arange(len(item)) - np.repeat(np.cumsum(counts) - counts, counts)
+
+
+AT_ONCE = 1_000_000      # points worked on together, some 200 bytes each while it lasts
+
+
+def _portions(counts):
+    """The items one after the other, in portions of about AT_ONCE pieces: by their pieces, not by their number (a few large triangles have most of them)."""
+    total = np.cumsum(counts)
+    ends = np.searchsorted(total, np.arange(AT_ONCE, int(total[-1]) if len(total) else 0, AT_ONCE)) + 1
+    return np.split(np.arange(len(counts)), np.unique(ends))
 
 
 def _probe(tri, x0, y0, nx, ny):
@@ -141,7 +148,8 @@ def _probe(tri, x0, y0, nx, ny):
     many = w[:, 0] * w[:, 1]
     out = []
     order = np.flatnonzero(many)
-    for part in np.array_split(order, max(1, int(many.sum() // 4_000_000) + 1)):
+    for part in _portions(many[order]):
+        part = order[part]
         t, k = _spread(many[part])
         t = part[t]
         cx, cy = lo[t, 0] + k % w[t, 0], lo[t, 1] + k // w[t, 0]
@@ -164,7 +172,7 @@ def _walls(tri, x0, y0, nx, ny, z0, nz, dz):
     full = [np.zeros(0, np.int64)]
     # points on it no further apart than the boxes are wide, along its two edges
     n, m = (np.ceil(np.linalg.norm(tri[:, c] - tri[:, 0], axis=1) / (0.9 * min(CELL, dz))).astype(int).clip(1, 800) for c in (1, 2))
-    for part in np.array_split(np.arange(len(tri)), max(1, int((n * m).sum() // 8_000_000) + 1)):
+    for part in _portions((n + 1) * (m + 1)):
         t, k = _spread((n[part] + 1) * (m[part] + 1))
         t = part[t]
         u, v = (k % (n[t] + 1)) / n[t], (k // (n[t] + 1)) / m[t]
@@ -355,6 +363,7 @@ def seams(i, j, z, pairs, of, place):
 PATCH, OVER = 40.0, 4.0  # m a patch is wide, and reaches over its neighbours
 GAP = 32.0               # m between two parts of a map at most, for a way to be looked for
 PART = 60.0              # m2 a part has at least, to be worth a way
+BATCH = 8                # patches worked on together: the level near them is in memory at once (The Devils' Lair: 48 million triangles near all 195)
 
 
 def worthwhile(polys, islands):
@@ -403,7 +412,7 @@ def around(cell):
 
 
 def patches(level, polys, islands, cells, workers=None):
-    """One tile for each of these patches that joins parts of the map, from the level: the crossings. Several at a time."""
+    """One tile for each of these patches that joins parts of the map, from the level: the crossings. Several at a time, neighbours together."""
     islands = worthwhile(polys, islands)
     cent = np.array([[sum(v[k] for v in p) / len(p) for k in range(3)] for p in polys])
     jobs = []
@@ -413,11 +422,12 @@ def patches(level, polys, islands, cells, workers=None):
         if len(inside):
             beside = np.flatnonzero((cent[:, 0] > x0 - 15) & (cent[:, 0] < x1 + 15) & (cent[:, 1] > y0 - 15) & (cent[:, 1] < y1 + 15))
             jobs.append((c, cent[inside[:: max(1, len(inside) // 60)]], [polys[n] for n in beside], [islands[n] for n in beside]))
-    workers = workers or max(1, min(8, (os.cpu_count() or 2) // 2))
-    shares = [jobs[k::workers] for k in range(workers) if jobs[k::workers]]      # (neighbours to different ones: the crowded places are together)
+    # (The Devils' Lair beside the game: with 4 at once 2.7 GB and 161 s, with 8 it was 4.5 GB and 120 s)
+    workers = workers or max(1, min(4, (os.cpu_count() or 2) // 2))
+    shares = [jobs[k:k + BATCH] for k in range(0, len(jobs), BATCH)]
     if len(shares) < 2:
         return [t for share in shares for t in _patches(level, share)]
-    with concurrent.futures.ProcessPoolExecutor(len(shares)) as pool:
+    with concurrent.futures.ProcessPoolExecutor(min(workers, len(shares))) as pool:
         return [t for part in pool.map(_patches, [level] * len(shares), shares) for t in part]
 
 

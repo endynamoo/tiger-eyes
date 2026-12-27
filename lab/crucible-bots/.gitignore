@@ -27,4 +27,5 @@ _private/
 
 # What a scan of a map leaves when it found nothing: made on each PC.
 bodylab/navmesh-*.none
+bodylab/navmesh-*.tried
 *.mending
