@@ -82,6 +82,16 @@ GUNS = {
     ),
 }
 
+# The Guardian somebody plays: class, gender and race as the game numbers them, and one of their class's three subclasses (item hash). Who plays what is taste, not a
+# count of players: a few more Hunters among the sweats and the casuals, a few more Titans and Warlocks among the sherpas; genders and races are even.
+CLASSES, GENDERS, RACES = ('Titan', 'Hunter', 'Warlock'), ('male', 'female'), ('Human', 'Awoken', 'Exo')
+CLASS_TASTE = {'grinder': (3, 3, 3), 'sherpa': (4, 3, 4), 'sweat': (3, 5, 3), 'casual': (3, 4, 3)}
+SUBCLASSES = (
+    {0x925CDEEA: 'Striker', 0x77A33A50: 'Defender', 0x014678D8: 'Sunbreaker'},
+    {0x66553C4F: 'Gunslinger', 0xB09AAE40: 'Bladedancer', 0xF6FB6581: 'Nightstalker'},
+    {0xE437E269: 'Voidwalker', 0xDA0B6E1A: 'Sunsinger', 0x4AE6E124: 'Stormcaller'},
+)
+
 HEAD_UP = 0.23                   # m from the chest the bots aim at (brain.GOD_AIM_Z, 1.15) to where precision hits were counted (1.38, README)
 WOBBLE_S = 0.35                  # s a hand keeps drifting the same way
 MOOD_HALF_S = 60.0
@@ -92,12 +102,27 @@ def lerp(a, b, t):
 
 
 def character(name, kind):
-    """{trait: 0..1}, and the hours somebody is usually on (first, how many): always the same for a name."""
+    """{trait: 0..1}, the hours somebody is usually on (first, how many), their guns, and their Guardian: always the same for a name."""
     rng = random.Random(f'{kind}:{name}')
     out = {t: max(0.02, min(0.98, rng.gauss(mean, SPREAD))) for t, mean in zip(TRAITS, KINDS[kind])}
     out['hours'] = (rng.randrange(24), rng.randint(6, 12))
     out['guns'] = rng.choice(GUNS[kind])
+    # (what is new is drawn last: so everybody stays who they were)
+    out['cls'] = rng.choices(range(len(CLASSES)), CLASS_TASTE[kind])[0]
+    out['gender'], out['race'] = rng.randrange(len(GENDERS)), rng.randrange(len(RACES))
+    out['subclass'] = rng.choice(list(SUBCLASSES[out['cls']]))
     return out
+
+
+def guardian(c):
+    """The Guardian of a character in words."""
+    return f"{RACES[c['race']]} {CLASSES[c['cls']]}, {GENDERS[c['gender']]}, {SUBCLASSES[c['cls']][c['subclass']]}"
+
+
+def face(name, offered):
+    """One of each list the game offers for a face (phantom.faces), always the same for a name and the same lists; None where a list is empty."""
+    rng = random.Random(f'face:{name}')
+    return [rng.choice(some) if some else None for some in offered]
 
 
 class Person:
@@ -301,9 +326,15 @@ def _write(path, what):
     os.replace(path + '.new', path)
 
 
+def known(name):
+    """Somebody's character; None for a name nobody here has."""
+    return next((character(name, kind) for kind, names in NAMES.items() if name in names), None)
+
+
 def loadout(name):
     """The guns somebody carries (item hashes: primary, special, heavy); None for a name nobody here has."""
-    return next((character(name, kind)['guns'] for kind, names in NAMES.items() if name in names), None)
+    who = known(name)
+    return who and who['guns']
 
 
 def seated():
@@ -349,7 +380,7 @@ def main(words):
             return 1
         roster.pick(dict.fromkeys(names[n.lower()] for n in wish))
     for p in roster.crew():
-        print(f'{p.name} ({p.kind}), {p.m["with_you"]} times with you')
+        print(f'{p.name} ({p.kind}; {guardian(vars(p))}), {p.m["with_you"]} times with you')
     return 0
 
 

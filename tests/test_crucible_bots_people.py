@@ -54,6 +54,41 @@ class Characters(unittest.TestCase):
                 self.assertTrue(all(0 < people.character(name, kind)[t] < 1 for t in people.TRAITS))
 
 
+    def test_everybody_plays_a_guardian_of_their_own(self):
+        many = {kind: [people.character(f'{kind}{n}', kind) for n in range(3000)] for kind in people.KINDS}
+        for kind, some in many.items():
+            for part, names in (('gender', people.GENDERS), ('race', people.RACES)):
+                for value in range(len(names)):
+                    self.assertAlmostEqual(sum(c[part] == value for c in some) / len(some), 1 / len(names), delta=0.04)
+            for cls, share in enumerate(people.CLASS_TASTE[kind]):
+                theirs = [c for c in some if c['cls'] == cls]
+                self.assertAlmostEqual(len(theirs) / len(some), share / sum(people.CLASS_TASTE[kind]), delta=0.04)
+                self.assertEqual({c['subclass'] for c in theirs}, set(people.SUBCLASSES[cls]))
+        hunters = {kind: sum(c['cls'] == 1 for c in some) for kind, some in many.items()}
+        self.assertEqual(max(hunters, key=hunters.get), 'sweat')
+        seen = {(c['cls'], c['gender'], c['race']) for kind, names in people.NAMES.items() for c in (people.character(name, kind) for name in names)}
+        self.assertEqual(len(seen), 18)
+
+    def test_a_guardian_in_words(self):
+        for kind, names in people.NAMES.items():
+            for name in names[:20]:
+                c, person = people.known(name), people.Person(name, kind)
+                self.assertEqual((person.cls, person.gender, person.race, person.subclass), (c['cls'], c['gender'], c['race'], c['subclass']))
+                said = people.guardian(vars(person))
+                for word in (people.CLASSES[c['cls']], people.GENDERS[c['gender']], people.RACES[c['race']], people.SUBCLASSES[c['cls']][c['subclass']]):
+                    self.assertIn(word, said)
+        self.assertIsNone(people.known('Nobody'))
+        self.assertIsNone(people.known(None))
+
+    def test_a_face_belongs_to_the_name(self):
+        offered = [[(k, n) for n in range(9)] for k in range(8)] + [[]]
+        face = people.face('LanternLead', offered)
+        self.assertEqual(people.face('LanternLead', offered), face)
+        self.assertTrue(all(part in some for part, some in zip(face, offered[:8])))
+        self.assertIsNone(face[8])
+        self.assertGreater(len({tuple(people.face(name, offered)) for name in people.NAMES['sweat'][:50]}), 48)
+
+
 class Reaction(unittest.TestCase):
     def times(self, kind, expected=False, n=4000):
         p = average(kind)
@@ -376,6 +411,7 @@ class Crew(unittest.TestCase):
         with contextlib.redirect_stdout(said), mock.patch.object(people, 'home', return_value=self.home):
             self.assertEqual(people.main(['crew', 'northstarnelly', 'SnackBreakSue', 'NorthStarNelly']), 0)
             self.assertEqual([p.name for p in people.Roster(self.home).crew()], ['NorthStarNelly', 'SnackBreakSue'])
+            self.assertIn(people.guardian(people.known('SnackBreakSue')), said.getvalue())
             self.assertEqual(people.main(['crew', 'NorthStarNely']), 1)
             self.assertIn('NorthStarNelly', said.getvalue().splitlines()[-1])
             self.assertEqual(people.main(['crew', *(p.name for p in people.Roster(None).people[:6])]), 1)

@@ -114,12 +114,19 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   after a bad run. Until then neither the lock-on nor the trigger works. The aim has an error of its own, which settles on a target. The medians are from
   five matches (56578, d1native on Windows, 27 Dec); all the numbers behind them are ours, not measurements of players.
 - **Name and guns.** The name goes into the record a bot joins with. The guns (`GUNS`) go into its gear list with the item tables' own stats and dyes, and the game's own
-  function makes the body's configuration from it (`phantom.build_own`). They have no perks yet, and class and subclass are still yours. `CB_PEOPLE_GUNS=0`: your guns.
+  function makes the body's configuration from it (`phantom.build_own`). They have no perks yet. `CB_PEOPLE_GUNS=0`: your guns.
 - **Armour.** Five pieces and a shader (`looks.py`), drawn by the name's own seed out of pools for each class and kind: a sweat has an exotic of Year 3 with armour of the
   Trials and the Iron Banner, a sherpa what drops in the raids, a grinder what the Vanguard, the factions and the strikes give, a casual whatever they picked up. Never
   more than one exotic. The same name always wears the same; only where two in one place would look alike does the later one change (about two in a hundred, with 16 people
-  out of a thousand). `how_many` counts the looks in the pools: 1.2 to 65 million for each kind in each class. It is for your class, the one they all have. `CB_PEOPLE_LOOKS=0`:
+  out of a thousand). `how_many` counts the looks in the pools: 1.2 to 65 million for each kind in each class. `CB_PEOPLE_LOOKS=0`:
   your armour. Seen in the Tower: how a body comes by its armour was read in the code of 56578 (`phantom.py`, above `SHADER`), and the tests are offline.
+- **Their Guardian.** Class, gender, race, a face and one of the class's three subclasses belong to the name too (`people.character`; `people.py crew` says them). Who plays
+  what is taste, not a count of players: a few more Hunters among the sweats and the casuals, a few more Titans and Warlocks among the sherpas. The face is one of each part the
+  screen offers on which a Guardian is made, read from the running game; you see it where you go without a helmet yourself. They have the abilities of their subclass as its
+  grid starts out (`ps4/fixtures/56578/items/subclass-abilities.tsv`). It is all or nothing: where the game has no face, no abilities or not all five pieces of armour for
+  somebody, they stay of your class. `CB_PEOPLE_CLASSES=0`: everybody is what you are. `CB_PEOPLE_ABILITIES=0`: their own class, but only its jump and its sprint.
+  Not seen in the game yet. Offline the game's own two functions for this (56578, under Unicorn, with the tables from the packages, guns left out) made all 1,000 of them: the right
+  body and abilities, five models, and nothing read that is not loaded. How and why: `phantom.py`, above `TRANSLATE`.
 - **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
 - **Eyes.** They look at something (`gaze.py`): whoever stands with them, you when you come up, somebody who walks by, an enemy the game says they see. After a hit they look
@@ -158,7 +165,7 @@ when twice as many spawn points are known, or when you delete `bodylab/navmesh-<
 With `people` and `"pve_bots": true` in `mod.json` (it is off there), 15 of them (`"tower_people"`) are about in the Tower and the other social places. They walk to somewhere, stop, look round, and turn to you
 when you come up to them; a sweat runs and hops, a casual strolls. Only floor that is connected on foot to where you stand is used.
 Seen in the Tower (56578, d1native on Windows, 27 Dec): 16 with their names, walking about at 60 frames a second. 17 stood there for 12 s; with 18 the game ended itself
-(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they wear what you wear, and don't dance.
+(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they don't dance.
 
 **At the vendors** (`stands.py`). Most of their errands lead to a vendor, a vault or a kiosk. They stand in front of it, face it for a while (a sweat for seconds, a casual for
 up to a minute), look round and go on: three at one vendor at most, one at a terminal. Where these stand is read from your packages, some 20 seconds once for each world, and kept in

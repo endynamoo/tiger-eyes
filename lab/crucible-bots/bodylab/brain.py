@@ -3015,7 +3015,7 @@ class Brain:
         # unchanged = a knife (keep the cooldown, shave 5%); nothing = not charged yet (+4 s, up to 90 s).
         sm_ = getattr(self, 'since_melee', None)
         if STREAMER and tgt and not hidden_ and 6.0 < dist < 20.0 and lab_ok and sm_ is not None \
-                and sm_ >= KNIFE['cd'] and now >= getattr(self, 'knife_at', 0) and now >= self.melee_at:
+                and sm_ >= KNIFE['cd'] and now >= getattr(self, 'knife_at', 0) and now >= self.melee_at and throws_knives(self.g, self.i):
             self.knife_at = now + 3.0
             self.melee_until = now + 0.25
             self.knife_try = (now, tgt[0], getattr(self, '_mag_prev', None), len(self.dmg_dealt))
@@ -5268,6 +5268,15 @@ def body_object(game, i):
     return _goto._object(game.p, game.base, game.p.u(r + 0x644, 'I'))
 
 
+def throws_knives(game, i):
+    """A melee that reaches 6 to 20 m is the Gunslinger's Throwing Knife. Anybody else swings at the air there, and spoils the cooldown all of them learn (KNIFE)."""
+    import phantom as _ph
+    try:
+        return _ph.subclass(game, i) == GUNSLINGER
+    except OSError:
+        return False
+
+
 def phantom_player_rec(game, i):
     import phantom as _ph
     return _ph.player0(game) + i * _ph.STRIDE
@@ -5497,6 +5506,7 @@ PVE_FAR_M = 40.0           # m: in sight of somebody further off is good enough 
 PVE_HITS = {}              # how the hits enemies landed on players were read (enemy_hit_on) -> how many
 MAX_FIRE_M = 60.0
 KNIFE = {'cd': 30.0}       # throwing-knife cooldown estimate (s), learned; brain-memory '_knife'
+GUNSLINGER = 0x66553C4F    # (item hash, as in people.SUBCLASSES)
 TEAM_FOCUS = {}            # team -> {enemy: last time a bot of that team hit it} (team shooting)
 LOS_TURN = [0]             # 17:40: which bot asks for line of sight first this tick
 # An enemy more than LEASH_M from you (player 0) is not a target, unless it hit this bot in the last 5 s. The enemies waiting
