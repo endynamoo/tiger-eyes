@@ -69,7 +69,7 @@ static void test_grammar(void) {
         {"", "no steps"}, {"# only this", "no steps"}, {"never x", "no steps"}, {"jump 3", "line 1: no such step"}, {"wait", "line 1: wait"},
         {"wait soon", "wait"}, {"wait 1 2", "wait"}, {"until 5", "until"}, {"until x y", "until"}, {"press x", "press"}, {"press cross+", "press"},
         {"press cross 1 2", "press"}, {"pad 1 - 0 0 0", "pad"}, {"pad 1 0 0 0 0", "pad"}, {"point 1.5 0", "point"}, {"turn 10", "turn"},
-        {"walk 1 2", "walk"}, {"where now", "where"}, {"live\nwait 1", "line 2: live is the last"}, {"wait 1\nend", "line 2: end is for live"}, {"tap cross 0 5 x", "tap"}, {"hold up 0 0 1", "hold"}, {"hold left 2 0 1", "hold"}, {"wait 1\nplay\nwait 1", "line 3: play is the last"}};
+        {"walk 1 2", "walk"}, {"walk 1 2 3 0.1", "walk"}, {"walk 1 2 3 4 5", "walk"}, {"where now", "where"}, {"live\nwait 1", "line 2: live is the last"}, {"wait 1\nend", "line 2: end is for live"}, {"tap cross 0 5 x", "tap"}, {"hold up 0 0 1", "hold"}, {"hold left 2 0 1", "hold"}, {"wait 1\nplay\nwait 1", "line 3: play is the last"}};
     assert(reads("pad 2 l1+r2 0 -1 0.5 0\npad 1 - 1 0 0 0\npoint 0.25 1\nturn -90 10\nwalk -3.5 40 20\nwhere\nlive", err) && A.n == 7);
     assert(A.step[0].buttons == 0x600 && A.step[0].y == -1 && A.step[0].rx == 0.5f && !A.step[1].buttons && A.step[1].x == 1);
     assert(A.step[2].x == 0.25f && A.step[3].x == -90 && A.step[3].y == 10 && A.step[4].secs == 20 && A.step[6].op == OP_LIVE);
@@ -168,6 +168,8 @@ static void test_guardian(void) {
     g_yaw = 0; memset(g_pos, 0, sizeof g_pos);
     t = start("walk -10 -20 10\n");  // behind it
     assert(ends(t) == 0 && hypotf(g_pos[0] + 10, g_pos[1] + 20) < 1.6f && pad().ly == 0x80);
+    t = start("walk 25 25 10 8\n");
+    assert(ends(t) == 0 && hypotf(g_pos[0] - 25, g_pos[1] - 25) < 8 && hypotf(g_pos[0] - 25, g_pos[1] - 25) > 3);  // as near as was asked, no nearer
     g_wall = 1;
     t = start("walk 30 0 0.5\n");
     assert(ends(t) == FAILED && strstr(g_said, "still ") && pad().ly == 0x80);

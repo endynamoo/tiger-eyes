@@ -12,10 +12,11 @@ the next run if this one was cut off.
                      game is yours, and the report still says what the run reached. A script that ends with "live" (live, live-title) goes on
                      with the steps d1-pilot.py sends.
   --bots pvp|all     AI players (lab/crucible-bots) for as long as the game runs: they fill Crucible matches, and with "all" strikes, raids,
-                     missions and patrols beside you too. Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
+                     missions and patrols beside you too. Each is somebody (bodylab/people.py). Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
   --guardian WHO     own: your own save (default). geared: the servers' stock Guardian, with gear and the Director open (default with --auto).
                      new: no Guardian yet, so the game opens character creation. geared and new are made for this run and saved in
                      its folder: your own save is neither read nor written.
+  --servers FOLDER   servers of your own instead of the release's: a copy of its bin/servers with your builds in it.
   --set KEY=VALUE    any other setting of the game (D1_FPS=60).
 
 Exit code: 0 the run was good, 1 it was not, 2 it could not start. The run's folder, with report.json, the logs and the
@@ -63,14 +64,23 @@ def settings_text(extra):
     return "".join(f"{k}={v}\n" for k, v in values.items())
 
 
-def guardian_profile(who, session, name):
-    """The launch profile for a Guardian made for one run, or None for the player's own save. It goes on top of the session's own profile,
-    in the same folder."""
-    if who == "own":
+def guardian_profile(who, session, name, bots=None):
+    """The launch profile for a Guardian made for one run, and for bots; None when the session's own will do. It goes on top of that, in the
+    same folder."""
+    lines = []
+    if who != "own":
+        create = "1" if who == "new" else ""  # empty: the session's geared Guardian is there from the first sign-on
+        lines += [f"?D1_STORE_DIR=${{STAGING}}/player-store-{name}", f"?D1_CREATE_IF_NEW={create}"]
+        if who == "geared":  # it has done A Guardian Rises and seen its film, and Hangar Stakes (worlds/activities.tsv): the Director's Tower is
+            lines.append("?D1_STORE_SEED_COMPLETED=164,165,229")  # shut before the first, and leads to the last until that is seen
+    if bots:  # there are people enough, only not where matchmaking looks: it starts with you alone, soon, and they fill what is free
+        lines += ["?D1_MM_MIN_PLAYERS=1", "?D1_MM_START_WAIT_S=5"]
+        if bots == "all":  # enemies on patrol (full-game.env: off until the shared servers have run it), or nobody out there has anything to do
+            lines.append("?D1_AH_PUBLIC_AMBIENT=1")
+    if not lines:
         return None
     base = "session-tower.env" if session == "tower" else "session-base.env"
-    create = "1" if who == "new" else ""  # empty: the session's geared Guardian is there from the first sign-on
-    return f"@include {base}\n\n[server]\n?D1_STORE_DIR=${{STAGING}}/player-store-{name}\n?D1_CREATE_IF_NEW={create}\n"
+    return "\n".join([f"@include {base}", "", "[server]", *lines, ""])
 
 
 def auto_script(name):
@@ -132,11 +142,14 @@ class Borrowed:
         print(f"note: {self.folder / KEPT} could not be put back yet; the next run does it", file=sys.stderr)
 
 
-def bots_command(python, kind, staging, log):
+def bots_command(python, kind, staging, log, release=Path(), servers=None):
     """The bots' watcher and its environment: it finds the game by itself and fills each activity as it loads."""
     env = {"D1_RUN_STAGING": str(staging), "D1_SHAD_LOG": str(log)}
     env["CB_PVE_BOTS" if kind == "all" else "CB_NO_PVE_BOTS"] = "1"
-    return [str(python), str(REPO / "lab" / "crucible-bots" / "bodylab" / "matchbots.py")], env
+    # what their walking maps are read with (navmaps.py)
+    env.update(D1_SERVER_BIN=str(servers or release / "bin" / "servers"), D1_NODE=str(release / "bin" / "node" / "node.exe"),
+               D1_UNPACKER=str(release / "tools" / "script-host" / "tools" / "unpack.mjs"))
+    return [str(python), str(REPO / "lab" / "crucible-bots" / "bodylab" / "matchbots.py"), "people"], env
 
 
 def report(log, auto=False, receipt=None):
@@ -201,6 +214,7 @@ def main(argv=None):
     p.add_argument("--bots", choices=("pvp", "all"))
     p.add_argument("--python", default=sys.executable, help="the Python the bots run with (default: this one)")
     p.add_argument("--session", choices=("orbit", "tower"), default="orbit")
+    p.add_argument("--servers", type=Path)
     p.add_argument("--guardian", choices=("own", "geared", "new"), help="default: geared with --auto, else own")
     p.add_argument("--minutes", type=int, default=0, help="the longest the run may take (default: 30 with --auto, else no limit)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
@@ -216,6 +230,10 @@ def main(argv=None):
                 raise ValueError(f"{what} is missing: {path}")
         text = settings_text(a.set)
         script = auto_script(a.auto) if a.auto else None
+        if a.servers:
+            for own in ("d1-responder.exe", "d1-activity-host.exe", "shadnet-server.exe", "d1-oracle.exe"):
+                if not (a.servers / own).is_file():
+                    raise ValueError(f"--servers needs all the servers, and there is no {own} in {a.servers}")
         if a.bots and subprocess.run([a.python, "-c", "import numpy"], capture_output=True).returncode:
             raise ValueError(f"--bots needs numpy, which {a.python} doesn't have (pip install numpy, or name another with --python)")
     except ValueError as e:
@@ -228,6 +246,8 @@ def main(argv=None):
     env.update(D1_LAUNCHER_NATIVE="1", D1_SHADPS4=str(release / "bin" / "native"), D1_LAUNCHER_SERVERS="this-pc", D1_NO_ERROR_BOX="1")
     if script:
         env["D1_AUTO"] = str(script)
+    if a.servers:
+        env["D1_SERVER_BIN"] = str(a.servers.resolve())
     staging = subprocess.run([str(pwsh), "-NoProfile", "-File", str(release / "tools" / "ps4_setup" / "D1Paths.ps1"), "Staging"],
                              env=env, capture_output=True, text=True)
     if not a.dry_run and staging.returncode:
@@ -240,7 +260,7 @@ def main(argv=None):
             env["D1_AUTO_LIVE"] = str(live)
     settings = release / "tools" / "launcher" / f".{name}.env"
     profile = settings.with_name(f".{name}-guardian.env")
-    guardian = guardian_profile(a.guardian or ("geared" if script else "own"), a.session, name)
+    guardian = guardian_profile(a.guardian or ("geared" if script else "own"), a.session, name, a.bots)
     if guardian:
         env["D1_LAUNCHER_PROFILE"] = str(profile)
     began = time.time()
@@ -261,7 +281,8 @@ def main(argv=None):
                 return 2
             boot = runs[-1] / "boot"
             if a.bots:
-                words, own = bots_command(a.python, a.bots, staging.stdout.strip(), release / "bin" / "native" / "user" / "log" / "shad_log.txt")
+                words, own = bots_command(a.python, a.bots, staging.stdout.strip(), release / "bin" / "native" / "user" / "log" / "shad_log.txt",
+                                          release, a.servers and a.servers.resolve())
                 with open(runs[-1] / "bots.log", "w", encoding="utf-8") as out:
                     bots = subprocess.Popen(words, env=env | own, stdout=out, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             receipt = wait_for_end(boot, minutes * 60 + 120 if minutes else 7 * 86400)

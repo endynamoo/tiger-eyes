@@ -415,13 +415,15 @@ orbit by itself.
 
 ```
 python tools/ps4_setup/d1-pilot.py start --release <release folder>                 # to orbit, and then it waits for steps
-python tools/ps4_setup/d1-pilot.py match                                            # from orbit into a Private Match
+python tools/ps4_setup/d1-pilot.py to tower                                         # from orbit: match, devils-lair, patrol-earth, tower
+python tools/ps4_setup/d1-pilot.py go 174.5 -243.4 13.7                             # to a place, along the bots' walking map
+python tools/ps4_setup/d1-pilot.py leave                                            # back to orbit
 python tools/ps4_setup/d1-pilot.py do "turn 90 0" "pad 1 r2 0 -1 0 0" where shot    # turn right, run and fire, say where, take a picture
 python tools/ps4_setup/d1-pilot.py stop
 ```
 
-The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `match`, and turning, walking,
-jumping and firing in a Skirmish on The Anomaly.
+The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `to` (all but
+patrol-earth), `leave`, and turning, walking, jumping and firing in a Skirmish on The Anomaly. `go` walks 200 m in the Cosmodrome; it does not manage every leap.
 
 ## Network (Project Tiger This PC servers)
 

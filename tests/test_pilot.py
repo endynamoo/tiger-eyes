@@ -99,6 +99,18 @@ class Channel(unittest.TestCase):
             self.game.send(["wait 1"] * (P.LIMIT + 1))
 
 
+class Going(unittest.TestCase):
+    def test_what_where_says(self):
+        self.assertEqual(P.place("menu none, at 409.35 -401.06 7.71, facing 173.6 up 0.0"), ((409.35, -401.06, 6.61), 173.6))
+        self.assertIsNone(P.place("menu none, facing 173.6 up 0.0"))
+        self.assertEqual(P.world_of(["x successfully changed world to: orbit", "x successfully changed world to: cosmo_portal_1", "y"]), "cosmo_portal_1")
+
+    def test_a_route_in_steps(self):
+        steps = P.legs([(0, 0, 0), (60, 0, 0), (60, 4, 1), (60, 9, 1)], jumps={1})
+        self.assertEqual([s.split()[0] for s in steps], ["walk", "walk", "walk", "pad", "walk", "walk"])
+        self.assertTrue(steps[0].startswith("walk 20.00 0.00") and steps[2].startswith("walk 60.00 0.00"))
+
+
 class Popups(unittest.TestCase):
     def run_through(self, *screens):
         """Orbit behind these screens: (what `where` says, the button that closes it)."""

@@ -12,7 +12,12 @@ do      sends steps, done one after the other. Each is answered: what it did, or
             click X Y [BUTTONS]   point there and press (cross unless you say otherwise)
         where X and Y, as for point, may be pixels of the last screenshot. A shot is answered with the picture's path. Some pages (the
         Crucible's) slide against the cursor: point, take another shot, and point again where the thing is then.
-match   from orbit into a Private Match, whatever popups are in the way: the lobby's own game and map. Bots: lab/crucible-bots.
+go      go X Y [Z]: to a place on the ground, along the walking map of the world you are in (lab/crucible-bots/bodylab/navmaps.py makes it): round
+        walls, over steps; as far as it gets, and it says where that is. go AHEAD RIGHT m: from where you stand and look, in metres.
+orbit   answers whatever popups orbit begins with, until orbit itself is on the screen.
+to      from orbit into an activity, whatever popups are in the way: to match (a Private Match, the lobby's own game and map), to devils-lair, to
+        patrol-earth, to tower (not with a new Guardian, who may not go there yet). match alone is to match. Bots: lab/crucible-bots.
+leave   from an activity back to orbit, by the Ghost's screen.
 state   what the game is doing: its state, the menu and the Guardian's place, the frame rate, and the log's last lines.
 stop    ends the run; its report is written as for any other.
 
@@ -20,6 +25,7 @@ Only for the servers on this PC, as d1-native-run.py. Exit code: 0 all steps wer
 """
 import argparse
 import json
+import math
 import os
 import re
 import struct
@@ -213,6 +219,86 @@ def do(steps):
     return 0 if all(ok for _, ok, _ in done) else 1
 
 
+WAIST = 1.1  # m: `where` tells the middle of the body, a walking map the floor (the bots' actions.pose of the same Guardian: 1.1 lower)
+
+
+def place(said):
+    """((x, y, z of the feet), facing in degrees) from what `where` said, or None."""
+    m = re.search(r"at (\S+) (\S+) (\S+), facing (\S+)", said)
+    return ((float(m[1]), float(m[2]), round(float(m[3]) - WAIST, 2)), float(m[4])) if m else None
+
+
+def world_of(lines):
+    return next((m[1] for line in reversed(lines) if (m := re.search(r"successfully changed world to: (\S+)", line))), None)
+
+
+def legs(points, jumps=(), longest=25.0):
+    """Steps for a route: a walk to each of its corners, none longer than that, and a jump where the map has one."""
+    out = []
+    for k, (a, b) in enumerate(zip(points, points[1:])):
+        if k in jumps:
+            out.append("pad 0.5 cross 0 -1 0 0")
+        far = math.dist(a[:2], b[:2])
+        for n in range(1, max(1, math.ceil(far / longest)) + 1):
+            t = n / max(1, math.ceil(far / longest))
+            out.append(f"walk {a[0] + (b[0] - a[0]) * t:.2f} {a[1] + (b[1] - a[1]) * t:.2f} {2 + far / 3:.1f} 0.5")  # (a corner is passed, not cut)
+    return out
+
+
+def go(words):
+    game = game_here()
+    if not game.takes_steps():
+        print("no game is taking steps: d1-pilot.py start", file=sys.stderr)
+        return 2
+    sys.path.insert(0, str(HERE.parents[1] / "lab" / "crucible-bots" / "bodylab"))
+    import navmesh
+    here = place(game.send(["where"], alive=game.takes_steps)[0][2])
+    if not here:
+        print("NO  where you stand is not known", file=sys.stderr)
+        return 1
+    (x, y, z), facing = here
+    if words[-1:] == ["m"]:
+        ahead, right, turn = float(words[0]), float(words[1]), math.radians(facing)
+        to = (x + ahead * math.cos(turn) + right * math.sin(turn), y + ahead * math.sin(turn) - right * math.cos(turn), None)
+    else:
+        to = tuple(map(float, words[:3])) if len(words) > 2 else (*map(float, words[:2]), None)
+    world = world_of(log_tail(game.run()["log"], 20_000_000))
+    kept = HERE.parents[1] / "lab" / "crucible-bots" / "bodylab" / f"navmesh-{world}.json"
+    if not kept.is_file():
+        print(f"NO  there is no walking map of {world} yet: the bots make it when they join", file=sys.stderr)
+        return 1
+    import brain
+    nm = brain.game_nav(str(kept)).nm
+    floor = nm.locate_all(*to, 25.0, 1)  # the place itself, or the nearest floor to it
+    if floor:
+        to = floor[0][1]
+    now, left, avoid = here, None, []
+    for again in range(6):  # held up by a corner: a step back and aside, and a new way from there
+        try:
+            route = nm.route(now[0], to if to[2] is not None else to[:2], avoid=avoid)
+        except navmesh.NoRoute as e:
+            print(f"NO  no way there: {e}", file=sys.stderr)
+            return 1
+        end = route.points[-1]
+        if not again:
+            print(f"{route.length:.0f} m, {len(route.points)} corners")
+        steps = legs(route.points, route.jumps)
+        for k in range(0, len(steps), 8):
+            if [1 for _, ok, _ in game.send(steps[k:k + 8], alive=game.takes_steps) if not ok]:
+                break
+        now = place(game.send(["where"], alive=game.takes_steps)[0][2])
+        left = math.dist(now[0][:2], end[:2]) if now else None
+        if left is None or left < 3:
+            break
+        ahead = min(route.points, key=lambda p: abs(math.dist(p[:2], now[0][:2]) - 1.5))  # what is in the way is there, or thereabouts
+        avoid.append((ahead[0], ahead[1], navmesh.BLOCKER_R))
+        print(f"held up at {now[0][0]:.1f} {now[0][1]:.1f} {now[0][2]:.1f}")
+        game.send([f"pad 0.5 {'cross' if again > 2 else '-'} {-0.9 if again % 2 else 0.9} 0.6 0 0"], alive=game.takes_steps)
+        now = place(game.send(["where"], alive=game.takes_steps)[0][2]) or now
+    print(f"{'there' if left is not None and left < 3 else 'stopped'}: at " + (" ".join(f"{v:.1f}" for v in now[0]) + f", {left:.0f} m left" if now else "no place: down?"))
+    return 0 if left is not None and left < 3 else 1
+
+
 def clear_popups(send, most=40):
     """Answers what a new Guardian is told in orbit. True once orbit itself is on the screen."""
     quiet = 0
@@ -229,25 +315,49 @@ def clear_popups(send, most=40):
     return False
 
 
-# Orbit, the Director, the Crucible's page and its Private Match, then the lobby's Launch. Places as seen in 56578.
-TO_MATCH = ["point 0.1680 0.7611", "press cross", "wait 3", "point 0.6656 0.2111", "press cross", "wait 3", "point 0.5 0.6722", "wait 1", "press cross",
-            "wait 4", "point 0.8250 0.7611", "press cross", "until 180 Entering state 'activity:in_world'"]
+def pick(x, y, wait=3):
+    return [f"point {x} {y}", "wait 1", "press cross", f"wait {wait}"]
 
 
-def match():
+# From orbit: the Director, a page of it, what is on it, and Launch. Places as seen in 56578, where the page has slid to when the cursor is on them.
+DIRECTOR, EARTH, LAUNCH = pick(0.1680, 0.7611), pick(0.5, 0.82), ["point 0.8250 0.7611", "wait 0.5", "press cross", "until 240 Entering state 'activity:in_world'"]
+TO = {
+    "match": DIRECTOR + pick(0.6656, 0.2111) + pick(0.5, 0.6722, 4) + LAUNCH,
+    "devils-lair": DIRECTOR + EARTH + pick(0.4336, 0.5194, 4) + LAUNCH,
+    "patrol-earth": DIRECTOR + EARTH + pick(0.4609, 0.6681, 4) + LAUNCH,
+    "tower": DIRECTOR + pick(0.5, 0.52, 4) + LAUNCH,
+}
+
+
+def orbit():
     game = game_here()
     if not game.takes_steps():
         print("no game is taking steps: d1-pilot.py start", file=sys.stderr)
         return 2
-    send = lambda lines: game.send(lines, alive=game.takes_steps)
-    if not clear_popups(send):
+    if not clear_popups(lambda lines: game.send(lines, alive=game.takes_steps)):
         print("NO  the popups in orbit don't end", file=sys.stderr)
         return 1
-    failed = [(line, said) for line, ok, said in send(TO_MATCH) if not ok]
+    print("orbit is on the screen")
+    return 0
+
+
+def leave():
+    game = game_here()
+    failed = [(line, said) for line, ok, said in game.send(["press circle", "wait 1", "press touchpad", "wait 1.5", "pad 6 triangle 0 0 0 0", "until 90 Entering state 'setup:orbit"],
+                                                            alive=game.takes_steps) if not ok]
+    print("not left: " + "; ".join(f"{line}: {said}" for line, said in failed) if failed else "in orbit")
+    return 1 if failed else 0
+
+
+def to(name):
+    if orbit():
+        return 1
+    game = game_here()
+    failed = [(line, said) for line, ok, said in game.send(TO[name], alive=game.takes_steps) if not ok]
     if failed:
         print("NO  {}: {}".format(*failed[0]), file=sys.stderr)
         return 1
-    print("in a match: " + doing(log_tail(game.run()["log"])))
+    print("there: " + doing(log_tail(game.run()["log"])))
     return 0
 
 
@@ -282,11 +392,17 @@ def main(argv=None):
     sub = p.add_subparsers(dest="what", required=True)
     sub.add_parser("start", add_help=False)
     sub.add_parser("do").add_argument("steps", nargs="+", metavar="STEP")
+    sub.add_parser("go").add_argument("place", nargs="+", metavar="X Y [Z]")
+    sub.add_parser("orbit")
+    sub.add_parser("leave")
     sub.add_parser("match")
+    sub.add_parser("to").add_argument("where", choices=sorted(TO))
     sub.add_parser("state")
     sub.add_parser("stop")
+    if argv[:1] == ["go"]:
+        return go(argv[1:])  # (numbers below zero look like options)
     a = p.parse_args(argv)
-    return do(a.steps) if a.what == "do" else {"match": match, "state": state, "stop": stop}[a.what]()
+    return do(a.steps) if a.what == "do" else {"orbit": orbit, "leave": leave, "match": lambda: to("match"), "to": lambda: to(a.where), "state": state, "stop": stop}[a.what]()
 
 
 if __name__ == "__main__":

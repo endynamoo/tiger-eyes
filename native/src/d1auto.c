@@ -13,7 +13,7 @@
 //   pad SECS BUTTONS LX LY RX RY  buttons (- for none) and both sticks together: run, turn and fire
 //   point X Y                     a menu's cursor, 0 to 1 across and down the picture
 //   turn RIGHT UP                 the view by so many degrees; fails if it doesn't get there
-//   walk X Y SECS                 straight to a place on the ground, in the game's own units; fails if not there in time
+//   walk X Y SECS [NEAR]          straight to a place on the ground, in the game's own units, within NEAR of it (1.5); fails if not there in time
 //   where                         logs the kind of menu that is open, its cursor, the Guardian's place, and where the view faces
 //   shot [NAME]                   a screenshot, as F12 takes it
 //   play                          the last step: the game goes on, and is the player's
@@ -51,7 +51,7 @@ typedef struct {
     u32 buttons;
     int right;       // hold: the stick
     float x, y;      // hold, point, turn, walk; pad: the left stick
-    float rx, ry;    // pad: the right one
+    float rx, ry;    // pad: the right one; walk: rx is how near
     char text[200];  // to look for; shot: its name
     unsigned long long seen[SEEN];  // the numbers of the log lines that had it, the newest SEEN
     unsigned nseen;
@@ -152,7 +152,8 @@ static int parse_line(char* l, int line, Step* s, char* err, size_t nerr) {
         ok = ok && number(&at, -1, 1, &x) && number(&at, -1, 1, &y) && number(&at, -1, 1, &rx) && number(&at, -1, 1, &ry) && !word(&at);
     } else if (!strcmp(op, "point")) s->op = OP_POINT, ok = number(&at, 0, 1, &x) && number(&at, 0, 1, &y) && !word(&at);
     else if (!strcmp(op, "turn")) s->op = OP_TURN, ok = number(&at, -180, 180, &x) && number(&at, -170, 170, &y) && !word(&at);
-    else if (!strcmp(op, "walk")) s->op = OP_WALK, ok = number(&at, -1e5, 1e5, &x) && number(&at, -1e5, 1e5, &y) && number(&at, 0.1, 600, &s->secs) && !word(&at);
+    else if (!strcmp(op, "walk")) s->op = OP_WALK, ok = number(&at, -1e5, 1e5, &x) && number(&at, -1e5, 1e5, &y) && number(&at, 0.1, 600, &s->secs) &&
+        (rx = 1.5, !at[strspn(at, " \t")] || (number(&at, 0.2, 50, &rx) && !word(&at)));
     else if (!strcmp(op, "where")) s->op = OP_WHERE, ok = !word(&at);
     else if (!strcmp(op, "shot")) { s->op = OP_SHOT; ok = 1; rest(at, s->text, sizeof s->text); }
     else if (!strcmp(op, "play")) s->op = OP_PLAY, ok = !word(&at);
@@ -306,7 +307,7 @@ static int turn(float right, float up) {
     snprintf(g_why, sizeof g_why, "the view did not get there");
     return 0;
 }
-static int walk(float x, float y, double secs) {
+static int walk(float x, float y, double secs, float near) {
     float p[3], yaw, pitch, left = 0;
     int ok = 0;
     snprintf(g_why, sizeof g_why, "the Guardian's place isn't known here");
@@ -314,10 +315,11 @@ static int walk(float x, float y, double secs) {
         if (!d1_player_pos(p) || !facing(&yaw, &pitch)) break;
         left = hypotf(x - p[0], y - p[1]);
         snprintf(g_why, sizeof g_why, "still %.1f away, at %.2f %.2f %.2f", left, p[0], p[1], p[2]);
-        if (left < 1.5f) { ok = 1; break; }
+        if (left < near) { ok = 1; break; }
         float off = wrap(atan2f(y - p[1], x - p[0]) - yaw);
         d1_mouse_turn(off * 0.3f, -pitch * 0.3f);
-        hold(0, 0, 0, fabsf(off) < 0.6f ? -1.0f : 0.0f, 1);
+        // slower for the last step, or it goes past; and not on until it looks there
+        hold(0, 0, 0, fabsf(off) >= 0.6f ? 0.0f : left < 1.2f ? -0.6f : -1.0f, 1);
         if (!pause_for(0.05)) { ok = -1; break; }
     }
     let_go();
@@ -378,7 +380,7 @@ static int step_do(const Step* s, unsigned long long* mark, char* said, size_t n
         ok = pause_for(0.15);  // the menu takes it at its next frame, and marks what is under it
         break;
     case OP_TURN: return turn(s->x, s->y);
-    case OP_WALK: return walk(s->x, s->y, s->secs);
+    case OP_WALK: return walk(s->x, s->y, s->secs, s->rx);
     case OP_WHERE:
         where(said, nsaid);
         d1_log("[auto] line %d: %s", s->line, said);

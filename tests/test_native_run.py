@@ -50,6 +50,18 @@ class Guardians(unittest.TestCase):
         self.assertIn("?D1_CREATE_IF_NEW=\n", R.guardian_profile("geared", "orbit", "native-1"))
         self.assertIn("?D1_CREATE_IF_NEW=1\n", R.guardian_profile("new", "orbit", "native-1"))
 
+    def test_matchmaking_with_bots_starts_with_you_alone(self):
+        own = R.guardian_profile("own", "orbit", "native-1", "pvp")
+        self.assertIn("?D1_MM_MIN_PLAYERS=1\n", own)
+        self.assertNotIn("D1_STORE_DIR", own)
+        self.assertNotIn("D1_MM_", R.guardian_profile("geared", "orbit", "native-1"))
+        self.assertNotIn("AMBIENT", own)
+        self.assertIn("?D1_AH_PUBLIC_AMBIENT=1\n", R.guardian_profile("own", "orbit", "native-1", "all"))
+
+    def test_only_the_geared_one_may_go_to_the_tower_at_once(self):
+        self.assertIn("?D1_STORE_SEED_COMPLETED=164,165,229\n", R.guardian_profile("geared", "orbit", "native-1"))
+        self.assertNotIn("SEED_COMPLETED", R.guardian_profile("new", "orbit", "native-1") + R.guardian_profile("own", "orbit", "native-1", "all"))
+
     def test_it_goes_on_top_of_the_sessions_own_profile(self):
         for session in ("orbit", "tower"):
             base = R.guardian_profile("geared", session, "native-1").splitlines()[0].removeprefix("@include ")
@@ -82,7 +94,11 @@ class Bots(unittest.TestCase):
     def test_what_starts_them(self):
         words, env = R.bots_command("py", "pvp", "runs", "log.txt")
         self.assertTrue(Path(words[1]).is_file())
+        maps = {k: env.pop(k) for k in ("D1_SERVER_BIN", "D1_NODE", "D1_UNPACKER")}
         self.assertEqual(env, {"D1_RUN_STAGING": "runs", "D1_SHAD_LOG": "log.txt", "CB_NO_PVE_BOTS": "1"})
+        self.assertTrue(all(v.startswith(("bin", "tools")) for v in maps.values()), "the release's own")
+        own = R.bots_command("py", "pvp", "runs", "log.txt", Path("release"), Path("mine"))[1]
+        self.assertEqual((own["D1_SERVER_BIN"], Path(own["D1_NODE"]).parts[0]), ("mine", "release"))
         self.assertEqual(R.bots_command("py", "all", "runs", "log.txt")[1]["CB_PVE_BOTS"], "1")
         watcher = Path(words[1]).read_text(encoding="utf-8")
         for name in ("CB_PVE_BOTS", "CB_NO_PVE_BOTS"):
