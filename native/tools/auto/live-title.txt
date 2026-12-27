@@ -1,0 +1,4 @@
+# As live.txt, but the steps begin at the first picture: for the title, the character screen and a new Guardian.
+never the graphics card stopped responding
+until 300 first frame drawn by the renderer is on screen
+live

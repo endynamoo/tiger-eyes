@@ -9,10 +9,14 @@ the build takes the place of the release's native runner (bin/native/shadPS4.exe
 the next run if this one was cut off.
 
   --auto NAME|FILE   the game plays a script (native/tools/auto/NAME.txt, or a file; the steps are in native/src/d1auto.c). Without it the
-                     game is yours, and the report still says what the run reached.
+                     game is yours, and the report still says what the run reached. A script that ends with "live" (live, live-title) goes on
+                     with the steps d1-pilot.py sends.
   --bots pvp|all     AI players (lab/crucible-bots) for as long as the game runs: they fill Crucible matches, and with "all" strikes, raids,
                      missions and patrols beside you too. Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
   --vr N             D1_VR: 0 flat (default), 1 the flat screen in a headset, 2 stereo.
+  --guardian WHO     own: your own save (default). geared: the servers' stock Guardian, with gear and the Director open (default with --auto).
+                     new: no Guardian yet, so the game opens character creation. geared and new are made for this run and saved in
+                     its folder: your own save is neither read nor written.
   --set KEY=VALUE    any other setting of the game (D1_FPS=60).
 
 Exit code: 0 the run was good, 1 it was not, 2 it could not start. The run's folder, with report.json, the logs and the
@@ -70,6 +74,16 @@ def settings_text(vr, extra):
     return "".join(f"{k}={v}\n" for k, v in values.items())
 
 
+def guardian_profile(who, session, name):
+    """The launch profile for a Guardian made for one run, or None for the player's own save. It goes on top of the session's own profile,
+    in the same folder."""
+    if who == "own":
+        return None
+    base = "session-tower.env" if session == "tower" else "session-base.env"
+    create = "1" if who == "new" else ""  # empty: the session's geared Guardian is there from the first sign-on
+    return f"@include {base}\n\n[server]\n?D1_STORE_DIR=${{STAGING}}/player-store-{name}\n?D1_CREATE_IF_NEW={create}\n"
+
+
 def auto_script(name):
     """The script a name or a path stands for."""
     if re.fullmatch(r"[A-Za-z0-9_-]+", name):
@@ -82,6 +96,19 @@ def auto_script(name):
     if not path.is_file():
         raise ValueError(f"--auto {name}: no such file")
     return path
+
+
+def live_folder(staging, script, run):
+    """An empty folder for the steps of a script that ends with "live" and their answers, or None."""
+    steps = [line.strip() for line in Path(script).read_text(encoding="utf-8").splitlines()]
+    if [s for s in steps if s and not s.startswith("#")][-1:] != ["live"]:
+        return None
+    folder = Path(staging) / "live"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("steps.txt", "answers.txt", "run.json"):
+        (folder / name).unlink(missing_ok=True)
+    (folder / "run.json").write_text(json.dumps(run, indent=2) + "\n", encoding="utf-8")
+    return folder
 
 
 class Borrowed:
@@ -132,7 +159,8 @@ def bots_command(python, kind, staging, log):
 def report(log, vr=0, auto=False, receipt=None):
     """What a run's log says: the milestones, the trouble, the frame rate, and whether the run was good."""
     lines = log.splitlines()
-    first = lambda pattern: next((i for i, line in enumerate(lines) if re.search(pattern, line)), None)
+    # Not in the script's own lines: they quote the texts it waits for, which the game may never have logged.
+    first = lambda pattern: next((i for i, line in enumerate(lines) if not line.startswith("[auto]") and re.search(pattern, line)), None)
     reached = {name: first(pattern) is not None for name, pattern in MILESTONES + VR_MILESTONES.get(vr, [])}
     trouble = [name for name, pattern in TROUBLE if first(pattern) is not None]
     rates = [float(m.group(1)) for line in lines if (m := re.search(r"\[rate\] last \d+ s: ([\d.]+) frames/s", line))]
@@ -192,6 +220,7 @@ def main(argv=None):
     p.add_argument("--python", default=sys.executable, help="the Python the bots run with (default: this one)")
     p.add_argument("--vr", type=int, choices=(0, 1, 2), default=0)
     p.add_argument("--session", choices=("orbit", "tower"), default="orbit")
+    p.add_argument("--guardian", choices=("own", "geared", "new"), help="default: geared with --auto, else own")
     p.add_argument("--minutes", type=int, default=0, help="the longest the run may take (default: 30 with --auto, else no limit)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     p.add_argument("--dry-run", action="store_true", help="only say what the start script would do")
@@ -226,11 +255,22 @@ def main(argv=None):
     if not a.dry_run and staging.returncode:
         print("d1-native-run: this PC isn't set up yet. Run the release's Destiny.exe once: Setup, This PC, Set up everything.", file=sys.stderr)
         return 2
+    live = None
+    if script and not a.dry_run:
+        live = live_folder(staging.stdout.strip(), script, {"name": name, "log": str(release / "bin" / "native" / "user" / "log" / "shad_log.txt")})
+        if live:
+            env["D1_AUTO_LIVE"] = str(live)
     settings = release / "tools" / "launcher" / f".{name}.env"
+    profile = settings.with_name(f".{name}-guardian.env")
+    guardian = guardian_profile(a.guardian or ("geared" if script else "own"), a.session, name)
+    if guardian:
+        env["D1_LAUNCHER_PROFILE"] = str(profile)
     began = time.time()
     bots = None
     try:
         settings.write_text(text, encoding="utf-8")
+        if guardian:
+            profile.write_text(guardian, encoding="utf-8")
         with Borrowed(release, a.exe, loader if a.vr else None):
             cmd = [str(pwsh), "-NoProfile", "-File", str(start), "-Session", a.session, "-Name", name, "-Settings", str(settings),
                    "-Minutes", str(minutes)] + (["-DryRun"] if a.dry_run else [])
@@ -247,10 +287,16 @@ def main(argv=None):
                 with open(runs[-1] / "bots.log", "w", encoding="utf-8") as out:
                     bots = subprocess.Popen(words, env=env | own, stdout=out, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             receipt = wait_for_end(boot, minutes * 60 + 120 if minutes else 7 * 86400)
+            save = Path(staging.stdout.strip()) / f"player-store-{name}"
+            if guardian and receipt and save.is_dir():
+                shutil.move(save, runs[-1] / "player-store")
     finally:
         if bots and bots.poll() is None:
             bots.terminate()
         settings.unlink(missing_ok=True)
+        profile.unlink(missing_ok=True)
+        if live:  # nobody takes steps any more: d1-pilot.py sees it by this
+            (live / "answers.txt").unlink(missing_ok=True)
     log = boot / "emulator.log"
     result = report(log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "", a.vr, bool(script), receipt)
     if receipt is None:

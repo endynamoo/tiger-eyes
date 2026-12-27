@@ -403,9 +403,25 @@ python tools/ps4_setup/d1-native-run.py --release <release folder> --auto orbit 
 python tools/ps4_setup/d1-native-run.py --release <release folder> --bots all       # with AI players (lab/crucible-bots)
 ```
 
+`--guardian` says who plays: your own save (the default when you play), or one made for the run and kept in its folder: `geared` (the default with
+`--auto`) or `new`, for character creation. Those two neither read nor write your own save.
+
 A script (`D1_AUTO=<file>`; `tools/auto/`) has one step a line: wait for a text in the log, press, hold a stick, take a
 screenshot. The steps are listed in `src/d1auto.c`. The buttons go in where the game reads its controller, so the window needs no
-focus. Not yet run with the game: `tools/auto_test.c` and `tests/test_native_run.py` cover it offline.
+focus. `tools/auto_test.c` and `tests/test_native_run.py` cover it offline. Run with the game on Windows (56578, local servers): from the title to
+orbit by itself.
+
+`tools/ps4_setup/d1-pilot.py` plays step by step while the game runs, for a person at a terminal or a program that looks at the screenshots:
+
+```
+python tools/ps4_setup/d1-pilot.py start --release <release folder>                 # to orbit, and then it waits for steps
+python tools/ps4_setup/d1-pilot.py match                                            # from orbit into a Private Match
+python tools/ps4_setup/d1-pilot.py do "turn 90 0" "pad 1 r2 0 -1 0 0" where shot    # turn right, run and fire, say where, take a picture
+python tools/ps4_setup/d1-pilot.py stop
+```
+
+The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `match`, and turning, walking,
+jumping and firing in a Skirmish on The Anomaly.
 
 ### VR headsets (experimental, off by default)
 
@@ -552,7 +568,7 @@ Not yet tested in the game, or between two PCs.
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
-- `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`)
+- `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`), or step by step (`D1_AUTO_LIVE`)
 - `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)

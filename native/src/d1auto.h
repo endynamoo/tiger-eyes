@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// d1native: a run that plays itself from a script (D1_AUTO=<file>), for tests nobody has to sit through. See d1auto.c.
+// d1native: a run that plays itself from a script (D1_AUTO=<file>), or takes its steps while it runs (D1_AUTO_LIVE=<folder>), for tests
+// nobody has to sit through. See d1auto.c.
 #pragma once
 #include <stddef.h>
 
