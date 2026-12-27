@@ -6231,7 +6231,7 @@ def hit_taken(b_, hit_, by_handle, now, at=None, me=None):
     """Writes such a hit down for the bot: always for its death line, and for its choices where it is careful. at: where it lies, me: where the bot stands.
     From there, or from where the enemy is when that is known, the bot knows which way to look."""
     _, dmg_, pools_, _how = hit_
-    b_.pve_taken = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 10.0] + [(now, dmg_, pools_ and pools_[1])]
+    b_.pve_taken = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 10.0] + [(now, dmg_, pools_ and pools_[1], by_handle, thing_at(b_.g, by_handle))]
     if pools_:
         b_.full_health = max(getattr(b_, 'full_health', 0.0), pools_[0])
     if not b_.careful():
@@ -6245,6 +6245,33 @@ def hit_taken(b_, hit_, by_handle, now, at=None, me=None):
         b_.hit_from(now, me, ENEMIES[eid_]['pos'])
     elif me is not None and at is not None and 0.08 < math.dist(at[:2], me[:2]) < 1.5:       # the side of the body it lies on
         b_.hit_from(now, me, tuple(me[k_] + 30.0 * (at[k_] - me[k_]) for k_ in (0, 1)))
+
+
+def thing_at(g_, handle):
+    """Where the thing with that transform is, or None."""
+    try:
+        import goto as gt_
+        if handle in (0, 0xFFFFFFFF):
+            return None
+        at_ = g_.p.u(g_.base + gt_.TRANSFORM_BASE, 'Q') + (handle & 0x1FFF) * g_.p.u(g_.base + gt_.TRANSFORM_STRIDE, 'I') + 0xE0
+        got_ = struct.unpack('<3f', g_.p.read(at_, 12))
+        return got_ if all(math.isfinite(v) and abs(v) < 1e5 for v in got_) else None
+    except (OSError, AttributeError, struct.error, TypeError):
+        return None
+
+
+def killer_line(b_, at, died):
+    """Who dealt the last hits before a death, a moment after it (one shot that kills is read after the body is gone), known enemy or not: how much, from
+    where, and how far above it. (The user saw them killed by something invisible, "like a laser from the sky".)"""
+    last_ = [h_ for h_ in getattr(b_, 'pve_taken', []) if -5.0 < h_[0] - died < 2.0][-3:]
+    if not last_:
+        return f'brains: killer: bot {b_.i}: no hit came in, before or after'
+    out_ = []
+    for t_, dmg_, left_, by_, from_ in last_:
+        kind_ = next((e_.get('type') for e_ in ENEMIES.values() if e_.get('th') == by_ and by_), None)
+        far_ = f', {math.dist(from_[:2], at[:2]):.0f} m off and {from_[2] - at[2]:+.0f} m up at ({from_[0]:.0f}, {from_[1]:.0f}, {from_[2]:.0f})' if from_ and at else ', nobody knows where'
+        out_.append(f'{dmg_:.0f} damage {t_ - died:+.1f} s by {by_:#x} ({kind_ or "no enemy on the list"}){far_}')
+    return f'brains: killer: bot {b_.i}: ' + '; '.join(out_)
 
 
 def death_line(b_, at, mates, now):
@@ -7188,6 +7215,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                                 at_ = last_pose.get(j)
                                 say(death_line(b_, at_, sum(1 for k_, p_ in poses.items() if at_ and k_ != j and p_ is not None and team_of(k_) == b_.team
                                                             and math.dist(p_[:2], at_[:2]) < 20.0), now))
+                                b_.died = now, at_
+            for b_ in brains:
+                if getattr(b_, 'died', None) and now - b_.died[0] > 1.5:
+                    say(killer_line(b_, b_.died[1], b_.died[0]))
+                    b_.died = None
             for b_ in brains:                 # what the game really holds in each bot's action (diagnostic)
                 try:
                     a_ = game.p.read(game.base + actions.UPDATE + 0x20 + b_.i * 0xE0, 0xE0)
