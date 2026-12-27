@@ -398,6 +398,19 @@ replans; one more than 40 points behind the front with no enemy seen for 10 s is
 `teacher.py`). They sprint when travelling, jump only where the path rises, and deploy their Ghost at an armed console.
 `routesim.py` runs `Brain.step()` offline against a mock wall, to compare changes without the game.
 
+How they fight the game's own enemies outside the raids (`brain.py`, `Brain.careful`; offline only so far, not seen in the game):
+
+- A hit by an enemy counts. Before, `run_team` dropped every damage event whose attacker is no player, so no bot knew that it was being shot.
+- With half its health gone since it was last left alone for 5 s a bot breaks off, whether it sees its target or not: away from who hit it
+  and who sees it, to a place on the walking map that they see least of, and on from there if it is found. It is back after 5 s without a hit.
+- It stands and shoots from 18 m at one of several; one alone it still goes up to.
+- An enemy the game has not been asked about yet is not "in sight".
+- Every death with enemies about is one line, `brains: death: ...`: what it was doing, its last hits, what was left, who saw it. At the end
+  of a run: how the hits by enemies were read. `nobody` there means hits that could not be given to a bot.
+
+`CB_PVE_CARE=0` turns the choices off and leaves the lines, to compare two runs. Players are fought as before, and so are raids. `fightsim.py`
+plays the whole step against packs that stand and shoot, with and without; what it leaves out stands at its top.
+
 Known open (Devil's Lair): the Ghost deploy is not drawn for bots; bot sparrows; a super's tether can catch a teammate
 (the object's team component is not set for bot casts: logged, not fixed).
 
@@ -418,7 +431,7 @@ a row says otherwise.
 | Aim | Weak. About 0.5–0.8% of firing steps hit. Near range is best (about 4–6% at the best pitch offset); mid and long range are near 0. Per-pull look error is now logged to tell lag, lead and spread apart. |
 | Supers | Input works (Golden Gun came out), but there is no reliable "super ready" signal, so it is off (`SUPER_SLOT=False`). |
 | Spawn zones and flipping | Spawns are learned. Bots don't follow team zones or flips yet. |
-| Health and shield fields | Not found yet. Damage numbers come from the hook instead. |
+| Health and shield fields | Not found yet. Damage numbers come from the hook instead, and what a bot has left from the last hit it took. |
 | PvE (strikes, Nightfalls, raids) | Early: bots target mission squads with per-enemy health offsets; not tuned. |
 | Play away from Rusted Lands | Poor. No nav data was found on The Anomaly, so bots walk into walls and jump at ledges; grenades often hit themselves; reaction is slow (the aim waits to settle before firing). |
 | Bot problems seen on 16 Dec | A friendly bot's grenade hurts you; your hit marker ticks when a bot hits someone; your super kills make orbs for every friendly bot; no bot revived you; bots carry your name and armour. Also: choosing The Anomaly in the lobby gave a different Moon map. |
@@ -445,6 +458,7 @@ a row says otherwise.
 | `bodylab/matchbots.py`, `bodylab/pmmap.py` | Private Match companion: game type → bot count; the lobby's map and limits |
 | `bodylab/session.py`, `bodylab/routes.py` | The live session, the launched activity and its kind; a strike's route from your recordings |
 | `bodylab/teacher.py`, `bodylab/routesim.py` | Watches the bots on a route (put-back of a bot far behind); offline route simulator |
+| `bodylab/fightsim.py` | Offline fight simulator: the bots against packs of standing enemies |
 | `bodylab/coach.py` | With no route (raids, arenas): stars and marks per bot change its habits (how early it slows near a place to hold, how far it hunts from you), kept per world |
 | `bodylab/holds.py` | Which places of a raid want holding now (mod.json `holds`), from the script host's call trace and your own volume tables |
 | `bodylab/raid.py`, `bodylab/eyes.py` | The Vault of Glass: one job per bot for each part; where an Oracle can be seen from |

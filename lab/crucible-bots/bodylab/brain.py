@@ -1058,9 +1058,11 @@ class Brain:
         near_en = sum(1 for _, p_ in enemies if math.dist(p_[:2], me[:2]) < 25)
         near_tm = sum(1 for _, p_ in mates if math.dist(p_[:2], me[:2]) < 20)
         dmg3 = sum(d_ for t_, d_ in self.dmg_taken if now - t_ < 3.0)
-        dealt3 = sum(d_ for t_, d_ in self.dmg_dealt if now - t_ < 3.0)
+        care_ = self.careful()
+        hurt_ = self.hurt(now) if care_ else 0.0
+        dealt3 = sum(d_ for t_, d_ in (self.dmg_dealt + self.dmg_pve if care_ else self.dmg_dealt) if now - t_ < 3.0)
         last_hit = max((t_ for t_, _ in self.dmg_taken), default=-99.0)
-        seen = bool(tgt) and not hidden_
+        seen = bool(tgt) and not hidden_ and (not care_ or self.in_sight(tgt[0], now))
         # 03:55 (mission run: 2000+ state changes per bot in 7 min, hunt<->fight every 0.1 s): the line-of-sight answer
         # flickers; a target seen within the last 0.4 s still counts as seen for the choice of state
         seen_state_ = seen or (bool(tgt) and now - getattr(self, 'seen_last_t', -99.0) < 0.4)
@@ -1084,6 +1086,10 @@ class Brain:
         elif sup_:
             st = 'evade'
             self.evade_from = min(sup_, key=lambda e_: math.dist(e_[1][:2], me[:2]))[1]
+        elif care_ and (hurt_ >= self.breaks_at(hurt_) or self.state == 'disengage' and (now < self.flee_until or now - last_hit < SHIELD_REGEN)):
+            # hit by whomever, its target in sight or not: away, and not back before it has been left alone for long enough
+            st = 'disengage'
+            self.fall_back(me, tgt, now)
         elif self.state == 'reposition' and now - self.state_since < 6.0 and getattr(self, 'repo_goal', None) \
                 and math.dist(self.repo_goal[:2], me[:2]) > 2.5:
             st = 'reposition'
@@ -1095,7 +1101,7 @@ class Brain:
                        or (mag == 0 and dist < 15 and dist > MELEE_LUNGE)
                        # 15:45 (good players): outnumbered by two or more and not winning -> fall back to the team and
                        # make them come through a corner one at a time, instead of taking the 1v3 in the open
-                       or (near_en >= near_tm + 3 and dealt3 <= dmg3 and dmg3 > 0)):
+                       or (near_en >= near_tm + 3 and dealt3 <= dmg3 and dmg3 > (0.5 * self.breaks_at(hurt_) if care_ else 0))):
             # shields broken and taking more than
             # it gives (or outnumbered, or empty up close) -> the nearest spot the enemy cannot shoot into, then reload
             # and regenerate there
@@ -1159,6 +1165,10 @@ class Brain:
                 if STRIKE_ROUTE and fwd > 0 and dist > 12 and not wanted_:
                     # no straight push across a room on a strike route (into crates and walls): hold and shoot
                     fwd = 0.0
+                if care_ and fwd > 0 and not wanted_ and near_en > 1 and dist <= PVE_STAND_M:
+                    # with a friend more than enemies about it counted as winning, and walked up to the pack until it could hit them by hand
+                    fwd = 0.0
+                    SC['pve_stands'] = SC.get('pve_stands', 0) + 1
         elif st == 'ambush':
             fwd, strafe = 0.0, 0.0                               # hold the angle, open with a full magazine
             self.crouch_until = now + 0.2                        # 15:40: crouched (off the radar, a smaller target)
@@ -1169,15 +1179,16 @@ class Brain:
             # 15:45 (good players peek): once the shields are mostly back (4 s untouched) and the magazine is full,
             # shoulder-peek - strafe out 0.35 s, back 0.5 s - so the fight restarts on its terms (the fight state takes
             # over the moment the target is in sight and firing is on)
-            if now - last_hit > 0.8 * SHIELD_REGEN and (not self.mag_cap or (mag or 0) >= self.mag_cap):
+            if not care_ and now - last_hit > 0.8 * SHIELD_REGEN and (not self.mag_cap or (mag or 0) >= self.mag_cap):
                 ph_ = (now - self.state_since) % 0.85
                 strafe = (1.0 if ph_ < 0.35 else -0.6) * getattr(self, 'peek_side', 1)
                 SC['peeks'] = SC.get('peeks', 0) + (1 if ph_ < 0.04 else 0)
         elif st == 'disengage':
-            if mates:
+            from_ = next(iter(self.threats(me, tgt, now)), None) if care_ else tgt[1] if tgt else None
+            if mates and not care_:                 # (on patrol there is always one a step away: it stood still beside him)
                 goal = min(mates, key=lambda m_: math.dist(m_[1][:2], me[:2]))[1]
-            elif tgt:
-                ax_, ay_ = me[0] - tgt[1][0], me[1] - tgt[1][1]
+            elif from_:
+                ax_, ay_ = me[0] - from_[0], me[1] - from_[1]
                 n_ = math.hypot(ax_, ay_) or 1.0
                 goal = (me[0] + ax_ / n_ * 12, me[1] + ay_ / n_ * 12, me[2])
             else:
@@ -1282,6 +1293,85 @@ class Brain:
             if mv_ is not None:
                 fwd, strafe = mv_
         return fwd, strafe
+
+    def careful(self):
+        """Does it fight the game's own enemies, where nobody gave it a job? Then its health is worth more than the next kill.
+        Not in a raid (raid.py says who hides, and measured that hiding costs lives there), and never against players."""
+        return PVE and PVE_ONLY and PVE_CARE and not (RAID is not None and RAID.on)
+
+    def in_sight(self, eid, now):
+        """Does the game say this one is in sight? One it was not asked about yet is not: hidden_ in step() takes him for seen, and
+        with a new target every third of a second the bots were 'fighting' two thirds of their time, a wall in between."""
+        v_ = self.los_seen.get(eid)
+        if v_ is not None and now - v_[1] < 0.5:
+            return v_[0] != 0
+        return not any(now - t_ < 2.0 for _, t_ in self.los_seen.values())        # (no answers at all: line of sight is off)
+
+    def hurt(self, now):
+        """The damage it took since it was last left alone for SHIELD_REGEN s (its health comes back after that)."""
+        sum_, next_ = 0.0, now
+        for t_, d_ in reversed(self.dmg_taken):
+            if next_ - t_ >= SHIELD_REGEN:
+                break
+            sum_, next_ = sum_ + d_, t_
+        return sum_
+
+    def breaks_at(self, hurt):
+        """The damage at which it breaks off: a share of its own health, so that armour counts. How much that is, the hits on it say (the
+        most there ever was before one, hit_taken); where they don't, or say less than it has already taken: SHIELD_BREAK, as in the Crucible."""
+        full_ = getattr(self, 'full_health', 0.0)
+        return PVE_SHARE * full_ if full_ > hurt else SHIELD_BREAK
+
+    def seen_by(self, me, now):
+        """The enemies the game says have it in sight (it answers for its target and the two nearest), the nearest first."""
+        see_ = [k_ for k_, v_ in self.los_seen.items() if k_ in ENEMIES and v_[0] != 0 and now - v_[1] < 0.6]
+        return sorted(see_, key=lambda k_: math.dist(ENEMIES[k_]['pos'][:2], me[:2]))
+
+    def threats(self, me, tgt, now):
+        """Where those are it has to get away from, the worst first: who hit it, who sees it, its target. Two are enough."""
+        by_ = getattr(self, 'hurt_by', None)
+        by_ = by_[0] if by_ and now - by_[1] < 3.0 else None
+        who_ = dict.fromkeys([by_, *self.seen_by(me, now), tgt[0] if tgt else None])
+        return [tuple(ENEMIES[k_]['pos'][:3]) for k_ in who_ if k_ in ENEMIES][:2]
+
+    def way_out(self, me, threats):
+        """Where to go when it breaks off: of the places 8 and 16 m around it that take it away from them, the one the fewest of them
+        see into (clear_shot, which knows walls but no heights), then the furthest off. None without a walking map or such a place.
+        (Offline, on a patrol's own map, from 106 places where bots had stood: this found one 94 times, find_cover 58 times.)"""
+        nm_ = getattr(NAV, 'nm', None)
+        if nm_ is None or not threats:
+            return None
+        far_ = lambda p_: min(math.dist(t_[:2], p_[:2]) for t_ in threats)
+        found_ = []
+        for r_ in (8.0, 16.0):
+            for k_ in range(8):
+                a_ = 2 * math.pi * k_ / 8
+                on_ = nm_.locate_all(me[0] + r_ * math.cos(a_), me[1] + r_ * math.sin(a_), me[2], 1.0, 1)
+                if not on_ or abs(on_[0][1][2] - me[2]) > 3.0:
+                    continue
+                p_ = tuple(on_[0][1])
+                if far_(p_) > far_(me) + 0.3 * r_:
+                    found_.append((sum(1 for t_ in threats if clear_shot(t_, p_)), -far_(p_), p_))
+        for _, _, p_ in sorted(found_)[:3]:
+            way_ = NAV.path(me, p_)
+            if way_ and sum(math.dist(a_[:2], b_[:2]) for a_, b_ in zip(way_, way_[1:])) < 1.5 * math.dist(me[:2], p_[:2]) + 4.0:
+                return p_
+        return None
+
+    def fall_back(self, me, tgt, now):
+        """It breaks off, or has: where to. Another place when it is still hit or seen in the one it went to."""
+        new_ = self.state != 'disengage'
+        if new_:
+            self.flee_until = now + 2.5
+        since_ = getattr(self, 'cover_t', -99.0)
+        if not new_ and now - since_ < 1.5:
+            return
+        there_ = getattr(self, 'cover', None) is None or math.dist(self.cover[:2], me[:2]) <= 1.2
+        found_ = any(t_ > since_ for t_, _ in self.dmg_taken) \
+            or any(math.dist(ENEMIES[k_]['pos'][:2], me[:2]) < PVE_FAR_M for k_ in self.seen_by(me, now)[:1])
+        if new_ or there_ and found_:
+            self.cover, self.cover_t = self.way_out(me, self.threats(me, tgt, now)), now
+            SC['fall_backs'] = SC.get('fall_backs', 0) + 1
 
     def aim_height(self, dist, now):
         """15:20 (streamers go for the head): the height above the target's feet to aim at, chosen per range band from
@@ -5333,6 +5423,13 @@ SC = {'react': [], 'shots_you': [0] * 5, 'hits_you': [0] * 5, 'crits_you': 0, 'h
       'fire_steps': 0, 'super_casts': 0, 'super_kills': 0}
 POSES = {}
 SHIELD_BREAK, SHIELD_REGEN, MELEE_LUNGE = 140.0, 5.0, 3.5
+# Against the game's own enemies outside the raids (Brain.careful): patrol, strikes, arenas. In the Crucible 140 damage in 3 s is a
+# lost duel; a pack takes the same health in small bites over ten seconds, so there it counts since the bot was last left alone.
+PVE_CARE = os.environ.get('CB_PVE_CARE', '1') != '0'     # 0: as before 27 Dec, for an A/B in the game
+PVE_SHARE = 0.5            # so much of its own health gone since it was last left alone for SHIELD_REGEN s, and it breaks off (ours)
+PVE_STAND_M = 18.0         # m: from here it stands and shoots at one of several, and does not walk in among them (ours)
+PVE_FAR_M = 40.0           # m: in sight of somebody further off is good enough a place to wait in (ours)
+PVE_HITS = {}              # how the hits enemies landed on players were read (enemy_hit_on) -> how many
 MAX_FIRE_M = 60.0
 KNIFE = {'cd': 30.0}       # throwing-knife cooldown estimate (s), learned; brain-memory '_knife'
 TEAM_FOCUS = {}            # team -> {enemy: last time a bot of that team hit it} (team shooting)
@@ -5965,6 +6062,68 @@ class ControlZones:
         return (f'Control (simulated ownership): zones owned now {self.owner}; captures {self.caps}; zone-seconds held '
                 f'{ {k: round(v) for k, v in self.held_s.items()} }; seconds inside a zone per player '
                 f'{ {k: round(v) for k, v in sorted(self.time_in.items())} }')
+
+
+def enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses):
+    """(player, damage, (health and shield before, after) or None, how it was read) of a 'received damage' event that no other player dealt; None when a
+    player did, or nobody of ours was hit. An enemy is nobody's biped, so run_team dropped these hits, every one of them: the bots never knew
+    that they were being shot. Between players a hit is two events, one naming who was hit (pending) and one naming who did it; a hit on an
+    enemy is the first alone (who_shot), so an enemy's should be the second alone, and who was hit is known by where the hit lies. Worked out
+    offline from the record as run_team reads it: not seen in the game yet. PVE_HITS counts which way it went, and the run says so at its end."""
+    by_ = biped_of.get(u_[0x7C // 4])
+    if pending is not None and pending[0] is not None:
+        if by_ is not None and by_ != pending[0]:
+            return None
+        who_, how_ = pending[0], 'pair' if by_ is None else 'own'
+    elif by_ is not None:
+        return None
+    else:
+        who_, how_ = biped_of.get(u_[0x78 // 4]), 'handle'
+        dmg_ = sum(v for v in f_[14:16] if v == v and 0 < v < 1e5)
+        at_ = f_[4:7]
+        if who_ is None and all(math.isfinite(v) for v in at_) and any(at_):
+            near_ = min(((math.dist((p_[0], p_[1], p_[2] + 1.0), at_), j_) for j_, p_ in poses.items() if p_ is not None), default=(99.0, None))
+            who_, how_ = (near_[1] if near_[0] < 1.5 else None), 'place'          # (a hit lies on the body, its pose at the feet; 1.5 m: ours)
+        if who_ is None:
+            PVE_HITS['nobody'] = PVE_HITS.get('nobody', 0) + 1
+            return None
+    PVE_HITS[how_] = PVE_HITS.get(how_, 0) + 1
+    pool_ = f_[12:16]
+    pools_ = None
+    if all(v == v and 0.0 <= v < 1e5 for v in pool_) and pool_[0] + pool_[1] > 0:
+        pools_ = (pool_[0] + pool_[1], max(0.0, pool_[0] - pool_[2]) + max(0.0, pool_[1] - pool_[3]))
+    return who_, dmg_, pools_, how_
+
+
+def hit_taken(b_, hit_, by_handle, now):
+    """Writes such a hit down for the bot: always for its death line, and for its choices where it is careful."""
+    _, dmg_, pools_, _how = hit_
+    b_.pve_taken = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 10.0] + [(now, dmg_, pools_ and pools_[1])]
+    if pools_:
+        b_.full_health = max(getattr(b_, 'full_health', 0.0), pools_[0])
+    if not b_.careful():
+        return
+    if dmg_ > 0:
+        b_.dmg_taken.append((now, dmg_)); del b_.dmg_taken[:-50]
+    eid_ = next((k_ for k_, e_ in ENEMIES.items() if e_.get('th') is not None and e_['th'] == by_handle), None)
+    if eid_ is not None:
+        b_.hurt_by = (eid_, now)
+
+
+def death_line(b_, at, mates, now):
+    """One line per death: how it stood when it died, for the next look at why."""
+    hits_ = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 5.0]
+    said_ = 'no hit read'
+    if hits_:
+        left_ = 'health not read' if hits_[-1][2] is None else f'{hits_[-1][2]:.0f} of {b_.full_health:.0f} left'
+        said_ = f'{len(hits_)} hits {sum(h_[1] for h_ in hits_):.0f} damage in 5 s, {left_} after the last {now - hits_[-1][0]:.1f} s ago'
+    near_ = sorted(math.dist(e_['pos'][:2], at[:2]) for e_ in ENEMIES.values() if e_.get('pos')) if at else []
+    see_ = sum(1 for k_, v_ in b_.los_seen.items() if k_ in ENEMIES and v_[0] != 0 and now - v_[1] < 1.0)
+    tr_ = b_.trail[-15:]
+    v_ = math.dist(tr_[0][1], tr_[-1][1]) / (tr_[-1][0] - tr_[0][0]) if len(tr_) > 1 and tr_[-1][0] > tr_[0][0] else 0.0
+    return (f'brains: death: bot {b_.i} in {b_.state} for {now - (b_.state_since or now):.1f} s, {said_}; {see_} saw it, {sum(1 for d_ in near_ if d_ < 25.0)} enemies in 25 m, '
+            f'nearest {f"{near_[0]:.0f} m" if near_ else "-"}, {mates} friends in 20 m; {v_:.1f} m/s, magazine {getattr(b_, "_mag_prev", None)}'
+            f'{", reloading" if now < b_.reload_until else ""}')
 
 
 def who_shot(brains, eid, now, window=0.6):
@@ -6887,6 +7046,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             if b_.who:
                                 b_.who.death(now)
                             learner.end(b_, now, True, say)
+                            if PVE:
+                                at_ = last_pose.get(j)
+                                say(death_line(b_, at_, sum(1 for k_, p_ in poses.items() if at_ and k_ != j and p_ is not None and team_of(k_) == b_.team
+                                                            and math.dist(p_[:2], at_[:2]) < 20.0), now))
             for b_ in brains:                 # what the game really holds in each bot's action (diagnostic)
                 try:
                     a_ = game.p.read(game.base + actions.UPDATE + 0x20 + b_.i * 0xE0, 0xE0)
@@ -7231,7 +7394,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             if COACH is not None:
                                 COACH.on_damage(bb.i, dmg_, now)
                             continue
-                    elif tag == 2 and pending:
+                    if tag == 2 and PVE:
+                        eh_ = enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses)
+                        if eh_ is not None and by_index.get(eh_[0]) is not None:
+                            hit_taken(by_index[eh_[0]], eh_, u_[0x7C // 4], now)
+                    if tag == 2 and pending:
                         victim, hpos, crit = pending
                         attacker = biped_of.get(u_[0x7C // 4])
                         pending = None
@@ -7787,6 +7954,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         say(f'brains: ENEMY crit height per type (median, n): ' + str({k_: (round(enemy_head(k_), 2), len(v_)) for k_, v_ in ENEMY_CRIT.items()}))
         say(f'brains: WEAPON per kind of enemy and range (slot: shots, hits, damage per s of trigger): {WEAP.table()}'); say(f'brains: AIM HEIGHT per kind (m over the part: shots, damage a shot): {AIMZ.table()}')
         say(f'brains: WEAK SPOT per enemy (where from its body part; critical hits of all): {WEAK.table()}')
+        say(f"brains: hits taken from enemies, by how they were read: {PVE_HITS}; fell back {SC.get('fall_backs', 0)} times, "
+            f"stood instead of walking in {SC.get('pve_stands', 0)} steps; careful {'on' if PVE_CARE else 'off'}")
         say(f"brains: hits on enemies {SC.get('pve_hits', 0)}, critical {SC.get('pve_crits', 0)} = {100 * SC.get('pve_crits', 0) / max(1, SC.get('pve_hits', 0)):.0f} %")
     for b_ in brains:
         if b_.who:
