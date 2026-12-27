@@ -248,7 +248,7 @@ class DeathLine(Setting):
         for ago, left in ((2.0, 170.0), (0.3, 35.0)):
             brain.hit_taken(self.bot, (1, 40.0, (200.0 if left > 100 else 75.0, left), 'place'), FOE, self.now - ago)
         self.assertEqual(brain.death_line(self.bot, self.me, 4, self.now),
-                         'brains: death: bot 1 in fight for 3.2 s, 2 hits 80 damage in 5 s, 35 of 200 left after the last 0.3 s ago; '
+                         'brains: death: bot 1 at (0, 0, 0) in fight for 3.2 s, 2 hits 80 damage in 5 s, 35 of 200 left after the last 0.3 s ago; '
                          '1 saw it, 1 enemies in 25 m, nearest 11 m, 4 friends in 20 m; 2.0 m/s, magazine 3')
 
     def test_a_bot_nothing_is_known_of(self):
