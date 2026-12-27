@@ -140,7 +140,7 @@ found; a part without a texture is left out, that one has one.
 
 ## In the Tower (`strollers.py`)
 
-With `people`, 15 of them (`"tower_people"` in `mod.json`) are about in the Tower and the other social places. They walk to somewhere, stop, look round, and turn to you
+With `people` and `"pve_bots": true` in `mod.json` (it is off there), 15 of them (`"tower_people"`) are about in the Tower and the other social places. They walk to somewhere, stop, look round, and turn to you
 when you come up to them; a sweat runs and hops, a casual strolls. Only floor that is connected on foot to where you stand is used.
 Seen in the Tower (56578, d1native on Windows, 27 Dec): 16 with their names, walking about at 60 frames a second. 17 stood there for 12 s; with 18 the game ended itself
 (its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they wear what you wear, and don't dance.
@@ -153,9 +153,9 @@ at random. They only shop in the part of the Tower you are in. Checked offline a
 
 ## Strangers on patrol (`strollers.Errand`)
 
-With `people`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They have errands of their own
-within 110 m of you, fight what they meet, and come back somewhere else when they die, not beside you. `d1-native-run.py --bots all` turns the patrol enemies on
-(`D1_AH_PUBLIC_AMBIENT`).
+With `people` and `"pve_bots": true`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They have errands of their own
+within 110 m of you, fight what they meet, and come back somewhere else when they die, not beside you. The patrol's
+enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
 
 You land on a ledge that is not on the walking map. While you stand off the map nobody is put beside you, but on the nearest floor that is on it: in a circle round you
 they fell off the cliff.

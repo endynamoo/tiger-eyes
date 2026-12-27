@@ -556,6 +556,11 @@ def people(otherwise, tries=5):
     return otherwise, True
 
 
+def strangers_for(cfg, n):
+    """How many strangers a patrol has besides the n bots of your fireteam: with them no more than CB_MAX_BOTS, or than brainsrun.py plays."""
+    return max(0, min(int(cfg.get('patrol_strangers', 9)), min(11, int(os.environ.get('CB_MAX_BOTS', '11'))) - n))
+
+
 def one_pve(world, kind, h):
     """A strike / nightfall / raid: fill the fireteam with bots that play alongside you."""
     cfg = mod_cfg()
@@ -596,7 +601,7 @@ def one_pve(world, kind, h):
     env = dict(os.environ, CB_MAP_KEY=world, **({'CB_SHARED_BOTS': '1'} if shared else {}))
     strangers = 0
     if kind == 'patrol' and PEOPLE and not shared:             # others who are out there, as on a server with people on it
-        strangers = max(0, min(int(cfg.get('patrol_strangers', 9)), 11 - n))      # (brainsrun.py plays 11)
+        strangers = strangers_for(cfg, n)
         env.update(CB_SPREAD='1', CB_WITH_YOU=str(n))
     invite(env, n + strangers, 'social' if strangers else 'pve', lambda i: 0)
     ensure_mesh(world, world)
@@ -651,9 +656,12 @@ def one_social(world, name):
     if brains_running():
         say(f'{name}: another brain run is already going (a lab job?): nobody added')
         return
+    ensure_mesh(world, world)
+    if not os.path.isfile(os.path.join(HERE, f'navmesh-{world}.json')):
+        say(f'{name} on {world}: no walking map, so nobody comes: they would only stand there')
+        return
     env = dict(os.environ, CB_MAP_KEY=world, CB_SPREAD='1')
     invite(env, n, 'social', lambda i: 0)
-    ensure_mesh(world, world)
     finding = find_stands(world)
     rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
     say(f'{name} on {world}: {n} people about: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
