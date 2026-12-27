@@ -104,6 +104,8 @@ for a_ in sys.argv[2:]:
         brain.PVE_LOCK = False
     if a_.startswith('fwd='):       # eye point this far ahead of the head (A/B for bots hitting themselves)
         brain.GOD_FWD = float(a_[4:])
+if brain.MIND_ON and brain.WITH_YOU[0] and brain.STRIKE_ROUTE:      # (CB_MIND=1, mind.py) nobody leads: your walk only says where the way goes on
+    brain.MIND_ROAD[:], brain.STRIKE_ROUTE[:] = list(brain.STRIKE_ROUTE), []
 if 'mixed' in sys.argv[2:]:       # 01:15 team A pro, team B normal
     brain.MIXED_SKILL = True
 if 'mixedb' in sys.argv[2:]:      # 02:00 team B pro (the idle player 0 is on team A and feeds team B kills)

@@ -271,9 +271,8 @@ def load(path):
     return brain
 
 
-def play(brain, nav, seed, secs, bots):
-    """One run: a dictionary of what came of it."""
-    w = World(brain, seed, bots)
+def wire(brain, nav, w):
+    """Put the brains into that world: what they read and write of the game is its. The brains, one for each of its men but you."""
     game = types.SimpleNamespace(p=types.SimpleNamespace(read=w.read, u=w.u, write=lambda a, d: None), base=0, g={})
     actions.pose = lambda g, i: None if i not in w.men or w.men[i].dead_t is not None else (list(w.men[i].pos), [0, 0, 0, 1])
     actions.unit_record = lambda g, i: (0, 0x100 + i)
@@ -295,9 +294,15 @@ def play(brain, nav, seed, secs, bots):
     brain.WAIM, brain.WRANGE, brain.JUMPS = {}, {}, {}
     brain.KNIFE = {'cd': 30.0}
     brain.WEAP.bind(memory)
-    men = [brain.Brain(game, i, act, memory.setdefault(str(i), {})) for i in range(1, bots + 1)]
+    men = [brain.Brain(game, i, act, memory.setdefault(str(i), {})) for i in w.men if i != 0]
     brain.BRAINS[:] = men
-    states = {}
+    return men
+
+
+def play(brain, nav, seed, secs, bots):
+    """One run: a dictionary of what came of it."""
+    w = World(brain, seed, bots)
+    men, states = wire(brain, nav, w), {}
     for _ in range(int(secs / DT)):
         w.step(men)
         for b in men:

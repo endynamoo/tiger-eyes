@@ -190,6 +190,7 @@ class Brain:
         self.shots = 0
         self.k = dict(KNOBS)
         self.who = WHO.get(index)           # a person of people.py, or None: as good as it gets, and like every other bot
+        self.goal, self.goal_on = None, False       # what it wants to do (mind.Goal, mind_tick), and whether it is on its way there. None: nobody says, as before
         self.sights = {}                    # who: {target: (when it was last in sight, when this person is ready for it)}
         self.aim_off, self.last_shot = 0.0, None
         self.lab_corr, self.lab_settled = (0.0, 0.0), 0
@@ -676,6 +677,29 @@ class Brain:
             over += [(0x20, 0.0), (0x24, 0.0)]
         over.append((0x38, int(mv_.get(0x38, 0)) & ~1))
 
+    def minded(self):
+        """Its goal, when that says where it goes and nothing else does: a use, a plate and you on the ground have their own steps."""
+        g_ = self.goal
+        if g_ is None or g_.at is None or self.gets_you_up() or self.revive_job() or HOLD_JOB.get('spots', {}).get(self.i):
+            return None
+        return g_
+
+    def goes(self, me):
+        """Is it on its way to where its goal wants it? It sets out when it is further off than the goal allows, and stops well inside that."""
+        g_ = self.minded()
+        if g_ is None:
+            return False
+        d_ = math.dist(me[:2], g_.at[:2])
+        self.goal_on = d_ > (0.4 * g_.reach if self.goal_on else g_.reach) or abs(me[2] - g_.at[2]) > 3.0 and d_ > 1.0
+        return self.goal_on
+
+    def goal_way(self, me, now):
+        """The direction to go for its goal: over the walking map, or straight there."""
+        g_ = self.goal
+        to_ = self.nav_waypoint_to(me, g_.at, now) if NAV is not None and hasattr(NAV, 'nm') else None
+        to_ = to_ if to_ is not None else g_.at
+        return math.atan2(to_[1] - me[1], to_[0] - me[0])
+
     def look_about(self, me, mv, flags, now):
         """The view goes through a person's hand (gaze.py): what the step decided is where it wants to look, and this is how far it has come. Who does not
         aim looks at what there is: to where a hit came from, at an enemy the game says it sees, at who walks by, else where it goes. The move is written
@@ -708,6 +732,8 @@ class Brain:
         else:
             if way_ is not None:
                 eyes_.along(way_, dt_)
+            elif self.minded() and self.goal.look is not None:       # it stands on guard: that way, and not faster than it turns when it walks
+                eyes_.along(self.goal.look, dt_)
             eyes_.around(now, me, self.things_to_see(me, now))
             view_, spring_ = (eyes_.turn(now, dt_), None) if hand_ is None else eyes_.order(now)
         if hand_ is not None:
@@ -844,6 +870,8 @@ class Brain:
             return sp_ if math.dist(me[:2], sp_[:2]) > 1.0 else None      # at the spot: stand and hold
         if STRIKE_ROUTE:
             return hazard_clamp(self.route_goal(me), me)
+        if self.minded():
+            return self.goal.at if self.goes(me) else None
         if FOLLOW:
             try:
                 you = actions.pose(self.g, 0)
@@ -903,6 +931,7 @@ class Brain:
                 # a goal on another floor always takes the
                 # route (the straight line runs into the wall under the stairs), and so does a bot that just got stuck
                 self.navt_path = pth if (L > 1.3 * math.dist(me[:2], goal[:2]) + 1.0 or getattr(self, '_force_route', False)
+                                         or MIND[0] is not None and MIND[0].scene.crosses(me, goal)       # (straight on is through a danger)
                                          or abs(goal[2] - me[2]) > 1.5 or now < getattr(self, 'route_forced_until', 0)
                                          or (RAID is not None and RAID.on and not straight_walk(me, goal))) else None
             else:
@@ -1175,7 +1204,7 @@ class Brain:
         elif self.state == 'reposition' and now - self.state_since < 6.0 and getattr(self, 'repo_goal', None) \
                 and math.dist(self.repo_goal[:2], me[:2]) > 2.5:
             st = 'reposition'
-        elif low_ and not OBJECTIVE and self.find_high_spot(me, tgt, now):   # 22:15: not off the objective
+        elif low_ and not OBJECTIVE and not self.minded() and self.find_high_spot(me, tgt, now):   # 22:15: not off the objective
             st = 'reposition'
         elif self.state == 'disengage' and (now < self.flee_until or now - last_hit < SHIELD_REGEN):
             st = 'disengage'
@@ -1198,6 +1227,8 @@ class Brain:
                 st = 'ambush'
             elif old == 'ambush' and now - self.state_since < 4.0 and not self.target_sees_me(tgt, me):
                 st = 'ambush'
+        elif self.minded():
+            st = 'hunt' if self.goal.kind == 'clear' and tgt and self.goes(me) else 'roam'          # (it looks for them from its place, not behind them)
         elif self.last_seen and now - self.last_seen[0] < 15.0:
             st = 'hunt'
         elif self.who and self.back_to_you(me):
@@ -1267,7 +1298,9 @@ class Brain:
                 SC['peeks'] = SC.get('peeks', 0) + (1 if ph_ < 0.04 else 0)
         elif st == 'disengage':
             from_ = next(iter(self.threats(me, tgt, now)), None) if care_ else tgt[1] if tgt else None
-            if mates and not care_:                 # (on patrol there is always one a step away: it stood still beside him)
+            if self.minded():
+                goal = self.goal.at                 # back to where the others are
+            elif mates and not care_:                 # (on patrol there is always one a step away: it stood still beside him)
                 goal = min(mates, key=lambda m_: math.dist(m_[1][:2], me[:2]))[1]
             elif from_:
                 ax_, ay_ = me[0] - from_[0], me[1] - from_[1]
@@ -1374,6 +1407,20 @@ class Brain:
             mv_ = RAID.move(self, me, tgt, dist, hidden_, fwd, strafe, toward)      # its job in this part of the raid
             if mv_ is not None:
                 fwd, strafe = mv_
+        elif self.minded() and (st not in ('disengage', 'evade') or self.goal.kind in ('leave', 'dodge')):
+            # to the place of its goal, shooting as it goes; there it fights as it always does, and with nobody to shoot at it stands
+            if now < self.unstick_until:
+                fwd, strafe = 1.0, 0.0
+            elif self.goes(me):
+                a_ = self.goal_way(me, now) - self.yaw
+                fwd, strafe = math.cos(a_), math.sin(a_) * self.strafe_sign
+            elif not (seen_state_ and tgt):
+                fwd, strafe = 0.0, 0.0
+            elif math.dist(me[:2], self.goal.at[:2]) > 0.6 * self.goal.reach:
+                # (what of its fighting leads out of its place is left out: it walked up to them and was called back, to and fro)
+                a_ = math.atan2(me[1] - self.goal.at[1], me[0] - self.goal.at[0]) - self.yaw
+                out_ = max(0.0, fwd * math.cos(a_) + strafe * self.strafe_sign * math.sin(a_))
+                fwd, strafe = fwd - out_ * math.cos(a_), strafe - out_ * math.sin(a_) * self.strafe_sign
         return fwd, strafe
 
     def careful(self):
@@ -1449,7 +1496,8 @@ class Brain:
                     continue
                 p_ = tuple(on_[0][1])
                 if far_(p_) > far_(me) + 0.3 * r_:
-                    found_.append((sum(1 for t_ in threats if clear_shot(t_, p_)), -far_(p_), p_))
+                    # (with a goal the nearest to where that wants it: one recovers near the others, not anywhere)
+                    found_.append((sum(1 for t_ in threats if clear_shot(t_, p_)), math.dist(self.goal.at[:2], p_[:2]) if self.minded() else -far_(p_), p_))
         for _, _, p_ in sorted(found_)[:3]:
             way_ = NAV.path(me, p_)
             if way_ and sum(math.dist(a_[:2], b_[:2]) for a_, b_ in zip(way_, way_[1:])) < 1.5 * math.dist(me[:2], p_[:2]) + 4.0:
@@ -1804,6 +1852,12 @@ class Brain:
                 SC['leash_skip'] = SC.get('leash_skip', 0) + 1
                 continue
             d = math.dist(me[:2], e['pos'][:2]) if raid_d_ is None else raid_d_
+            if self.goal is not None and MIND[0] is not None:       # whom its goal lets it fight, and whom rather
+                more_ = MIND[0].foe(self.i, me, eid)
+                if more_ is None:
+                    SC['mind_skip'] = SC.get('mind_skip', 0) + 1
+                    continue
+                d += more_
             # on a strike route with no script wait, enemies
             # beyond ROUTE_HUNT_M are not targets (the route goes on; they are met if they are on it)
             if route_free_ and d > ROUTE_HUNT_M:
@@ -1937,7 +1991,7 @@ class Brain:
 
     def gets_you_up(self):
         """Is this the bot that comes to get you up? (In the Crucible it fights first: an opponent in sight within 25 m.)"""
-        return YOU_DOWN.get('reviver') == self.i and (FOLLOW or not getattr(self, '_fight_now', False))
+        return YOU_DOWN.get('reviver') == self.i and (FOLLOW or not getattr(self, '_fight_now', False)) and (self.goal is None or self.goal.kind == 'help')
 
     def revive_you(self, me, now):
         """at your Ghost. Which way to look and step, and what the game itself says: its prompt needs the thing in front of
@@ -2235,8 +2289,10 @@ class Brain:
             elif random.random() < 0.03:
                 self.wander_yaw = wrap(self.yaw + random.uniform(-2.0, 2.0))
             want = self.wander_yaw
-            wp = self.nav_waypoint(me, now)
-            if wp is not None:
+            wp = self.nav_waypoint(me, now) if not self.minded() else None
+            if self.minded():
+                want = self.goal_way(me, now) if self.goes(me) else self.goal.look if self.goal.look is not None else self.yaw
+            elif wp is not None:
                 want = math.atan2(wp[1] - me[1], wp[0] - me[0])
             elif (STRIKE_ROUTE and getattr(self, 'route_hold', False)) or (RAID is not None and RAID.still(self.i, me)):
                 want = self.yaw                  # holding on your path: keep facing, no wander heading
@@ -2342,6 +2398,9 @@ class Brain:
                     SC['face_path_steps'] = SC.get('face_path_steps', 0) + 1
             except Exception:  # noqa: BLE001
                 pass
+        if tgt and not in_sight_ and hid_for_ > 0.6 and self.goes(me):       # (nor does it on its way to its goal)
+            want = self.goal_way(me, now)
+            self.pitch *= 0.9
         if now < self.unstick_until and not (STREAMER and in_sight_):
             want = self.unstick_yaw          # (15:10 audit: never while a target is in sight - it turned bots away mid-fight)
         self._aims = bool(tgt), in_sight_
@@ -2393,8 +2452,8 @@ class Brain:
                 self.strafe = random.choice([-1, 1]) * random.uniform(0.8, 1.0)
                 self.strafe_until = now + random.uniform(0.25, 0.7)
         if not tgt:
-            if (STRIKE_ROUTE and getattr(self, 'route_hold', False)) or (RAID is not None and RAID.still(self.i, me)):
-                fwd, strafe = 0.0, 0.0           # hold = stand (a yield behind a lead, the end of your path)
+            if (STRIKE_ROUTE and getattr(self, 'route_hold', False)) or (RAID is not None and RAID.still(self.i, me)) or self.minded() and not self.goes(me):
+                fwd, strafe = 0.0, 0.0           # hold = stand (a yield behind a lead, the end of your path, where its goal wants it)
             else:
                 fwd, strafe = 1.0, self.strafe * 0.3
         else:
@@ -2412,7 +2471,7 @@ class Brain:
         if on_hold_:
             fwd, strafe = 0.0, 0.0
         # in the raid no hops for the fun of it while a bot stands, sneaks or guards (a hop is seen, and it misses)
-        calm_ = RAID is not None and (RAID.quiet(self.i) or RAID.still(self.i, me))
+        calm_ = RAID is not None and (RAID.quiet(self.i) or RAID.still(self.i, me)) or self.minded() is not None and not tgt and not self.goes(me)
         flags = 0
         # fwd here is a first idea (1.0 with nobody to shoot); what was really sent last says whether the bot is going anywhere.
         # Every bot that stood beside you or guarded something jumped on the spot, as the ones on the plates had
@@ -2629,7 +2688,7 @@ class Brain:
         # when the target is not
         # reachable in a straight line, walk the nav-mesh route while still aiming at it (move vector turned into
         # the bot's own frame; the strafe sign is learned from how it actually moves)
-        if tgt and now >= self.unstick_until and NAV is not None and hasattr(NAV, 'nm'):
+        if tgt and now >= self.unstick_until and NAV is not None and hasattr(NAV, 'nm') and not self.minded():        # (with a goal that says where it goes)
             # 05:22: hidden by the game's line of sight -> always walk the route toward it to get a view
             vis0_ = self.los_seen.get(tgt[0])
             self._force_route = bool(vis0_ and now - vis0_[1] < 0.5 and vis0_[0] == 0)
@@ -2742,6 +2801,8 @@ class Brain:
                      (hs_ is None and you_s is not None and math.dist(me[:2], you_s[:2]) > 10.0 and not (RAID is not None and RAID.on)) or \
                      (hs_ is None and RAID is not None and RAID.hurry(self.i, me)) or \
                      (self.gets_you_up() and math.dist(me[:2], YOU_DOWN['pos'][:2]) > 4.0)
+            if self.minded():
+                going_ = self.goal.hurry and self.goes(me)
             if fw_s >= 0.7 and abs(st_s) < 0.4 and not seen_s and going_:
                 sprint_ = 1
                 SC['travel_sprint_steps'] = SC.get('travel_sprint_steps', 0) + 1
@@ -3571,7 +3632,11 @@ def you_down_update(now, poses, bots, say):
         say(y.pop('say'))
     # (offline: you lay 2.6 m past the edge of the walking map; two bots stood there and never tried): not nearer for a
     # second within 4.5 m of you: that is as near as it gets, and it tries from there
-    if by is not None and poses.get(by) is not None and 'there' not in y:
+    # (one whose goal is another one yet, who recovers first or fights, is not on its way: where it stands says nothing)
+    goal_ = {b_.i: b_.goal.kind for b_ in BRAINS if b_.goal is not None}
+    if goal_.get(by, 'help') != 'help':
+        y.pop('best', None)
+    elif by is not None and poses.get(by) is not None and 'there' not in y:
         d_ = math.dist(poses[by][:2], y['pos'][:2])
         if d_ < y.get('best', 99.0) - 0.15:
             y['best'], y['best_t'] = d_, now
@@ -3598,7 +3663,7 @@ def you_down_update(now, poses, bots, say):
     if by is None or poses.get(by) is None:
         far = (lambda j: RAID.way(poses[j], y['pos'])) if RAID is not None and RAID.on else (lambda j: math.dist(poses[j][:2], y['pos'][:2]))
         # a bot holding a plate is the last to leave it for a revive (+60 m in the choice)
-        live = [((WHO[j].way_to_help(far(j)) if j in WHO else far(j)) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0) + (300.0 if RAID is not None and RAID.needed(j) else 0.0) + (40.0 if now - y.get('late', {}).get(j, -99.0) < 15.0 else 0.0), j)
+        live = [((WHO[j].way_to_help(far(j)) if j in WHO else far(j)) + (15.0 if goal_.get(j) == 'rest' else 0.0) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0) + (300.0 if RAID is not None and RAID.needed(j) else 0.0) + (40.0 if now - y.get('late', {}).get(j, -99.0) < 15.0 else 0.0), j)
                 for j in bots if poses.get(j) is not None and (RAID is None or RAID.can_reach(poses[j], y['pos']))]
         # where nobody respawns, whoever is nearest comes, however far; elsewhere you are back by yourself in a few seconds,
         # so only one that is close by and holds no plate
@@ -5079,6 +5144,8 @@ class GameNav:
         av_ = [(hx_, hy_, r_ + HAZARD_PAD + 0.5) for hx_, hy_, r_ in hazard_active()]
         if FALLS[0] is not None:
             av_ += FALLS[0].avoid(a)
+        if MIND[0] is not None:                              # (round where people die and nobody sees by what)
+            av_ += [(d_.at[0], d_.at[1], d_.r + 1.5) for d_ in MIND[0].scene.dangers if not d_.holds(b)]
         for _ in range(2):
             try:
                 r_ = self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_)
@@ -5293,6 +5360,113 @@ def nav_watch(now, say):
     w['proc'] = _sp.Popen([_sysn.executable, os.path.join(HERE, 'navmerge.py'), MAP_KEY], stdout=_sp.DEVNULL,
                           stderr=_sp.DEVNULL, creationflags=getattr(_sp, 'CREATE_NO_WINDOW', 0))
     say(f'brains: you are off the nav mesh at {[round(v) for v in you_[:3]]} (a new region): scanning the loaded world again')
+
+
+# What everybody wants, decided for all of them at once (scene.py: the picture, mind.py: the goals). CB_MIND=1, and only in strikes, missions and on patrol:
+# the raids have their own jobs (raid.py), arenas a leash, the Crucible its own rules. Without it every goal is None and nothing changes.
+MIND_ON = os.environ.get('CB_MIND', '0') == '1'
+MIND_KINDS = ('strike', 'story', 'patrol')
+MIND = [None]                 # mind.Mind while it decides
+MIND_ROAD = []                # your recorded walk through this place (brainsrun.py route=): the way on, nobody leads along it
+MIND_T = {'at': 0.0, 'said': 0.0, 'area': None, 'errors': 0}
+YOU_FIRED = [0.0]             # when you last held the trigger
+
+
+def mind_start(say, kind=None, name=''):
+    """Take a mind for this run, if there is to be one. kind: what is played (session.kind_of), looked up when it is not given."""
+    MIND[0] = None
+    MIND_T.update(at=0.0, said=0.0, area=None, errors=0)
+    if not MIND_ON:
+        return
+    if not (FOLLOW and PVE and PVE_ONLY) or RAID is not None or LEASH_M is not None or STRIKE_ROUTE:
+        say('mind: CB_MIND=1, but not here: no raids, no arenas, no Crucible' + (', and not where they lead along your route' if STRIKE_ROUTE else ''))
+        return
+    import mind
+    import scene
+    import session
+    if kind is None:
+        try:
+            hash_ = session.launched()[0]
+            kind, name = session.kind_of(MAP_KEY, hash_), session.activity_name(MAP_KEY, hash_)
+        except Exception as e_:  # noqa: BLE001 (the app's own files: another version may have them elsewhere)
+            say(f'mind: what is played here is not known ({e_!r})')
+    if kind not in MIND_KINDS:
+        say(f'mind: CB_MIND=1, but this is {kind or "unknown"}: they play as before')
+        return
+    floor_ = scene.Floor(NAV.nm) if hasattr(NAV, 'nm') else None
+    MIND_T['area'] = session.Area()
+    MIND[0] = mind.of(scene.Where(kind, name, MAP_KEY), floor_, WHO, say, MIND_ROAD, errands={i_: e_.goal for i_, e_ in ERRANDS.items()})
+    say(f'mind: on for {name or MAP_KEY} ({kind}){", your recorded walk shows the way on" if MIND_ROAD else ""}')
+
+
+def mind_look(brains, now):
+    """What the brains have read, as the picture wants it (scene.Look)."""
+    import scene
+    maxh_ = sorted(ENEMY_MAXH.values())
+    plain_ = maxh_[len(maxh_) // 2] if maxh_ else 0.0          # (what an ordinary one can take, of the kinds seen so far)
+    strong_ = lambda e_: 4.0 if e_.get('vehicle') else max(0.5, min(6.0, ENEMY_MAXH[e_['type']] / plain_)) if plain_ and e_.get('type') in ENEMY_MAXH else 1.0
+    try:
+        waits_ = wanted_types()                                # whom the script waits for (it needs CB_BUNDLES_DIR to know them by their squads)
+    except Exception:  # noqa: BLE001
+        waits_ = set()
+    foes_ = {k_: {'pos': e_['pos'], 'vel': e_.get('vel'), 'strong': strong_(e_), 'wanted': e_.get('type') in waits_} for k_, e_ in ENEMIES.items() if e_.get('pos') and now >= INVULN.get(k_, 0.0)}
+    hits_, rounds_ = {}, {}
+    for b_ in brains:
+        by_, shot_ = getattr(b_, 'hurt_by', None), b_.eyes.shot
+        full_ = max(getattr(b_, 'full_health', 0.0), 1.4 * SHIELD_BREAK)
+        hits_[b_.i] = (max((t_ for t_, _ in b_.dmg_taken), default=-99.0), by_[0] if by_ and now - by_[1] < 5.0 else None, min(1.0, b_.hurt(now) / full_),
+                       shot_[2] if shot_ and now < shot_[1] else None)
+        guns_, cap_ = [v_ for k_, v_ in b_.ammo_seen.items() if k_ in (0, 1) and None not in v_], b_.mag_caps.get(getattr(b_, 'cur_slot', 0), 0)
+        mag_ = getattr(b_, '_mag_prev', None)
+        rounds_[b_.i] = (min(1.0, mag_ / cap_) if mag_ is not None and cap_ else None, UNLIMITED or len(guns_) < 2 or any(sum(v_) > 0 for v_ in guns_))
+    struck_ = {}
+    for b_ in brains:
+        k_, t_ = getattr(b_, 'last_dmg', (None, 0.0))
+        if k_ is not None:
+            struck_[k_] = max(t_, struck_.get(k_, 0.0))
+    for k_, e_ in ENEMIES.items():
+        if e_.get('pool'):
+            struck_[k_] = max(e_['pool'][4], struck_.get(k_, 0.0))          # (anybody's hit, yours too)
+    # (what lies about to be picked up, things=: nothing here reads it. It wants the game's list of pickups and chests near you, each with its place and what
+    # it is: [{'at': (x, y, z), 'what': 'ammo'}]; mind.Take is ready for them. The bots' own ammunition is topped up as long as that is missing)
+    aim_ = P0_AIM[0]
+    use_ = interaction(BRAINS[0].g, 0) if BRAINS and BRAINS[0].g is not None else None
+    # (you and the bots who are played here; another person of your fireteam is neither, and is left out)
+    return scene.Look({i_: POSES.get(i_) for i_ in [0, *(b_.i for b_ in brains)]}, foes_, {b_.i: b_.los_seen for b_ in brains}, hits_, struck_, strangers=tuple(ERRANDS), down=YOU_DOWN.get('pos'), fired=YOU_FIRED[0],
+                      aims=math.atan2(aim_[1][1], aim_[1][0]) if aim_ else None, hands=bool(use_ and (use_['prompt'] or use_['held'] > 0.0)),
+                      area=MIND_T['area'].read(now) if MIND_T['area'] else None, spotted=SPOTTED, rounds=rounds_,
+                      uses={USE_JOB['bot']: USE_JOB['spot']} if USE_JOB.get('bot') is not None and USE_JOB.get('spot') else None)
+
+
+def mind_tick(brains, now, say):
+    """A few times a second: the picture, and by it everybody's goal. When that goes wrong they play as before, and it says so."""
+    m_ = MIND[0]
+    if m_ is None:
+        return
+    import scene
+    if now - MIND_T['at'] < scene.EVERY:
+        return
+    MIND_T['at'] = now
+    try:
+        if m_.scene.floor is not None and getattr(NAV, 'nm', None) is not m_.scene.floor.nm:       # (the map was mended, or grew)
+            m_.scene.floor.nm = NAV.nm
+        m_.scene.renew(now, mind_look(brains, now))
+        helps_ = {d_['reviver']: j_ for j_, d_ in BOT_DOWN.items() if d_.get('reviver') is not None and not d_.get('done')}
+        if YOU_DOWN.get('reviver') is not None:
+            helps_[YOU_DOWN['reviver']] = 0
+        goals_ = m_.tick(now, helps_, tuple(HOLD_JOB.get('spots', {})), tuple(b_.i for b_ in brains if b_.state == 'disengage'))
+        for b_ in brains:
+            b_.goal = goals_.get(b_.i)
+        if now - MIND_T['said'] > 20.0:
+            MIND_T['said'] = now
+            say('mind: ' + m_.scene.line())
+    except Exception as e_:  # noqa: BLE001
+        for b_ in brains:
+            b_.goal = None
+        MIND_T['errors'] += 1
+        if MIND_T['errors'] <= 3:
+            import traceback
+            say(f'mind: went wrong ({e_!r}), they play as before for now: {traceback.format_exc()[-600:]}')
 
 
 BRAINS = []
@@ -6259,7 +6433,8 @@ def death_line(b_, at, mates, now):
     tr_ = b_.trail[-15:]
     v_ = math.dist(tr_[0][1], tr_[-1][1]) / (tr_[-1][0] - tr_[0][0]) if len(tr_) > 1 and tr_[-1][0] > tr_[0][0] else 0.0
     where_ = ' at (%.0f, %.0f, %.0f)' % tuple(at[:3]) if at else ''
-    return (f'brains: death: bot {b_.i}{where_} in {b_.state} for {now - (b_.state_since or now):.1f} s, {said_}; {see_} saw it, {sum(1 for d_ in near_ if d_ < 25.0)} enemies in 25 m, '
+    want_ = f' ({b_.goal})' if getattr(b_, 'goal', None) is not None else ''
+    return (f'brains: death: bot {b_.i}{where_}{want_} in {b_.state} for {now - (b_.state_since or now):.1f} s, {said_}; {see_} saw it, {sum(1 for d_ in near_ if d_ < 25.0)} enemies in 25 m, '
             f'nearest {f"{near_[0]:.0f} m" if near_ else "-"}, {mates} friends in 20 m; {v_:.1f} m/s, magazine {getattr(b_, "_mag_prev", None)}'
             f'{", reloading" if now < b_.reload_until else ""}')
 
@@ -6821,6 +6996,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             except Exception:  # noqa: BLE001
                 pass
             return
+    mind_start(say)
     say(f'brains: eboot base {game.base:#x} (a crash rip minus this = the eboot offset)')
     if SPARE_YOU:
         say('brains: CB_SPARE_YOU: you are left out of the bots\' targets (unattended run)')     # 04:05: crashes need it
@@ -6872,7 +7048,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             except Exception:  # noqa: BLE001
                 pass
     kills_by = {}
-    you_fired = [0.0]
+    you_fired = YOU_FIRED
+    you_fired[0] = 0.0
     p0_state = [None]
     act_seen = {}
     ammo_log = []
@@ -7038,11 +7215,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             # the nearest bot
             # now does the armed use with you playing too (bot_use: it walks to the recorded spot, holds, and reports
             # its use to the script runner). Your Guardian is never sent (use_interaction) while you play.
-            if STRIKE_ROUTE and script_use_waiting() and (not WITH_YOU[0] or os.environ.get('CB_BOT_USES', '1') == '1'):
+            if (STRIKE_ROUTE or MIND[0] is not None) and script_use_waiting() and (not WITH_YOU[0] or os.environ.get('CB_BOT_USES', '1') == '1'):
                 if not WITH_YOU[0]:
                     use_interaction(say)
                 bot_use(say, brains, now)
-            elif STRIKE_ROUTE and USE_JOB.get('bot') is not None:
+            elif USE_JOB.get('bot') is not None:
                 USE_JOB.update(bot=None, held=0.0)
             if RAID is not None:
                 try:
@@ -7989,6 +8166,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     TEACHER.errors += 1
                     if TEACHER.errors <= 3:
                         say(f'brains: TEACHER error: {e_!r}')
+            mind_tick(brains, now, say)
             for b in brains:
                 if CONTROL is not None:
                     OBJECTIVE = CONTROL.goal(b.i)        # each bot's own zone for its step (None: fight as usual)
@@ -8037,6 +8215,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         ps = [s['pos'] for s in log if s.get('bot') == b and 'pos' in s]
         if len(ps) > 1:
             moved[b] = round(sum(math.dist(ps[n][:2], ps[n + 1][:2]) for n in range(len(ps) - 1)), 1)
+    if MIND[0] is not None:
+        say(f'mind: changes of goal per bot {MIND[0].changes}, enemies left alone {SC.get("mind_skip", 0)} times')
     say(f'brains: game-team writes per bot {team_writes}')
     for b_ in brains:
         learner.end(b_, time.time(), False, say)

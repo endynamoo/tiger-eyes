@@ -131,6 +131,38 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
 Seen in a Skirmish with five of them: names, reactions, teams, guns with their own magazines, and the score. Not seen: strikes and raids with `people`, more than five, and
 whether they feel right to play with.
 
+## What they want (`scene.py`, `mind.py`)
+
+Off unless `CB_MIND=1` is set for `matchbots.py` or `brainsrun.py`; then in strikes, missions, on patrol, and for your crew in the Tower. Not in raids (they have jobs of
+their own), not in arenas, not in the Crucible. Offline only so far, not seen in the game.
+
+- **One picture for all** (`scene.py`), four times a second, from what the brains read anyway: what is played and which area you are in (a number: the servers' log has no
+  names), the ways on, who is near, down or moving, the enemies as groups (how strong, awake or not, who has seen them), dangers, and what *you* are doing: walking on, fighting,
+  busy, at a counter, looking for something, standing about, down.
+- **A goal is raised by something that is the case**, not by a place. Every kind is one rule in `mind.py` that says when it is raised, what it is worth now, what doing it means,
+  when it is done and when it is given up:
+
+| Goal | Raised by |
+|---|---|
+| leave, dodge | a place where somebody died and nobody saw by what; a hit, and nobody knows from where |
+| help, hold, use | somebody is down; the script wants a place held, or something used |
+| rest, back | hurt, or no rounds; more of them than who is left can take on |
+| clear | a group somebody has seen that is awake and near you, or that you shoot at |
+| stay, guard, ahead | you walk; you stand; it is quiet and the way on is new |
+| look, chat, visit | nothing has happened for a while; a stranger's errand, a counter in the Tower |
+| take | something to pick up lies near. Nothing in the bots reads such things yet, so this one never comes up |
+
+- **What matters most wins**, weighed with who somebody is. What was interrupted waits, and is taken up again if it still stands. Each change is one line:
+  `mind: NAME (bot 1) gets somebody up: you are down (1.83, clear 1.36); clear waits after 7 s`.
+- **With you, not on your heels.** While you walk each has a place beside or behind you, in a corridor one after the other. While you stand each watches another way. They fight
+  beside you, not from behind your back, and leave alone who has not noticed you, until you begin.
+- **Dangers.** Somebody dies with no hit read and no enemy near, or several fall at once who were unhurt: everybody keeps away from there for a while, ways lead round it, and after
+  one blow that took several they walk further apart. Not when all of them are gone at once (then the world is), nor for a fall (`edges.py`).
+- With a recorded walk (`route=`) nobody leads along it any more: it says where the way goes on.
+
+`mindsim.py` plays it offline: you walk through rooms by a script, stop, fight, go down, and one spot kills without being seen; with and without, the same dice each time. Its
+numbers compare two ways to behave and are no forecast. They stay with you, so they kill less far ahead of you, and you take more of the hits.
+
 ## In strikes and missions: the walking map and your footsteps
 
 - **The game's own map.** `navmaps.py` reads it from your packages for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps.
@@ -465,6 +497,8 @@ a row says otherwise.
 | `bodylab/session.py`, `bodylab/routes.py` | The live session, the launched activity and its kind; a strike's route from your recordings |
 | `bodylab/teacher.py`, `bodylab/routesim.py` | Watches the bots on a route (put-back of a bot far behind); offline route simulator |
 | `bodylab/fightsim.py` | Offline fight simulator: the bots against packs of standing enemies |
+| `bodylab/scene.py`, `bodylab/mind.py` | What is going on, and what everybody wants to do about it (`CB_MIND=1`) |
+| `bodylab/mindsim.py` | Offline: you walk through rooms with enemies by a script, with `CB_MIND` 0 and 1 |
 | `bodylab/coach.py` | With no route (raids, arenas): stars and marks per bot change its habits (how early it slows near a place to hold, how far it hunts from you), kept per world |
 | `bodylab/holds.py` | Which places of a raid want holding now (mod.json `holds`), from the script host's call trace and your own volume tables |
 | `bodylab/raid.py`, `bodylab/eyes.py` | The Vault of Glass: one job per bot for each part; where an Oracle can be seen from |
