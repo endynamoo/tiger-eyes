@@ -10,8 +10,14 @@
 // a second swapchain, which is handed over only when the pair is whole, with the head pose it was drawn for: the
 // runtime turns it to where the head is by then. Pictures without a label (menus, cutscenes, loading) go to the flat screen.
 //
-// Locking: OpenXR may use the Vulkan queue inside most calls that take a session or a swapchain, so all of those
-// run with d1vk_lock() held, as every queue submission does. xrWaitFrame, the one that blocks, runs without it.
+// Locking: OpenXR may use the Vulkan queue inside most calls that take a session or a swapchain, and every submission needs
+// d1vk_lock(). A headset frame must not hold it, though: Virtual Desktop's runtime waits for the headset inside xrEndFrame,
+// and the game, which needs the lock for each submission, then gets two pictures a second. So the runtime is given a
+// vkGetInstanceProcAddr of ours, whose queue functions take the lock themselves, for just that call. A runtime that
+// doesn't ask it for them gets the lock around each of its calls.
+// The runtime has locks of its own, too: whoever holds ours must not call it. So once the session is up, only the
+// headset's thread does. It makes the swapchains, has an image ready for the next picture, and hands over what the present
+// has filled; the present only records a copy.
 //
 // The OpenXR loader is opened at run time (openxr_loader.dll, libopenxr_loader.so.1). Without the headers
 // (openxr/openxr.h) this file builds to stubs.
@@ -66,7 +72,7 @@ void d1_xr_submitted(void) {}
 XR_FUNCS(X)
 #undef X
 
-enum { IMG_NONE, IMG_ACQUIRED, IMG_READY, IMG_RECORDED };  // the swapchain image the next picture goes into
+enum { IMG_NONE, IMG_READY, IMG_FILLED };  // the swapchain image the next picture goes into: none, free, a picture is in it (a newer one may replace it)
 #define MAX_XR_IMAGES 16
 
 typedef struct {
@@ -74,11 +80,12 @@ typedef struct {
     VkImage img[MAX_XR_IMAGES];
     u32 w, h;          // the whole picture: for the eyes, both side by side
     u32 for_w, for_h;  // the source it was made for; kept after a failure, so one size is tried once
+    u32 want_w, want_h;  // the source the present has now
     VkImage mid;
     VkDeviceMemory mid_mem;
     int state;
     u32 idx;
-    int shown;         // a picture has been released: there is something to show
+    int acquired, shown;  // the headset's thread's own: idx is not free yet; a picture has been released, there is something to show
 } Screen;
 
 static struct {
@@ -100,7 +107,7 @@ static struct {
     u32 left;            // the pair whose left eye is in eyes.mid
     int stereo;          // the eyes are shown, not the flat screen
     int flat_run;        // pictures without a label in a row
-    struct { D1VrPose eye[2]; float half[2]; u64 ns; } next, seen;  // the pair recorded, and the one released last
+    struct { D1VrPose eye[2]; float half[2]; u64 ns; } next, filled, seen;  // the pair recorded, submitted, released
 } xr;
 
 // Where the head will be. Its own lock: the game asks while it builds a view, and must not wait behind a submission.
@@ -111,6 +118,62 @@ static struct {
     u64 told_ns;
     u64 lag_ns;          // from a head pose taken to its pair handed over, smoothed
 } pose = {.m = PTHREAD_MUTEX_INITIALIZER};
+
+// The queue functions the runtime gets: the same, with the lock. t_locked: this thread has it already (a present's calls).
+static __thread int t_locked;
+static struct {
+    PFN_vkGetInstanceProcAddr gipa;
+    PFN_vkGetDeviceProcAddr gdpa;
+    PFN_vkQueueSubmit submit;
+    PFN_vkQueueSubmit2 submit2;
+    PFN_vkQueueWaitIdle wait_idle;
+    PFN_vkDeviceWaitIdle device_idle;
+    atomic_int taken;  // the runtime has a submit of ours
+} own;
+
+#define WITH_LOCK(call)                                            \
+    if (t_locked) return call;                                     \
+    pthread_mutex_lock(d1vk_lock());                               \
+    VkResult r = call;                                             \
+    pthread_mutex_unlock(d1vk_lock());                             \
+    return r
+static VKAPI_ATTR VkResult VKAPI_CALL own_submit(VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { WITH_LOCK(own.submit(q, n, s, f)); }
+static VKAPI_ATTR VkResult VKAPI_CALL own_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { WITH_LOCK(own.submit2(q, n, s, f)); }
+static VKAPI_ATTR VkResult VKAPI_CALL own_wait_idle(VkQueue q) { WITH_LOCK(own.wait_idle(q)); }
+static VKAPI_ATTR VkResult VKAPI_CALL own_device_idle(VkDevice d) { WITH_LOCK(own.device_idle(d)); }
+
+static PFN_vkVoidFunction own_or(const char* name, PFN_vkVoidFunction real) {
+    if (!real || !name) return real;
+    if (!strcmp(name, "vkQueueSubmit")) { own.submit = (PFN_vkQueueSubmit)real; atomic_store(&own.taken, 1); return (PFN_vkVoidFunction)own_submit; }
+    if (!strcmp(name, "vkQueueSubmit2") || !strcmp(name, "vkQueueSubmit2KHR")) {
+        own.submit2 = (PFN_vkQueueSubmit2)real;
+        atomic_store(&own.taken, 1);
+        return (PFN_vkVoidFunction)own_submit2;
+    }
+    if (!strcmp(name, "vkQueueWaitIdle")) { own.wait_idle = (PFN_vkQueueWaitIdle)real; return (PFN_vkVoidFunction)own_wait_idle; }
+    if (!strcmp(name, "vkDeviceWaitIdle")) { own.device_idle = (PFN_vkDeviceWaitIdle)real; return (PFN_vkVoidFunction)own_device_idle; }
+    return real;
+}
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL own_gdpa(VkDevice dev, const char* name) { return own_or(name, own.gdpa(dev, name)); }
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL own_gipa(VkInstance inst, const char* name) {
+    PFN_vkVoidFunction real = own.gipa(inst, name);
+    if (real && name && !strcmp(name, "vkGetDeviceProcAddr")) { own.gdpa = (PFN_vkGetDeviceProcAddr)real; return (PFN_vkVoidFunction)own_gdpa; }
+    if (real && name && !strcmp(name, "vkGetInstanceProcAddr")) return (PFN_vkVoidFunction)own_gipa;
+    return own_or(name, real);
+}
+
+// Around calls that may use the queue: the lock, unless the runtime takes it by itself.
+static int queue_enter(void) {
+    if (atomic_load(&own.taken)) return 0;
+    pthread_mutex_lock(d1vk_lock());
+    t_locked = 1;
+    return 1;
+}
+static void queue_leave(int locked) {
+    if (!locked) return;
+    t_locked = 0;
+    pthread_mutex_unlock(d1vk_lock());
+}
 
 static u64 xr_now(void) {
     struct timespec ts;
@@ -180,8 +243,9 @@ int d1_xr_create_instance(PFN_vkGetInstanceProcAddr gipa, const VkInstanceCreate
         xr.inst = XR_NULL_HANDLE;
         return 0;
     }
+    own.gipa = gipa;
     XrVulkanInstanceCreateInfoKHR ici = {.type = XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR, .systemId = xr.sys,
-                                         .pfnGetInstanceProcAddr = gipa, .vulkanCreateInfo = ci};
+                                         .pfnGetInstanceProcAddr = own_gipa, .vulkanCreateInfo = ci};
     VkResult vr = VK_SUCCESS;
     VkInstance made = VK_NULL_HANDLE;
     if (!xr_ok(xrCreateVulkanInstanceKHR(xr.inst, &ici, &made, &vr), "xrCreateVulkanInstanceKHR")) return 0;
@@ -202,7 +266,8 @@ VkPhysicalDevice d1_xr_physical(VkInstance inst) {
 
 int d1_xr_create_device(PFN_vkGetInstanceProcAddr gipa, VkPhysicalDevice pd, const VkDeviceCreateInfo* ci, VkDevice* out) {
     if (!xr.on) return 0;
-    XrVulkanDeviceCreateInfoKHR dci = {.type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR, .systemId = xr.sys, .pfnGetInstanceProcAddr = gipa,
+    own.gipa = gipa;
+    XrVulkanDeviceCreateInfoKHR dci = {.type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR, .systemId = xr.sys, .pfnGetInstanceProcAddr = own_gipa,
                                        .vulkanPhysicalDevice = pd, .vulkanCreateInfo = ci};
     VkResult vr = VK_SUCCESS;
     VkDevice made = VK_NULL_HANDLE;
@@ -239,13 +304,20 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
+// The headset's thread's: what a screen was made of, once nobody can reach it.
 static void screen_free(Screen* s) {
-    VkDevice dev = d1vk_device();
-    if (s->sc || s->mid) vkDeviceWaitIdle(dev);  // every submission is made with the lock we hold
-    if (s->sc) xrDestroySwapchain(s->sc);
-    if (s->mid) vkDestroyImage(dev, s->mid, NULL);
-    if (s->mid_mem) vkFreeMemory(dev, s->mid_mem, NULL);
-    *s = (Screen){.for_w = s->for_w, .for_h = s->for_h};
+    Screen old;
+    pthread_mutex_lock(d1vk_lock());  // a present records and submits without letting go of it
+    old = *s;
+    *s = (Screen){.want_w = old.want_w, .want_h = old.want_h};
+    if (old.mid) vkDeviceWaitIdle(d1vk_device());
+    pthread_mutex_unlock(d1vk_lock());
+    if (old.mid) vkDestroyImage(d1vk_device(), old.mid, NULL);
+    if (old.mid_mem) vkFreeMemory(d1vk_device(), old.mid_mem, NULL);
+    if (!old.sc) return;
+    int locked = queue_enter();
+    xrDestroySwapchain(old.sc);
+    queue_leave(locked);
 }
 
 static int mid_make(Screen* s) {
@@ -262,48 +334,88 @@ static int mid_make(Screen* s) {
     return vkBindImageMemory(dev, s->mid, s->mid_mem, 0) == VK_SUCCESS;
 }
 
-// The swapchain for pictures of w x h, `across` of them side by side: their shape, no larger than the headset takes.
-static int screen_make(Screen* s, u32 w, u32 h, u32 across) {
-    if (s->for_w == w && s->for_h == h) return s->sc != XR_NULL_HANDLE;
+// The headset's thread's: the swapchain for the pictures the present has, `across` of them side by side: their shape, no larger than the
+// headset takes.
+static void screen_make(Screen* s, u32 across) {
+    pthread_mutex_lock(d1vk_lock());
+    u32 w = s->want_w, h = s->want_h;
+    int have = s->for_w == w && s->for_h == h;
+    pthread_mutex_unlock(d1vk_lock());
+    if (have || !w || !h) return;
     screen_free(s);
-    s->for_w = w;
-    s->for_h = h;
+    Screen n = {.for_w = w, .for_h = h};
     double k = 1.0;
     if (xr.max_w && (double)w * across > xr.max_w) k = (double)xr.max_w / across / w;
     if (xr.max_h && h * k > xr.max_h) k = (double)xr.max_h / h;
-    s->w = (u32)(w * k) * across;
-    s->h = (u32)(h * k);
-    if (!s->w || !s->h) return 0;
+    n.w = (u32)(w * k) * across;
+    n.h = (u32)(h * k);
     XrSwapchainCreateInfo ci = {.type = XR_TYPE_SWAPCHAIN_CREATE_INFO, .usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
-                                .format = xr.format, .sampleCount = 1, .width = s->w, .height = s->h, .faceCount = 1, .arraySize = 1, .mipCount = 1};
-    if (!xr_ok(xrCreateSwapchain(xr.session, &ci, &s->sc), "xrCreateSwapchain")) { s->sc = XR_NULL_HANDLE; return 0; }
+                                .format = xr.format, .sampleCount = 1, .width = n.w, .height = n.h, .faceCount = 1, .arraySize = 1, .mipCount = 1};
     XrSwapchainImageVulkan2KHR im[MAX_XR_IMAGES];
     for (u32 i = 0; i < MAX_XR_IMAGES; i++) im[i] = (XrSwapchainImageVulkan2KHR){.type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR};
-    u32 n = 0;
-    if (!xr_ok(xrEnumerateSwapchainImages(s->sc, MAX_XR_IMAGES, &n, (XrSwapchainImageBaseHeader*)im), "xrEnumerateSwapchainImages") || !mid_make(s)) {
-        d1_log("[xr] no screen for a %ux%u picture", w, h);
-        screen_free(s);
-        return 0;
+    u32 count = 0;
+    int ok = 0;
+    if (n.w && n.h) {
+        int locked = queue_enter();
+        ok = xr_ok(xrCreateSwapchain(xr.session, &ci, &n.sc), "xrCreateSwapchain");
+        if (!ok) n.sc = XR_NULL_HANDLE;
+        ok = ok && xr_ok(xrEnumerateSwapchainImages(n.sc, MAX_XR_IMAGES, &count, (XrSwapchainImageBaseHeader*)im), "xrEnumerateSwapchainImages");
+        queue_leave(locked);
+        ok = ok && mid_make(&n);
     }
-    for (u32 i = 0; i < n; i++) s->img[i] = im[i].image;
-    d1_log("[xr] %s %ux%u, %u images", across > 1 ? "stereo picture, both eyes" : "screen picture", s->w, s->h, n);
-    return 1;
+    for (u32 i = 0; i < count; i++) n.img[i] = im[i].image;
+    pthread_mutex_lock(d1vk_lock());
+    n.want_w = s->want_w, n.want_h = s->want_h;
+    *s = n;
+    pthread_mutex_unlock(d1vk_lock());
+    if (ok) { d1_log("[xr] %s %ux%u, %u images", across > 1 ? "stereo picture, both eyes" : "screen picture", n.w, n.h, count); return; }
+    d1_log("[xr] no screen for a %ux%u picture", w, h);
+    screen_free(s);
+    pthread_mutex_lock(d1vk_lock());
+    s->for_w = w, s->for_h = h;
+    pthread_mutex_unlock(d1vk_lock());
 }
 
-// A free swapchain image. Zero wait: while the headset still reads the image, this picture is skipped and the game goes on.
-static int screen_ready(Screen* s) {
-    if (s->state == IMG_NONE) {
-        XrSwapchainImageAcquireInfo ai = {.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        if (XR_FAILED(xrAcquireSwapchainImage(s->sc, &ai, &s->idx)) || s->idx >= MAX_XR_IMAGES) return 0;
-        s->state = IMG_ACQUIRED;
+// The headset's thread's: a free image for the next picture. It doesn't wait for one: while the headset still reads them all, the
+// present leaves its picture out and the game goes on.
+static void screen_next(Screen* s) {
+    if (!s->sc || s->state != IMG_NONE) return;  // (only this thread takes a state away from NONE)
+    int locked = queue_enter();
+    XrSwapchainImageAcquireInfo ai = {.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (!s->acquired) s->acquired = XR_SUCCEEDED(xrAcquireSwapchainImage(s->sc, &ai, &s->idx)) && s->idx < MAX_XR_IMAGES;
+    XrSwapchainImageWaitInfo wi = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = 0};
+    XrResult r = s->acquired ? xrWaitSwapchainImage(s->sc, &wi) : XR_TIMEOUT_EXPIRED;
+    queue_leave(locked);
+    if (r == XR_TIMEOUT_EXPIRED || XR_FAILED(r)) return;  // still acquired: waited for again next time
+    s->acquired = 0;
+    pthread_mutex_lock(d1vk_lock());
+    s->state = IMG_READY;
+    pthread_mutex_unlock(d1vk_lock());
+}
+
+// The headset's thread's: what the present has put into the image goes to the headset, a pair together with its head pose.
+static void screen_hand_over(Screen* s) {
+    pthread_mutex_lock(d1vk_lock());
+    int filled = s->state == IMG_FILLED;
+    if (filled) {
+        s->state = IMG_NONE;
+        if (s == &xr.eyes) xr.seen = xr.filled;
     }
-    if (s->state == IMG_ACQUIRED) {
-        XrSwapchainImageWaitInfo wi = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = 0};
-        XrResult r = xrWaitSwapchainImage(s->sc, &wi);
-        if (r == XR_TIMEOUT_EXPIRED || XR_FAILED(r)) return 0;  // still acquired: waited for again next time
-        s->state = IMG_READY;
-    }
-    return 1;
+    pthread_mutex_unlock(d1vk_lock());
+    if (!filled) return;
+    XrSwapchainImageReleaseInfo ri = {.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    int locked = queue_enter();
+    XrResult r = xrReleaseSwapchainImage(s->sc, &ri);
+    queue_leave(locked);
+    if (!xr_ok(r, "xrReleaseSwapchainImage")) return;
+    if (!s->shown) d1_log(s == &xr.eyes ? "[xr] the game is in stereo in the headset" : "[xr] the game's picture is on the headset's screen");
+    s->shown = 1;
+}
+
+// The present's: can a picture of w x h go into it?
+static int screen_ready(Screen* s, u32 w, u32 h) {
+    s->want_w = w, s->want_h = h;  // (made by the headset's thread)
+    return s->sc && s->for_w == w && s->for_h == h && s->state != IMG_NONE;
 }
 
 static const VkImageSubresourceLayers k_layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -325,13 +437,12 @@ static void to_headset(VkCommandBuffer cb, Screen* s) {
     VkImageCopy c = {k_layer, {0, 0, 0}, k_layer, {0, 0, 0}, {s->w, s->h, 1}};
     vkCmdCopyImage(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);  // what the runtime expects back
-    s->state = IMG_RECORDED;
     xr.pending = s;
 }
 
 static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
     D1XrPicture win = {.win = p->win, .pic = p->win, .w = p->win_size.width, .h = p->win_size.height};
-    if (!screen_make(&xr.flat, win.w, win.h, 1) || !screen_ready(&xr.flat)) return 0;
+    if (!screen_ready(&xr.flat, win.w, win.h)) return 0;
     image_barrier(cb, xr.flat.mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     to_mid(cb, &xr.flat, &win, 0, 1);
     to_headset(cb, &xr.flat);
@@ -343,7 +454,7 @@ static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
     Screen* s = &xr.eyes;
     if (!d1_vr_eye(p->tag)) {
         xr.left = 0;
-        if (!p->w || !p->h || !screen_make(s, p->w, p->h, 2)) return 0;
+        if (!p->w || !p->h || !screen_ready(s, p->w, p->h)) return 0;
         image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         to_mid(cb, s, p, 0, 2);
         xr.left = pair;
@@ -351,7 +462,7 @@ static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
     }
     int whole = xr.left == pair && s->for_w == p->w && s->for_h == p->h;
     xr.left = 0;
-    if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.half, &xr.next.ns) || !screen_ready(s)) return 0;
+    if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.half, &xr.next.ns) || !screen_ready(s, p->w, p->h)) return 0;
     to_mid(cb, s, p, 1, 2);
     to_headset(cb, s);
     return 1;
@@ -370,16 +481,12 @@ int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) {
 void d1_xr_submitted(void) {
     Screen* s = xr.pending;
     xr.pending = NULL;
-    if (!s || s->state != IMG_RECORDED) return;
-    XrSwapchainImageReleaseInfo ri = {.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    s->state = IMG_NONE;
-    if (!xr_ok(xrReleaseSwapchainImage(s->sc, &ri), "xrReleaseSwapchainImage")) return;
-    if (!s->shown) d1_log(s == &xr.eyes ? "[xr] the game is in stereo in the headset" : "[xr] the game's picture is on the headset's screen");
-    s->shown = 1;
+    if (!s) return;
+    s->state = IMG_FILLED;
     if (s != &xr.eyes) return;
     xr.stereo = 1;
-    xr.seen = xr.next;
-    u64 lag = xr_now() - xr.seen.ns;
+    xr.filled = xr.next;
+    u64 lag = xr_now() - xr.filled.ns;
     pthread_mutex_lock(&pose.m);
     pose.lag_ns = pose.lag_ns ? (pose.lag_ns * 7 + lag) / 8 : lag;
     pthread_mutex_unlock(&pose.m);
@@ -473,23 +580,35 @@ static int headset_frame(void) {
     pose.display = fs.predictedDisplayTime;
     pose.told_ns = xr_now();
     pthread_mutex_unlock(&pose.m);
-    pthread_mutex_lock(d1vk_lock());
     XrFrameBeginInfo bi = {.type = XR_TYPE_FRAME_BEGIN_INFO};
+    int locked = queue_enter();
     r = xrBeginFrame(xr.session, &bi);
-    if (XR_SUCCEEDED(r)) {
-        int stereo = xr.stereo && xr.eyes.shown, any = stereo || xr.flat.shown;
-        XrCompositionLayerQuad quad = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD};
-        XrCompositionLayerProjectionView views[2];
-        XrCompositionLayerProjection world = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = xr.space, .viewCount = 2, .views = views};
-        if (stereo) eye_views(views);
-        else if (any) quad = screen_layer();
-        const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad};
-        XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
-                             .layerCount = fs.shouldRender && any ? 1 : 0, .layers = layers};
-        r = xrEndFrame(xr.session, &ei);
-    }
+    queue_leave(locked);
+    if (XR_FAILED(r)) return xr_ok(r, "a headset frame");
+    screen_hand_over(&xr.flat);
+    screen_hand_over(&xr.eyes);
+    pthread_mutex_lock(d1vk_lock());
+    int stereo = xr.stereo && xr.eyes.shown, any = stereo || xr.flat.shown;
     pthread_mutex_unlock(d1vk_lock());
-    return xr_ok(r, "a headset frame");
+    XrCompositionLayerQuad quad = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerProjectionView views[2];
+    XrCompositionLayerProjection world = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = xr.space, .viewCount = 2, .views = views};
+    if (stereo) eye_views(views);
+    else if (any) quad = screen_layer();
+    const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad};
+    XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
+                         .layerCount = fs.shouldRender && any ? 1 : 0, .layers = layers};
+    screen_next(&xr.flat);  // before the wait: the pictures that come during it have to go somewhere
+    screen_next(&xr.eyes);
+    locked = queue_enter();
+    r = xrEndFrame(xr.session, &ei);  // some runtimes wait for the headset in here
+    queue_leave(locked);
+    if (XR_FAILED(r)) return xr_ok(r, "a headset frame");
+    screen_make(&xr.flat, 1);
+    screen_make(&xr.eyes, 2);
+    screen_next(&xr.flat);
+    screen_next(&xr.eyes);
+    return 1;
 }
 
 static void* headset_thread(void* arg) {
@@ -501,11 +620,13 @@ static void* headset_thread(void* arg) {
     pthread_mutex_lock(&pose.m);
     pose.session = XR_NULL_HANDLE;  // nobody is asking for the head any more, and nobody will
     pthread_mutex_unlock(&pose.m);
-    pthread_mutex_lock(d1vk_lock());
     atomic_store(&xr.running, 0);
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
+    int locked = queue_enter();
     xrDestroySession(xr.session);
+    queue_leave(locked);
+    pthread_mutex_lock(d1vk_lock());
     xr.session = XR_NULL_HANDLE;
     xr.on = 0;
     pthread_mutex_unlock(d1vk_lock());
@@ -533,10 +654,10 @@ void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
     if (!xr.on) return;
     xr.width = d1_vr_env("D1_VR_SCREEN_WIDTH", 3.0f, 0.5f, 20.0f);
     xr.dist = d1_vr_env("D1_VR_SCREEN_DISTANCE", 2.5f, 0.5f, 20.0f);
-    pthread_mutex_lock(d1vk_lock());
+    int locked = queue_enter();
     int ok = session_make(inst, pd, dev, qfam);
     if (!ok && xr.session) { xrDestroySession(xr.session); xr.session = XR_NULL_HANDLE; }
-    pthread_mutex_unlock(d1vk_lock());
+    queue_leave(locked);
     pthread_t t;
     pthread_mutex_lock(&pose.m);
     pose.session = xr.session;
