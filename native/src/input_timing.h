@@ -6,4 +6,5 @@
 typedef struct {
     uint64_t gnm_ns, video_ns;
     int backlog;
+    unsigned tag;         // D1_VR=2: the eye and pair this picture is (d1vr.h), else 0
 } D1PresentTiming;

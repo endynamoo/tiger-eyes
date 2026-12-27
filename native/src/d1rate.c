@@ -76,6 +76,7 @@
 #include "d1ticks.h"
 #include "d1pacer.h"
 #include "d1rules.h"
+#include "d1vr.h"
 #include "settings.h"
 
 #define EB 0x400000ull
@@ -1178,14 +1179,30 @@ static void* rate_thread(void* a) {
     return NULL;
 }
 
+// Stereo: the frame's elapsed seconds, as the engine's clock takes them in
+static void on_vr_clock(u64* r, float* x) {
+    (void)r;
+    x[0] = d1_vr_clock(x[0]);
+}
+static void install_vr(void) {
+    static const u8 s_upd[6] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57};  // push rbp; mov rbp,rsp; push r15
+    if (!d1_vr_wanted()) return;
+    if (!g_decoupled || !d1_interp_flips()) {
+        d1_log("[vr] no stereo: %s. D1_VR=2 shows the flat screen", g_decoupled ? "a frame's flip can't be told apart" : "interpolation is unavailable");
+        return;
+    }
+    d1_vr_ready(d1_detour(0x591710, s_upd, 6, on_vr_clock));
+}
+
 void d1_rate_boot(void) {
     const char* e = getenv("D1_RATE_RULES");
     g_rules = !(e && *e == '0');
-    if (g_set.interp) {
+    if (g_set.interp || d1_vr_wanted()) {
         g_decoupled = time_control_is_known() && prepare_render_pacer() && d1_interp_boot();
         if (!g_decoupled) d1_log("[rate] interpolation unavailable: the frame rate works as without D1_NATIVE_INTERP");
     }
     set_boot_rate(g_decoupled);
+    install_vr();
     if (!g_target) return;
     if (g_decoupled) {
         install_render_pacer();

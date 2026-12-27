@@ -64,6 +64,7 @@
 #include "d1.h"
 #include "d1preview.h"
 #include "d1rules.h"
+#include "d1vr.h"
 #include "settings.h"
 #include "ui.h"
 #include "trampoline.h"
@@ -89,6 +90,7 @@ enum {
     VA_LAYER_PUBLISH    = 0x834080,
     VA_CLOCK_OVERRIDE   = 0x18DCAA4,  // 0 = wall-time accumulator, 1 = one tick per frame
 
+    VIEW_PROJECTION = 0x40,           // in a render view, float[16] (d1vr.c tests it before believing it)
     CAM_POS = 0x46C, CAM_FWD = 0x494, CAM_UP = 0x4A0, CAM_FOV = 0x4AC,
     CAM_DOF = 0x530, CAM_VIS_OFF = 0x550, CAM_FP_FOV = 0x554, CAM_VIS_LEN = 0x218,
     REC_SHARE = 0x08, REC_ACCEPTED = 0x0C, REC_DUE = 0x14, REC_FRESH = 0x29, REC_TICK = 0x2A, REC_LAST = 0x2B,
@@ -206,14 +208,15 @@ static const InterpSite k_preview_copy = {
 static const InterpSite k_layer_select = {
     "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
 };
-#ifdef __linux__
-// Build 56578. Late-extraction hooks, optional and independent of interpolation.
+// Build 56578. Which packet a flip shows: for late extraction and for stereo (d1vr.c). Optional.
 static const InterpSite k_flip_sites[] = {
     {"packet publish", 0x7EC4C3, K_WRAP, H_PACKET_NEW, 5, {0xE8, 0x78, 0xE6, 0xFF, 0xFF}, PRE_NONE, 0},
     {"world flip", 0x7EB4A6, K_WRAP, H_WORLD_FLIP, 5, {0xE8, 0xD5, 0x19, 0xFF, 0xFF}, PRE_NONE, 0},
     {"queue record", 0x7DD00C, K_MID, H_QUEUE_RECORD, 8,
      {0x48, 0x89, 0x84, 0xF2, 0xC8, 0x00, 0x00, 0x00}, PRE_POST_COPY, 0x7DD014},
 };
+#ifdef __linux__
+// Late-extraction hooks, optional and independent of interpolation.
 static const InterpSite k_extract_sites[] = {
     {"X5 tail",   0x8069E6, K_ENTRY, H_X5_END, 7, {0x48, 0x89, 0xDE, 0x48, 0x83, 0xC4, 0x08}},
     {"X6 packet", 0x7ECE0B, K_ENTRY, H_X6,     6, {0x48, 0x89, 0xC3, 0x48, 0x85, 0xDB}},
@@ -239,6 +242,7 @@ static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
 static int g_cloth_interp_ok;
+static int g_vr_flips;  // D1_VR=2: flips can be told apart
 
 // Counters (relaxed atomics, logged every 10 s)
 static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_late;
@@ -548,7 +552,8 @@ static void on_ui_clock(InterpRegs* r, float* x, int path) {
 
 // The FP root is an offset from the eye expressed in world axes. Its bones
 // are already local. Keep both orientations with the extract that produced them.
-typedef struct { float inv_live[4], view[4]; } FpFrame;
+// shift (stereo only, else 0): from the middle of the head to the eye that is drawn, world axes.
+typedef struct { float inv_live[4], view[4], shift[3]; } FpFrame;
 
 // Per-packet frame timing stash: binds each render packet (r->rdi in on_view_before) to its
 // simulation tick count and interpolation alpha so pipelined prepare and cloth jobs always
@@ -1556,10 +1561,13 @@ static u64 render_packet(void) {
 // Only the flip path sets r14d. The consumer at 0x7DD183 loads that record
 // into r12 and passes &record->dcb[0] (0x7DD40A) to SubmitAndFlip (0x7DD43E).
 static void input_queue_record(u64 record, u32 flip) {
-    if (flip && record && tl_in_world_flip) tl_world_gate.record = record;
+    if (flip && record && tl_in_world_flip) {
+        tl_world_gate.record = record;
+        d1_vr_record(record, tl_world_gate.packet);
+    }
 }
 
-void d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
+u32 d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
 #ifdef __linux__
     if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30 &&
         !pthread_mutex_trylock(&g_input_lock)) {
@@ -1568,8 +1576,9 @@ void d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
         pthread_mutex_unlock(&g_input_lock);
     }
 #else
-    (void)dcb_array, (void)gnm_ns;
+    (void)gnm_ns;
 #endif
+    return d1_vr_flip(dcb_array - 0x30);
 }
 
 // Phase 1: Camera + Shader time interpolation
@@ -1589,6 +1598,7 @@ static __thread struct {
 static __thread int tl_serve, tl_have_late;
 static __thread u64 tl_out[3];
 static __thread u64 tl_vis_out;
+static __thread struct { u32 tag; float fov; int first_person, served; } tl_vr;  // D1_VR=2: the view being built
 
 static float dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static void cross3(const float a[3], const float b[3], float out[3]) {
@@ -1684,6 +1694,7 @@ static void fp_frame(FpFrame* frame, const CamPose* live, const CamPose* view) {
         return;
     }
     for (int i = 0; i < 3; ++i) frame->inv_live[i] = -frame->inv_live[i];
+    memset(frame->shift, 0, sizeof frame->shift);  // one eye, in the middle: stereo_view says otherwise
 }
 
 static void rotate_root(const float q[4], Xform* root) {
@@ -1794,6 +1805,44 @@ static int first_person_view(u64 cam, float fp_fov) {
     return (vis_mode == 0 || vis_mode == 2) && fp_fov > 0.0f;
 }
 
+// D1_VR=2: the interpolated camera becomes one eye's, for the world and the weapon alike. It already has the newest head
+// pose, so nothing is turned late. 0: a flat frame, and nothing has changed.
+static int stereo_view(const CamPose* live, int is_fp, FpFrame* fp) {
+    D1VrCam cam, aim;
+    float late, ref, shift[3];
+    d1_vr_set_pitch(asinf(clampf(g_cam_cur.fwd[2], -1.0f, 1.0f)));
+    d1_mouse_vr_angles(&late, &ref);
+    memcpy(cam.pos, tl_blend.pos, 12);
+    memcpy(cam.fwd, tl_blend.fwd, 12);
+    memcpy(cam.up, tl_blend.up, 12);
+    cam.fov = tl_blend.fov;
+    cam.fp_fov = tl_blend.fp_fov;
+    // menus and the settings panel are read on the flat screen
+    int stereo = is_fp && g_phase2_fp_ok && !d1_mouse_menu() && !d1_ui_open();
+    tl_vr.first_person = is_fp;
+    tl_vr.tag = d1_vr_view(&cam, late, ref, stereo, &aim, shift);
+    if (!tl_vr.tag) return 0;
+    CamPose head = tl_blend;
+    memcpy(head.fwd, aim.fwd, 12);
+    memcpy(head.up, aim.up, 12);
+    fp_frame(fp, live, &head);
+    memcpy(fp->shift, shift, sizeof fp->shift);
+    memcpy(tl_blend.pos, cam.pos, 12);
+    memcpy(tl_blend.fwd, cam.fwd, 12);
+    memcpy(tl_blend.up, cam.up, 12);
+    tl_blend.fov = cam.fov;
+    tl_blend.fp_fov = cam.fp_fov;
+    tl_live = *live;
+    tl_serve = 1;
+    return 1;
+}
+
+// The view is built. An eye whose camera the game didn't take is left without a projection, and its pair isn't shown.
+static void stereo_view_built(void) {
+    if (!d1_vr_on() || !tl_vr.first_person || (tl_vr.tag && !tl_vr.served)) return;
+    d1_vr_projection(tl_vr.tag, tl_vr.fov, (const float*)(EB + VA_MAIN_VIEW + VIEW_PROJECTION));
+}
+
 static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, FpFrame* fp) {
     CamPose now;
     read_cam(cam, &now);
@@ -1879,6 +1928,11 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     } else {
         tl_blend = now;
     }
+    if (d1_vr_on()) {
+        int stereo = stereo_view(&now, is_fp, fp);
+        tl_vr.fov = tl_blend.fov;
+        if (stereo) return;
+    }
     if (is_fp) fp_frame(fp, &now, &tl_blend);
     // Build and copy the unrotated FP view using exactly the camera stashed
     // for the weapon. Arm the capped refresh even if the mouse is idle now.
@@ -1938,12 +1992,14 @@ static void on_view_before(InterpRegs* r) {
     FpFrame fp = {0};
     tl_serve = 0;
     tl_have_late = 0;
+    memset(&tl_vr, 0, sizeof tl_vr);
     u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
     if (cam && !__atomic_exchange_n(&g_build_lock, 1, __ATOMIC_ACQUIRE)) {
         camera_update(cam, rec, ticks_now, pkt_alpha, &fp);
         __atomic_store_n(&g_build_lock, 0, __ATOMIC_RELEASE);
     }
     pkt_stash_put(r->rdi, rec, ticks_now, pkt_alpha, &fp);
+    d1_vr_packet(r->rdi, tl_vr.tag);
 }
 
 static void on_getter_after(void) {
@@ -1955,6 +2011,7 @@ static void on_getter_after(void) {
     memcpy(pos, tl_blend.pos, 12);
     memcpy(fwd, tl_blend.fwd, 12);
     memcpy(up,  tl_blend.up,  12);
+    tl_vr.served = 1;
     cnt_add(&c_cam_served, 1);
 }
 
@@ -2151,6 +2208,7 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
                    twin ? &c_fp_blends : &c_skin_blends, twin ? &c_fp_snaps : &c_skin_snaps);
     if (twin) {
         rotate_root(fp.view, &local);
+        for (int i = 0; i < 3; i++) local.ps[i] += fp.shift[i];
         *root = local;
     }
 }
@@ -2361,6 +2419,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
         on_view_before(r);
         return 0;
     case H_X2_VIEW_AFTER: case H_VIEW_AFTER:
+        stereo_view_built();
         tl_serve = tl_have_late = 0;
         return 0;
     case H_PACKET_NEW:       input_packet_new(r->rdi); return 0;
@@ -2611,6 +2670,17 @@ static int install_cloth_interp(void) {
 }
 
 int d1_interp_enabled(void) { return g_interp_on; }
+int d1_interp_flips(void) { return g_vr_flips; }
+
+// The render-stage packet load and the GNM array address are checked as well as the hooks' own instructions.
+static int install_flip_sites(void) {
+    static const u8 packet_load[] = {0x48, 0x8B, 0x05, 0x1E, 0x87, 0xEF, 0x01};
+    static const u8 dcb_lea[] = {0x49, 0x8D, 0x74, 0x24, 0x30};
+    return d1_module_by_addr(EB + 0x7EB4C3) && d1_module_by_addr(EB + 0x7DD40A) &&
+           !memcmp((const void*)(EB + 0x7EB4C3), packet_load, sizeof packet_load) &&
+           !memcmp((const void*)(EB + 0x7DD40A), dcb_lea, sizeof dcb_lea) &&
+           install_site(&k_flip_sites[0]) && install_site(&k_flip_sites[1]) && install_site(&k_flip_sites[2]);
+}
 
 void d1_cloth_tick_boot(void) {
     const char* e = getenv("D1_CLOTH_FIX");
@@ -2691,22 +2761,15 @@ int d1_interp_boot(void) {
     g_late_latch_on = g_interp_on && !(ll && *ll == '0');
     g_mouse_refresh = g_set.mouse_refresh && g_late_latch_on && g_phase2_fp_ok;
     d1_log("[interp] mouse refresh at FP view switch: %s", g_mouse_refresh ? "capped only" : "off");
+    g_vr_flips = g_interp_on && g_phase2_fp_ok && d1_vr_wanted() && install_flip_sites();
 #ifdef __linux__
     // Every hook below is written only when something that needs it is switched on.
     int extract = late_extract_mode(getenv("D1_LATE_EXTRACT"),
         g_late_latch_on && g_phase2_fp_ok && d1_flip_immediate());
     const char* wake = getenv("D1_SUBMIT_WAKE");
     int want_wake = g_interp_on && wake && !strcmp(wake, "1");
-    // Validate the render-stage packet load and GNM array address as well as
-    // the hook instructions. A mismatch disables only this measurement.
-    static const u8 packet_load[] = {0x48, 0x8B, 0x05, 0x1E, 0x87, 0xEF, 0x01};
-    static const u8 dcb_lea[] = {0x49, 0x8D, 0x74, 0x24, 0x30};
-    int flips_ok = 0;
-    if (extract && d1_module_by_addr(EB + 0x7EB4C3) && d1_module_by_addr(EB + 0x7DD40A) &&
-        !memcmp((const void*)(EB + 0x7EB4C3), packet_load, sizeof packet_load) &&
-        !memcmp((const void*)(EB + 0x7DD40A), dcb_lea, sizeof dcb_lea))
-        flips_ok = install_site(&k_flip_sites[0]) && install_site(&k_flip_sites[1]) &&
-                   install_site(&k_flip_sites[2]);
+    // A mismatch disables only this measurement.
+    int flips_ok = extract && (g_vr_flips || install_flip_sites());
     // Validate the whole gate loop before hooking it.
     int gate_known = (extract || want_wake) && g_interp_on && d1_module_by_addr(EB + GATE_LABEL) &&
         d1_module_by_addr(EB + GATE_RETURN - 10) &&

@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: the game in a PC VR headset, through OpenXR.
+//
+// D1_VR=1: on a virtual screen. The window's finished picture (upscaling, overlay and F10 panel included) is copied into
+// an OpenXR swapchain at each present, and a thread of its own shows it as one flat screen at the headset's rate.
+// The game's rate and the headset's are independent: the present never waits for the headset, and between two
+// pictures the headset keeps showing the last one, held still in the room by the runtime.
+//
+// D1_VR=2: in stereo. d1vr.c makes the game draw a left and a right picture in turn and labels them. Both go side by side into
+// a second swapchain, which is handed over only when the pair is whole, with the head pose it was drawn for: the
+// runtime turns it to where the head is by then. Pictures without a label (menus, cutscenes, loading) go to the flat screen.
+//
+// Locking: OpenXR may use the Vulkan queue inside most calls that take a session or a swapchain, so all of those
+// run with d1vk_lock() held, as every queue submission does. xrWaitFrame, the one that blocks, runs without it.
+//
+// The OpenXR loader is opened at run time (openxr_loader.dll, libopenxr_loader.so.1). Without the headers
+// (openxr/openxr.h) this file builds to stubs.
+#include "d1xr.h"
+#include "d1vr.h"
+
+#if defined(__has_include)
+#if __has_include(<openxr/openxr.h>) && __has_include(<openxr/openxr_platform.h>)
+#define D1_HAVE_OPENXR 1
+#endif
+#endif
+
+#ifndef D1_HAVE_OPENXR
+
+int d1_xr_create_instance(PFN_vkGetInstanceProcAddr gipa, const VkInstanceCreateInfo* ci, VkInstance* out) {
+    (void)gipa, (void)ci, (void)out;
+    if (d1_switch("D1_VR")) d1_log("[xr] D1_VR=1, but this build was made without the OpenXR headers: no VR");
+    return 0;
+}
+VkPhysicalDevice d1_xr_physical(VkInstance inst) { (void)inst; return VK_NULL_HANDLE; }
+int d1_xr_create_device(PFN_vkGetInstanceProcAddr gipa, VkPhysicalDevice pd, const VkDeviceCreateInfo* ci, VkDevice* out) {
+    (void)gipa, (void)pd, (void)ci, (void)out;
+    return 0;
+}
+void d1_xr_off(const char* why) { (void)why; }
+void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) { (void)inst, (void)pd, (void)dev, (void)qfam; }
+int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) { (void)cb, (void)p; return 0; }
+void d1_xr_submitted(void) {}
+
+#else
+
+#include <dlfcn.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+
+#define XR_NO_PROTOTYPES
+#define XR_USE_GRAPHICS_API_VULKAN
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#define XR_FUNCS(X)                                                                                             \
+    X(xrGetSystem) X(xrGetSystemProperties) X(xrDestroyInstance) X(xrResultToString) X(xrPollEvent)             \
+    X(xrEnumerateEnvironmentBlendModes) X(xrCreateSession) X(xrDestroySession) X(xrBeginSession) X(xrEndSession) \
+    X(xrCreateReferenceSpace) X(xrEnumerateSwapchainFormats) X(xrCreateSwapchain) X(xrDestroySwapchain)         \
+    X(xrEnumerateSwapchainImages) X(xrAcquireSwapchainImage) X(xrWaitSwapchainImage) X(xrReleaseSwapchainImage) \
+    X(xrWaitFrame) X(xrBeginFrame) X(xrEndFrame) X(xrLocateViews) X(xrGetVulkanGraphicsRequirements2KHR)        \
+    X(xrCreateVulkanInstanceKHR) X(xrGetVulkanGraphicsDevice2KHR) X(xrCreateVulkanDeviceKHR)
+#define X(n) static PFN_##n n;
+XR_FUNCS(X)
+#undef X
+
+enum { IMG_NONE, IMG_ACQUIRED, IMG_READY, IMG_RECORDED };  // the swapchain image the next picture goes into
+#define MAX_XR_IMAGES 16
+
+typedef struct {
+    XrSwapchain sc;
+    VkImage img[MAX_XR_IMAGES];
+    u32 w, h;          // the whole picture: for the eyes, both side by side
+    u32 for_w, for_h;  // the source it was made for; kept after a failure, so one size is tried once
+    VkImage mid;
+    VkDeviceMemory mid_mem;
+    int state;
+    u32 idx;
+    int shown;         // a picture has been released: there is something to show
+} Screen;
+
+static struct {
+    int on;  // the runtime made our Vulkan instance: VR is possible this run
+    void* lib;
+    XrInstance inst;
+    XrSystemId sys;
+    XrSession session;
+    XrSpace space;
+    XrEnvironmentBlendMode blend;
+    u32 max_w, max_h;
+    float width, dist;  // of the flat screen, metres
+    atomic_int running;  // between xrBeginSession and xrEndSession
+    // below: under d1vk_lock()
+    int64_t format;      // the swapchains', and the same channel order without the sRGB conversion
+    VkFormat raw;
+    Screen flat, eyes;
+    Screen* pending;     // recorded, not yet submitted
+    u32 left;            // the pair whose left eye is in eyes.mid
+    int stereo;          // the eyes are shown, not the flat screen
+    int flat_run;        // pictures without a label in a row
+    struct { D1VrPose eye[2]; float half[2]; u64 ns; } next, seen;  // the pair recorded, and the one released last
+} xr;
+
+// Where the head will be. Its own lock: the game asks while it builds a view, and must not wait behind a submission.
+static struct {
+    pthread_mutex_t m;
+    XrSession session;   // 0: none, or going away
+    XrTime display;      // the last headset frame's, and when we were told
+    u64 told_ns;
+    u64 lag_ns;          // from a head pose taken to its pair handed over, smoothed
+} pose = {.m = PTHREAD_MUTEX_INITIALIZER};
+
+static u64 xr_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+
+static int xr_ok(XrResult r, const char* what) {
+    if (XR_SUCCEEDED(r)) return 1;
+    char name[XR_MAX_RESULT_STRING_SIZE] = "";
+    if (!xr.inst || !xrResultToString || XR_FAILED(xrResultToString(xr.inst, r, name))) snprintf(name, sizeof name, "%d", (int)r);
+    d1_log("[xr] %s failed: %s", what, name);
+    return 0;
+}
+
+void d1_xr_off(const char* why) {
+    if (!xr.on) return;
+    xr.on = 0;
+    d1_log("[xr] no VR this run: %s", why);
+    // The instance stays: the Vulkan instance may have been made through it.
+}
+
+// The runtime, the headset and what they need from Vulkan. 1: ready to make the Vulkan instance.
+static int runtime_open(void) {
+    xr.lib = dlopen("libopenxr_loader.so.1", RTLD_NOW);
+    if (!xr.lib) { d1_log("[xr] no VR: the OpenXR loader is missing (openxr_loader.dll beside the program, or your system's OpenXR loader package)"); return 0; }
+    PFN_xrGetInstanceProcAddr get = (PFN_xrGetInstanceProcAddr)dlsym(xr.lib, "xrGetInstanceProcAddr");
+    PFN_xrCreateInstance create = NULL;
+    if (!get || XR_FAILED(get(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&create)) || !create) {
+        d1_log("[xr] no VR: the OpenXR loader has no xrCreateInstance");
+        return 0;
+    }
+    const char* ext[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    XrInstanceCreateInfo ci = {.type = XR_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 1, .enabledExtensionNames = ext};
+    snprintf(ci.applicationInfo.applicationName, sizeof ci.applicationInfo.applicationName, "Destiny (d1native)");
+    snprintf(ci.applicationInfo.engineName, sizeof ci.applicationInfo.engineName, "d1native");
+    ci.applicationInfo.applicationVersion = 1;
+    ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);  // nothing newer is used, and every runtime takes it
+    XrResult r = create(&ci, &xr.inst);
+    if (XR_FAILED(r)) {
+        xr.inst = XR_NULL_HANDLE;
+        d1_log("[xr] no VR: xrCreateInstance answered %d (is a headset program set as the OpenXR runtime, and does it do Vulkan?)", (int)r);
+        return 0;
+    }
+#define X(n) if (XR_FAILED(get(xr.inst, #n, (PFN_xrVoidFunction*)&n)) || !n) { d1_log("[xr] no VR: the runtime has no %s", #n); return 0; }
+    XR_FUNCS(X)
+#undef X
+    XrSystemGetInfo gi = {.type = XR_TYPE_SYSTEM_GET_INFO, .formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
+    r = xrGetSystem(xr.inst, &gi, &xr.sys);
+    if (r == XR_ERROR_FORM_FACTOR_UNAVAILABLE) { d1_log("[xr] no VR: no headset is connected. Connect it first, then start the game"); return 0; }
+    if (!xr_ok(r, "xrGetSystem")) return 0;
+    XrSystemProperties sp = {.type = XR_TYPE_SYSTEM_PROPERTIES};
+    if (!xr_ok(xrGetSystemProperties(xr.inst, xr.sys, &sp), "xrGetSystemProperties")) return 0;
+    xr.max_w = sp.graphicsProperties.maxSwapchainImageWidth;
+    xr.max_h = sp.graphicsProperties.maxSwapchainImageHeight;
+    // The runtime wants this asked before the Vulkan instance is made. A newer Vulkan than it was tested with is allowed.
+    XrGraphicsRequirementsVulkan2KHR need = {.type = XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
+    if (!xr_ok(xrGetVulkanGraphicsRequirements2KHR(xr.inst, xr.sys, &need), "xrGetVulkanGraphicsRequirements2KHR")) return 0;
+    d1_log("[xr] headset: %s", sp.systemName);
+    return 1;
+}
+
+int d1_xr_create_instance(PFN_vkGetInstanceProcAddr gipa, const VkInstanceCreateInfo* ci, VkInstance* out) {
+    if (!d1_switch("D1_VR")) return 0;
+    if (!runtime_open()) {
+        if (xr.inst && xrDestroyInstance) xrDestroyInstance(xr.inst);
+        xr.inst = XR_NULL_HANDLE;
+        return 0;
+    }
+    XrVulkanInstanceCreateInfoKHR ici = {.type = XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR, .systemId = xr.sys,
+                                         .pfnGetInstanceProcAddr = gipa, .vulkanCreateInfo = ci};
+    VkResult vr = VK_SUCCESS;
+    VkInstance made = VK_NULL_HANDLE;
+    if (!xr_ok(xrCreateVulkanInstanceKHR(xr.inst, &ici, &made, &vr), "xrCreateVulkanInstanceKHR")) return 0;
+    if (vr != VK_SUCCESS || !made) { d1_log("[xr] no VR: the runtime could not make a Vulkan instance (%d)", vr); return 0; }
+    *out = made;
+    xr.on = 1;
+    return 1;
+}
+
+VkPhysicalDevice d1_xr_physical(VkInstance inst) {
+    if (!xr.on) return VK_NULL_HANDLE;
+    XrVulkanGraphicsDeviceGetInfoKHR gi = {.type = XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR, .systemId = xr.sys, .vulkanInstance = inst};
+    VkPhysicalDevice pd = VK_NULL_HANDLE;
+    if (xr_ok(xrGetVulkanGraphicsDevice2KHR(xr.inst, &gi, &pd), "xrGetVulkanGraphicsDevice2KHR") && pd) return pd;
+    d1_xr_off("the runtime named no graphics card");
+    return VK_NULL_HANDLE;
+}
+
+int d1_xr_create_device(PFN_vkGetInstanceProcAddr gipa, VkPhysicalDevice pd, const VkDeviceCreateInfo* ci, VkDevice* out) {
+    if (!xr.on) return 0;
+    XrVulkanDeviceCreateInfoKHR dci = {.type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR, .systemId = xr.sys, .pfnGetInstanceProcAddr = gipa,
+                                       .vulkanPhysicalDevice = pd, .vulkanCreateInfo = ci};
+    VkResult vr = VK_SUCCESS;
+    VkDevice made = VK_NULL_HANDLE;
+    if (xr_ok(xrCreateVulkanDeviceKHR(xr.inst, &dci, &made, &vr), "xrCreateVulkanDeviceKHR") && vr == VK_SUCCESS && made) {
+        *out = made;
+        return 1;
+    }
+    d1_xr_off("the runtime could not make the Vulkan device");
+    return 0;
+}
+
+// ------------------------------------------------------------------------------------------
+// The screen's picture
+
+// The window's bytes are sRGB-encoded already, so the swapchain has to be an sRGB one and get them unconverted:
+// a blit into raw (scales, reorders the channels), then a copy, which converts nothing.
+static int pick_format(void) {
+    static const struct { VkFormat xr, raw; } want[] = {{VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM},
+                                                         {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM}};
+    int64_t have[128];
+    u32 n = 0;
+    if (!xr_ok(xrEnumerateSwapchainFormats(xr.session, 128, &n, have), "xrEnumerateSwapchainFormats")) return 0;
+    for (u32 k = 0; k < sizeof want / sizeof *want; k++)
+        for (u32 i = 0; i < n; i++)
+            if (have[i] == want[k].xr) { xr.format = want[k].xr; xr.raw = want[k].raw; return 1; }
+    d1_log("[xr] the headset offers no 8-bit sRGB picture format");
+    return 0;
+}
+
+static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT,
+                              VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED,
+                              VK_QUEUE_FAMILY_IGNORED, img, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+}
+
+static void screen_free(Screen* s) {
+    VkDevice dev = d1vk_device();
+    if (s->sc || s->mid) vkDeviceWaitIdle(dev);  // every submission is made with the lock we hold
+    if (s->sc) xrDestroySwapchain(s->sc);
+    if (s->mid) vkDestroyImage(dev, s->mid, NULL);
+    if (s->mid_mem) vkFreeMemory(dev, s->mid_mem, NULL);
+    *s = (Screen){.for_w = s->for_w, .for_h = s->for_h};
+}
+
+static int mid_make(Screen* s) {
+    VkDevice dev = d1vk_device();
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = xr.raw,
+                            .extent = {s->w, s->h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    if (vkCreateImage(dev, &ii, NULL, &s->mid)) { s->mid = VK_NULL_HANDLE; return 0; }
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(dev, s->mid, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    if (vkAllocateMemory(dev, &ai, NULL, &s->mid_mem)) { s->mid_mem = VK_NULL_HANDLE; return 0; }
+    return vkBindImageMemory(dev, s->mid, s->mid_mem, 0) == VK_SUCCESS;
+}
+
+// The swapchain for pictures of w x h, `across` of them side by side: their shape, no larger than the headset takes.
+static int screen_make(Screen* s, u32 w, u32 h, u32 across) {
+    if (s->for_w == w && s->for_h == h) return s->sc != XR_NULL_HANDLE;
+    screen_free(s);
+    s->for_w = w;
+    s->for_h = h;
+    double k = 1.0;
+    if (xr.max_w && (double)w * across > xr.max_w) k = (double)xr.max_w / across / w;
+    if (xr.max_h && h * k > xr.max_h) k = (double)xr.max_h / h;
+    s->w = (u32)(w * k) * across;
+    s->h = (u32)(h * k);
+    if (!s->w || !s->h) return 0;
+    XrSwapchainCreateInfo ci = {.type = XR_TYPE_SWAPCHAIN_CREATE_INFO, .usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
+                                .format = xr.format, .sampleCount = 1, .width = s->w, .height = s->h, .faceCount = 1, .arraySize = 1, .mipCount = 1};
+    if (!xr_ok(xrCreateSwapchain(xr.session, &ci, &s->sc), "xrCreateSwapchain")) { s->sc = XR_NULL_HANDLE; return 0; }
+    XrSwapchainImageVulkan2KHR im[MAX_XR_IMAGES];
+    for (u32 i = 0; i < MAX_XR_IMAGES; i++) im[i] = (XrSwapchainImageVulkan2KHR){.type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR};
+    u32 n = 0;
+    if (!xr_ok(xrEnumerateSwapchainImages(s->sc, MAX_XR_IMAGES, &n, (XrSwapchainImageBaseHeader*)im), "xrEnumerateSwapchainImages") || !mid_make(s)) {
+        d1_log("[xr] no screen for a %ux%u picture", w, h);
+        screen_free(s);
+        return 0;
+    }
+    for (u32 i = 0; i < n; i++) s->img[i] = im[i].image;
+    d1_log("[xr] %s %ux%u, %u images", across > 1 ? "stereo picture, both eyes" : "screen picture", s->w, s->h, n);
+    return 1;
+}
+
+// A free swapchain image. Zero wait: while the headset still reads the image, this picture is skipped and the game goes on.
+static int screen_ready(Screen* s) {
+    if (s->state == IMG_NONE) {
+        XrSwapchainImageAcquireInfo ai = {.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        if (XR_FAILED(xrAcquireSwapchainImage(s->sc, &ai, &s->idx)) || s->idx >= MAX_XR_IMAGES) return 0;
+        s->state = IMG_ACQUIRED;
+    }
+    if (s->state == IMG_ACQUIRED) {
+        XrSwapchainImageWaitInfo wi = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = 0};
+        XrResult r = xrWaitSwapchainImage(s->sc, &wi);
+        if (r == XR_TIMEOUT_EXPIRED || XR_FAILED(r)) return 0;  // still acquired: waited for again next time
+        s->state = IMG_READY;
+    }
+    return 1;
+}
+
+static const VkImageSubresourceLayers k_layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+
+// The source into one of `across` parts of s->mid, which is in TRANSFER_DST_OPTIMAL.
+static void to_mid(VkCommandBuffer cb, Screen* s, const D1XrPicture* p, u32 part, u32 across) {
+    int win = p->pic == p->win;
+    if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    s32 w = (s32)(s->w / across), x = w * (s32)part;
+    VkImageBlit bl = {k_layer, {{p->x, p->y, 0}, {p->x + (s32)p->w, p->y + (s32)p->h, 1}}, k_layer, {{x, 0, 0}, {x + w, (s32)s->h, 1}}};
+    vkCmdBlitImage(cb, p->pic, win ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : p->layout, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+}
+
+static void to_headset(VkCommandBuffer cb, Screen* s) {
+    VkImage out = s->img[s->idx];
+    image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    image_barrier(cb, out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy c = {k_layer, {0, 0, 0}, k_layer, {0, 0, 0}, {s->w, s->h, 1}};
+    vkCmdCopyImage(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);  // what the runtime expects back
+    s->state = IMG_RECORDED;
+    xr.pending = s;
+}
+
+static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
+    D1XrPicture win = {.win = p->win, .pic = p->win, .w = p->win_size.width, .h = p->win_size.height};
+    if (!screen_make(&xr.flat, win.w, win.h, 1) || !screen_ready(&xr.flat)) return 0;
+    image_barrier(cb, xr.flat.mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    to_mid(cb, &xr.flat, &win, 0, 1);
+    to_headset(cb, &xr.flat);
+    return 1;
+}
+
+static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
+    u32 pair = d1_vr_pair(p->tag);
+    Screen* s = &xr.eyes;
+    if (!d1_vr_eye(p->tag)) {
+        xr.left = 0;
+        if (!p->w || !p->h || !screen_make(s, p->w, p->h, 2)) return 0;
+        image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        to_mid(cb, s, p, 0, 2);
+        xr.left = pair;
+        return 0;  // nothing to hand over yet
+    }
+    int whole = xr.left == pair && s->for_w == p->w && s->for_h == p->h;
+    xr.left = 0;
+    if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.half, &xr.next.ns) || !screen_ready(s)) return 0;
+    to_mid(cb, s, p, 1, 2);
+    to_headset(cb, s);
+    return 1;
+}
+
+int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) {
+    xr.pending = NULL;
+    if (!xr.on || !atomic_load(&xr.running) || !p->win_size.width || !p->win_size.height) return 0;
+    if (p->tag) { xr.flat_run = 0; return record_eye(cb, p); }
+    // one or two pictures without a label between pairs are not a menu: the last pair stays
+    if (xr.stereo && ++xr.flat_run < 3) return 0;
+    xr.stereo = 0;
+    return record_flat(cb, p);
+}
+
+void d1_xr_submitted(void) {
+    Screen* s = xr.pending;
+    xr.pending = NULL;
+    if (!s || s->state != IMG_RECORDED) return;
+    XrSwapchainImageReleaseInfo ri = {.type = XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    s->state = IMG_NONE;
+    if (!xr_ok(xrReleaseSwapchainImage(s->sc, &ri), "xrReleaseSwapchainImage")) return;
+    if (!s->shown) d1_log(s == &xr.eyes ? "[xr] the game is in stereo in the headset" : "[xr] the game's picture is on the headset's screen");
+    s->shown = 1;
+    if (s != &xr.eyes) return;
+    xr.stereo = 1;
+    xr.seen = xr.next;
+    u64 lag = xr_now() - xr.seen.ns;
+    pthread_mutex_lock(&pose.m);
+    pose.lag_ns = pose.lag_ns ? (pose.lag_ns * 7 + lag) / 8 : lag;
+    pthread_mutex_unlock(&pose.m);
+}
+
+// ------------------------------------------------------------------------------------------
+// The headset's side
+
+// The screen stands straight ahead of where the player faced at the start (or at the runtime's own recentre).
+static XrCompositionLayerQuad screen_layer(void) {
+    return (XrCompositionLayerQuad){
+        .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH,
+        .subImage = {.swapchain = xr.flat.sc, .imageRect = {{0, 0}, {(s32)xr.flat.w, (s32)xr.flat.h}}},
+        .pose = {{0, 0, 0, 1}, {0, 0, -xr.dist}}, .size = {xr.width, xr.width * (float)xr.flat.h / (float)xr.flat.w}};
+}
+
+// The pair as it was drawn: each eye's own place, and the angles its picture really covers.
+static void eye_views(XrCompositionLayerProjectionView v[2]) {
+    s32 w = (s32)xr.eyes.w / 2;
+    float across = atanf(xr.seen.half[0]), up = atanf(xr.seen.half[1]);
+    for (int e = 0; e < 2; e++) {
+        const D1VrPose* p = &xr.seen.eye[e];
+        v[e] = (XrCompositionLayerProjectionView){
+            .type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
+            .pose = {{p->q[0], p->q[1], p->q[2], p->q[3]}, {p->pos[0], p->pos[1], p->pos[2]}},
+            .fov = {-across, across, up, -up},
+            .subImage = {.swapchain = xr.eyes.sc, .imageRect = {{e * w, 0}, {w, (s32)xr.eyes.h}}}};
+    }
+}
+
+static int headset_eyes(D1VrHead* out) {
+    if (!atomic_load(&xr.running)) return 0;
+    int ok = 0;
+    pthread_mutex_lock(&pose.m);
+    if (pose.session && pose.display) {
+        u64 ahead = xr_now() - pose.told_ns + pose.lag_ns;  // when a frame begun now will be seen
+        if (ahead > 100000000ull) ahead = 100000000ull;
+        XrViewLocateInfo li = {.type = XR_TYPE_VIEW_LOCATE_INFO, .viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                               .displayTime = pose.display + (XrTime)ahead, .space = xr.space};
+        XrViewState st = {.type = XR_TYPE_VIEW_STATE};
+        XrView v[2] = {{.type = XR_TYPE_VIEW}, {.type = XR_TYPE_VIEW}};
+        u32 n = 0;
+        const XrViewStateFlags need = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        ok = XR_SUCCEEDED(xrLocateViews(pose.session, &li, &st, 2, &n, v)) && n == 2 && (st.viewStateFlags & need) == need;
+        for (int e = 0; ok && e < 2; e++) {
+            out->eye[e] = (D1VrPose){{v[e].pose.position.x, v[e].pose.position.y, v[e].pose.position.z},
+                                     {v[e].pose.orientation.x, v[e].pose.orientation.y, v[e].pose.orientation.z, v[e].pose.orientation.w}};
+            out->tan[e][0] = tanf(v[e].fov.angleLeft);
+            out->tan[e][1] = tanf(v[e].fov.angleRight);
+            out->tan[e][2] = tanf(v[e].fov.angleUp);
+            out->tan[e][3] = tanf(v[e].fov.angleDown);
+        }
+    }
+    pthread_mutex_unlock(&pose.m);
+    return ok;
+}
+
+// 0: the session is over for good.
+static int pump_events(void) {
+    XrEventDataBuffer ev = {.type = XR_TYPE_EVENT_DATA_BUFFER};
+    int alive = 1;
+    while (xrPollEvent(xr.inst, &ev) == XR_SUCCESS) {
+        if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) alive = 0;
+        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) d1_vr_recenter();
+        if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            XrSessionState st = ((const XrEventDataSessionStateChanged*)&ev)->state;
+            if (st == XR_SESSION_STATE_READY) {
+                XrSessionBeginInfo bi = {.type = XR_TYPE_SESSION_BEGIN_INFO, .primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+                if (xr_ok(xrBeginSession(xr.session, &bi), "xrBeginSession")) {
+                    atomic_store(&xr.running, 1);
+                    d1_log("[xr] the headset is showing the game");
+                }
+            } else if (st == XR_SESSION_STATE_STOPPING) {  // taken off, or its menu closed us: READY comes again
+                atomic_store(&xr.running, 0);
+                xr_ok(xrEndSession(xr.session), "xrEndSession");
+                d1_log("[xr] the headset stopped showing the game");
+            } else if (st == XR_SESSION_STATE_EXITING || st == XR_SESSION_STATE_LOSS_PENDING) alive = 0;
+        }
+        ev = (XrEventDataBuffer){.type = XR_TYPE_EVENT_DATA_BUFFER};
+    }
+    return alive;
+}
+
+// One headset frame. 0: the session is lost.
+static int headset_frame(void) {
+    XrFrameWaitInfo wi = {.type = XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState fs = {.type = XR_TYPE_FRAME_STATE};
+    XrResult r = xrWaitFrame(xr.session, &wi, &fs);  // sleeps until the headset wants a frame: no lock held
+    if (XR_FAILED(r)) return xr_ok(r, "xrWaitFrame");
+    pthread_mutex_lock(&pose.m);
+    pose.display = fs.predictedDisplayTime;
+    pose.told_ns = xr_now();
+    pthread_mutex_unlock(&pose.m);
+    pthread_mutex_lock(d1vk_lock());
+    XrFrameBeginInfo bi = {.type = XR_TYPE_FRAME_BEGIN_INFO};
+    r = xrBeginFrame(xr.session, &bi);
+    if (XR_SUCCEEDED(r)) {
+        int stereo = xr.stereo && xr.eyes.shown, any = stereo || xr.flat.shown;
+        XrCompositionLayerQuad quad = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD};
+        XrCompositionLayerProjectionView views[2];
+        XrCompositionLayerProjection world = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = xr.space, .viewCount = 2, .views = views};
+        if (stereo) eye_views(views);
+        else if (any) quad = screen_layer();
+        const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad};
+        XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
+                             .layerCount = fs.shouldRender && any ? 1 : 0, .layers = layers};
+        r = xrEndFrame(xr.session, &ei);
+    }
+    pthread_mutex_unlock(d1vk_lock());
+    return xr_ok(r, "a headset frame");
+}
+
+static void* headset_thread(void* arg) {
+    (void)arg;
+    while (pump_events()) {
+        if (!atomic_load(&xr.running)) usleep(20000);
+        else if (!headset_frame()) break;
+    }
+    pthread_mutex_lock(&pose.m);
+    pose.session = XR_NULL_HANDLE;  // nobody is asking for the head any more, and nobody will
+    pthread_mutex_unlock(&pose.m);
+    pthread_mutex_lock(d1vk_lock());
+    atomic_store(&xr.running, 0);
+    screen_free(&xr.flat);
+    screen_free(&xr.eyes);
+    xrDestroySession(xr.session);
+    xr.session = XR_NULL_HANDLE;
+    xr.on = 0;
+    pthread_mutex_unlock(d1vk_lock());
+    d1_log("[xr] the VR session ended: the game goes on in its window");
+    return NULL;
+}
+
+static int session_make(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
+    XrGraphicsBindingVulkan2KHR gb = {.type = XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR, .instance = inst, .physicalDevice = pd, .device = dev,
+                                      .queueFamilyIndex = qfam, .queueIndex = 0};
+    XrSessionCreateInfo si = {.type = XR_TYPE_SESSION_CREATE_INFO, .next = &gb, .systemId = xr.sys};
+    if (!xr_ok(xrCreateSession(xr.inst, &si, &xr.session), "xrCreateSession")) { xr.session = XR_NULL_HANDLE; return 0; }
+    XrReferenceSpaceCreateInfo rs = {.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO, .referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL,
+                                     .poseInReferenceSpace = {{0, 0, 0, 1}, {0, 0, 0}}};
+    if (!xr_ok(xrCreateReferenceSpace(xr.session, &rs, &xr.space), "xrCreateReferenceSpace")) return 0;
+    XrEnvironmentBlendMode bm[8];
+    u32 n = 0;
+    if (!xr_ok(xrEnumerateEnvironmentBlendModes(xr.inst, xr.sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 8, &n, bm), "xrEnumerateEnvironmentBlendModes") || !n)
+        return 0;
+    xr.blend = bm[0];  // the runtime's own preference
+    return pick_format();
+}
+
+void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
+    if (!xr.on) return;
+    xr.width = d1_vr_env("D1_VR_SCREEN_WIDTH", 3.0f, 0.5f, 20.0f);
+    xr.dist = d1_vr_env("D1_VR_SCREEN_DISTANCE", 2.5f, 0.5f, 20.0f);
+    pthread_mutex_lock(d1vk_lock());
+    int ok = session_make(inst, pd, dev, qfam);
+    if (!ok && xr.session) { xrDestroySession(xr.session); xr.session = XR_NULL_HANDLE; }
+    pthread_mutex_unlock(d1vk_lock());
+    pthread_t t;
+    pthread_mutex_lock(&pose.m);
+    pose.session = xr.session;
+    pthread_mutex_unlock(&pose.m);
+    if (!ok) { d1_xr_off("the session could not be made"); return; }
+    if (pthread_create(&t, NULL, headset_thread, NULL)) { d1_xr_off("no thread for the headset"); return; }
+    pthread_detach(t);
+    d1_vr_source(headset_eyes);
+    d1_log("[xr] VR session ready: a screen %.1f m wide, %.1f m away", xr.width, xr.dist);
+}
+
+#endif

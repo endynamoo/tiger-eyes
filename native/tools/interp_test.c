@@ -4,6 +4,9 @@
 #include "../src/d1interp.c"
 #include <assert.h>
 #include <sys/mman.h>
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
 
 int d1_mem_valid(u64 addr, u64 len) { return addr && len; }
 
@@ -186,6 +189,10 @@ int d1_mouse_refresh_angles(u64 m, float* y, float* p) { (void)m; (void)y; (void
 int d1_render_cap(void) { return 0; }
 int d1_rate_current(void) { return 0; }
 int d1_ui_open(void) { return 0; }
+static int g_menu;
+static float g_late_yaw, g_ref_yaw;
+void d1_mouse_vr_angles(float* late, float* ref) { *late = g_late_yaw; *ref = g_ref_yaw; }
+int d1_mouse_menu(void) { return g_menu; }
 u64 d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
     *a = *b = *c = *d = 0; *on = 0; return 0;
 }
@@ -223,6 +230,95 @@ static void test_capped_fp_alignment(void) {
     assert(rotate_cam_late(&top, 0.0f, 2.0f) == 1);
     assert(fabsf(asinf(clampf(top.fwd[2], -1.0f, 1.0f)) - 1.4922565f) < 1e-5f);
     assert(rotate_cam_late(&top, 0.0f, 0.5f) == 0);
+}
+
+// D1_VR=2 through the real camera hooks: a synthetic camera, a headset looking left and up, and the weapon in view.
+static D1VrHead g_test_head;
+static int test_head(D1VrHead* out) { *out = g_test_head; return 1; }
+static u8 g_test_cam[CAM_VIS_OFF + CAM_VIS_LEN];
+// One view build as the game does it: the getters answer the live camera, and the hooks replace it. The tag, or 0.
+static u32 build_view(u64 packet, u32 tick, int served, CamPose* seen) {
+    static u8 rec[0x38];
+    rec[REC_LAST] = 1;
+    CamPose live;
+    FpFrame fp = {0};
+    read_cam((u64)g_test_cam, &live);
+    tl_serve = tl_have_late = 0;
+    memset(&tl_vr, 0, sizeof tl_vr);
+    camera_update((u64)g_test_cam, rec, tick, 1.0f, &fp);
+    pkt_stash_put(packet, rec, tick, 1.0f, &fp);
+    d1_vr_packet(packet, tl_vr.tag);
+    u32 tag = tl_vr.tag;
+    *seen = live;
+    if (served) {
+        tl_out[0] = (u64)seen->pos; tl_out[1] = (u64)seen->fwd; tl_out[2] = (u64)seen->up;
+        on_getter_after();
+        on_fov_after(&seen->fov);
+    }
+    float* m = (float*)(EB + VA_MAIN_VIEW + VIEW_PROJECTION);  // and its projection comes out of it
+    m[0] = 1 / tanf(seen->fov / 2);
+    m[5] = m[0] * 16 / 9;
+    stereo_view_built();
+    tl_serve = tl_have_late = 0;
+    return tag;
+}
+static void test_stereo(void) {
+    u64 page = (EB + VA_MAIN_VIEW) & ~0xFFFull;
+    assert(mmap((void*)page, 0x2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == (void*)page);
+    CamPose cam = {.pos = {50, 60, 70}, .fwd = {0, 1, 0}, .up = {0, 0, 1}, .fov = 1.2f, .fp_fov = 0.9f}, seen[2];
+    memcpy(g_test_cam + CAM_POS, cam.pos, 12); memcpy(g_test_cam + CAM_FWD, cam.fwd, 12); memcpy(g_test_cam + CAM_UP, cam.up, 12);
+    memcpy(g_test_cam + CAM_FOV, &cam.fov, 4); memcpy(g_test_cam + CAM_FP_FOV, &cam.fp_fov, 4);
+    int phase2 = g_phase2_fp_ok;
+    g_phase2_fp_ok = 1;
+    g_cam_have = 0;
+    // off: the camera is the game's own
+    assert(!build_view(200, 40, 1, &seen[0]) && !memcmp(&seen[0], &cam, sizeof cam));
+
+    const float pitch = 0.3f;
+    for (int e = 0; e < 2; e++) {
+        g_test_head.eye[e] = (D1VrPose){{e ? 0.03f : -0.03f, 0, 0}, {sinf(pitch / 2), 0, 0, cosf(pitch / 2)}};
+        memcpy(g_test_head.tan[e], (float[4]){-1, 1, 1, -1}, 16);
+    }
+    setenv("D1_VR", "2", 1);
+    d1_vr_source(test_head);
+    d1_vr_ready(1);
+    assert(!build_view(201, 40, 1, &seen[0]) && !memcmp(&seen[0], &cam, sizeof cam));  // the projection is learnt first
+    u32 tag[2];
+    for (int e = 0; e < 2; e++) {
+        // the weapon, in the live camera's own axes: 0.4 ahead, 0.2 down
+        tag[e] = build_view(202 + (u64)e, 40, 1, &seen[e]);
+        assert(tag[e] && d1_vr_eye(tag[e]) == e);
+        near3(seen[e].fwd, (float[3]){0, cosf(pitch), sinf(pitch)});  // the game faces +y, and so does the player
+        near3(seen[e].up, (float[3]){0, -sinf(pitch), cosf(pitch)});
+        near3(seen[e].pos, (float[3]){50 + (e ? 0.03f : -0.03f), 60, 70});  // facing +y, right is +x
+        assert(seen[e].fov > 2.0f && fabsf(tanf(seen[e].fov / 2) - 16.0f / 9) < 1e-3f);
+        on_pose_owner(&(InterpRegs){.r14 = 202 + (u64)e, .rcx = OWNER + 40 * MAX_SLOTS});
+        Xform root = pose(0), nodes[2] = {pose(0), pose(1)};
+        root.ps[0] = 0; root.ps[1] = 0.4f; root.ps[2] = -0.2f;
+        root = prepare(202 + (u64)e, 300, 1, 0, root, nodes);
+        near3(root.ps, (float[3]){e ? -0.03f : 0.03f, 0.4f * cosf(pitch) + 0.2f * sinf(pitch), 0.4f * sinf(pitch) - 0.2f * cosf(pitch)});
+    }
+    D1VrPose drawn[2];
+    float half[2];
+    u64 ns;
+    assert(d1_vr_pair(tag[0]) == d1_vr_pair(tag[1]) && d1_vr_drawn(d1_vr_pair(tag[0]), drawn, half, &ns));
+    // the flips find their eyes
+    for (int e = 0; e < 2; e++) {
+        tl_in_world_flip = 1;
+        tl_world_gate.packet = 202 + (u64)e;
+        input_queue_record(0x9000 + (u64)e * 0x400, 1);
+        tl_in_world_flip = 0;
+    }
+    assert(d1_flip_submitted(0x9400 + 0x30, 0) == tag[1] && d1_flip_submitted(0x9000 + 0x30, 0) == tag[0] && !d1_flip_submitted(0x9000 + 0x30, 0));
+    // an eye the game took no camera for is never shown; a menu is flat
+    tag[0] = build_view(204, 40, 0, &seen[0]);
+    tag[1] = build_view(205, 40, 1, &seen[1]);
+    assert(tag[0] && !d1_vr_drawn(d1_vr_pair(tag[0]), drawn, half, &ns));
+    g_menu = 1;
+    assert(!build_view(206, 40, 1, &seen[0]) && !memcmp(&seen[0], &cam, sizeof cam));
+    g_menu = 0;
+    g_phase2_fp_ok = phase2;
+    unsetenv("D1_VR");
 }
 
 // The trampoline keeps every YMM register whole, whatever the handler's host code does to them:
@@ -551,6 +647,7 @@ int main(void) {
     cnt_take(&c_pose_misses);
     test_swipes();
     test_capped_fp_alignment();
+    test_stereo();
     puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
     return 0;
 }
