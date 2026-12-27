@@ -4626,9 +4626,9 @@ class GameNav:
         import navmesh as _nm
         d = json.load(open(path))
         tiles = d['tiles'] if 'tiles' in d else [d]          # one tag (a Crucible map) or several world tiles (a strike)
-        self.nm = _nm.NavMesh([_nm.Tile(t_.get('tag', 'map'), [tuple(v) for v in t_['layers'][0]['verts']],
-                                        [tuple(q) for q in t_['layers'][0]['polys']], self.steps_down(t_['layers'][0])) for t_ in tiles if t_.get('layers')],
-                              **({'bridge': d['bridge']} if 'bridge' in d else {}))       # (the raid's: 0, its gaps are drops)
+        self.nm = _nm.NavMesh([_nm.Tile(t_.get('tag', 'map'), [tuple(v) for v in t_['layers'][0]['verts']], [tuple(q) for q in t_['layers'][0]['polys']],
+                                        self.steps_down(t_['layers'][0]), t_['layers'][0].get('seams')) for t_ in tiles if t_.get('layers')],
+                              **{k_: d[k_] for k_ in ('bridge', 'bridge_cost') if k_ in d})       # (the raid's: 0, its gaps are drops)
         self.NoRoute, self.CELL = _nm.NoRoute, _nm.CELL
         self.let_down_done = set()
         for a_, b_, *_ in d.get('leaps') or ():              # (where a Guardian gets up, or down, in one leap)
@@ -4848,8 +4848,29 @@ NAV = None
 NAV_WATCH = {'proc': None, 'last': 0.0, 'far_since': None, 'scans': 0, 'polys': None, 'nogain_at': None, 'scan_at': None}
 
 
+def nav_mended(now, say):
+    """Take the map again when it was mended while you play (navmaps.py --mend, which leaves it built)."""
+    global NAV
+    w = NAV_WATCH
+    if not isinstance(NAV, GameNav) or now - w.get('looked', 0.0) < 5.0:
+        return
+    w['looked'] = now
+    mesh_ = os.path.join(HERE, f'navmesh-{MAP_KEY}.json')
+    try:
+        built_ = os.path.getmtime(os.path.join(os.environ.get('LOCALAPPDATA') or '', 'matchmaking-bots', os.path.basename(mesh_) + '.built'))
+        was_, w['built'] = w.get('built', built_), built_
+        if built_ == was_ or built_ < os.path.getmtime(mesh_):
+            return
+        NAV_CACHE.pop(os.path.normcase(os.path.abspath(mesh_)), None)
+        n0_, NAV = len(NAV.c), game_nav(mesh_)
+        say(f'brains: the walking map was mended: {len(NAV.c)} polygons ({len(NAV.c) - n0_:+d})')
+    except OSError:
+        pass
+
+
 def nav_watch(now, say):
     global NAV
+    nav_mended(now, say)
     if not isinstance(NAV, GameNav) or MAP_KEY == 'default' or NAV.complete:
         return
     w = NAV_WATCH

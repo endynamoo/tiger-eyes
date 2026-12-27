@@ -295,8 +295,13 @@ def one_match(world):
 
 
 def ensure_mesh(world, key):
-    """The world's nav mesh: navmesh-<key>.json if kept, else a scan of the loaded world (navscan.py)."""
+    """The world's nav mesh: navmesh-<key>.json if kept, else from your packages (navmaps.py), else a scan of the loaded world (navscan.py)."""
     mesh = os.path.join(HERE, 'navmesh-factory.json' if key == 'default' else f'navmesh-{key}.json')
+    if not os.path.exists(mesh):
+        rc, out = py('navmaps.py', world, 'factory' if key == 'default' else key, timeout=300)
+        say('walking map: ' + (out.strip().splitlines() or ['nothing said'])[-1][:200])
+        if rc == 0 and os.path.exists(mesh):
+            return
     # 16 Dec 01:55 (you, G3: navigation scanning took 78 s of a 125 s match start): navscan finds no nav tags outside
     # Rusted Lands, and an empty scan was not kept, so EVERY match on those maps scanned again before the bots joined.
     # An empty scan now leaves navmesh-<key>.none and is not repeated (the bots route over the learned floor instead;
@@ -319,6 +324,20 @@ def ensure_mesh(world, key):
             say(f'nav mesh for {world} not found ({out.strip()[-200:]}); bots route over the learned floor; not scanning this map again')
             if rc == 0:
                 open(none_, 'w').write(time.strftime('%Y-%m-%d %H:%M:%S') + ' navscan found no nav mesh layers\n')
+
+
+def mend_mesh(world):
+    """The ways between the parts of the game's own map (navmaps.py --mend): once for each world, beside the game, for minutes. The brains take it when it
+    is done."""
+    try:
+        with open(os.path.join(HERE, f'navmesh-{world}.json'), encoding='utf-8') as f:
+            made = json.load(f)
+        if made.get('made') == 'the game' and 'mended' not in made:
+            say(f'{world}: looking for the ways between the parts of its walking map, while you play')
+            subprocess.Popen([sys.executable, os.path.join(HERE, 'navmaps.py'), '--mend', world], cwd=HERE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **NO_WINDOW)
+    except (OSError, ValueError):
+        pass
 
 
 def crucible_join_and_run(world, key, n, ffa, env, mode):
@@ -554,6 +573,7 @@ def one_pve(world, kind, h):
     try:
         rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
         say(f'bots placed: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
+        mend_mesh(world)
         args = ['10800', 'pveonly', 'follow', f'map={world}', 'withyou', 'unlimited', 'nosynth'] + ([f'route={route}'] if route else [])
         # in an arena the bots fight within 30 m of you
         if kind == 'arena':

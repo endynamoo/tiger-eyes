@@ -99,6 +99,17 @@ and the `crucible-bot-join` / `crucible-bot-report` control lines only do someth
 This is a lab tool: every bot lives inside your one client, so a match simulates a 6v6 rather than exercising
 Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would test that, later.
 
+## In strikes and missions: the walking map
+
+- **The game's own map.** `navmaps.py` reads it from your packages for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps.
+- **The ways between its parts.** The game's enemies stay in their areas, so its map ends at doorways. `navmaps.py --mend` finds the ways there from the level's
+  geometry (`walkmap.py`): once for each world, about two minutes, behind the game while you play. The bots take the better map when it is done. A guess over a gap
+  is left for where a known way is 25 m longer.
+- **A map from the level**, where the game has none (most Crucible maps): `walkmap.py` makes one from the places you and the bots are known to stand.
+
+Known gap: some levels hold surfaces the game does not show and one walks through (in The Devils' Lair one closes a door and a staircase). What marks them is not
+found; a part without a texture is left out, that one has one.
+
 ## Bots every player sees (`together.py`)
 
 The bots above live inside one client: nobody else sees them. With `"pve_bots": true` and `"shared_bots": true` in `mod.json`, `matchbots.py` fills strikes, raids,
@@ -404,7 +415,8 @@ a row says otherwise.
 | `bodylab/goto.py`, `bodylab/shot.py`, `bodylab/noafk.py` | Positions, window screenshots, the inactivity kick |
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
-| `bodylab/navscan.py`, `bodylab/navmesh.py` | The nav-data memory scan and routes (Rusted Lands only so far) |
+| `bodylab/navmaps.py`, `bodylab/walkmap.py`, `bodylab/navmesh.py` | Walking maps from your packages, from the level, and routes on them |
+| `bodylab/navscan.py` | The nav-data memory scan, where the packages give nothing |
 | `bodylab/guard*.py` | Crash guards (code caves) for client crashes seen in bot sessions |
 | `bodylab/godaim.py` | Lab-only aim probe: chains into the action cave, patches no game code itself |
 | `bodylab/raypulse.py` | Down rays over a small square, repeated: finds the cells of a floor that moves |

@@ -65,9 +65,10 @@ def cross(o, a, b):
 
 
 class Tile:
-    def __init__(self, name, verts, polys, links=()):
-        """links: dicts with src, dst (polygon indices) and a, b (source and destination edge, two 3D points each)."""
-        self.name, self.verts, self.polys, self.links = name, verts, polys, list(links)
+    def __init__(self, name, verts, polys, links=(), seams=None):
+        """links: dicts with src, dst (polygon indices) and a, b (source and destination edge, two 3D points each).
+        seams: (polygon, polygon, a, b) where two touch, when whoever made the tile knows (walkmap.py); else they are looked for."""
+        self.name, self.verts, self.polys, self.links, self.seams = name, verts, polys, list(links), seams
         xs, ys = [v[0] for v in verts], [v[1] for v in verts]
         self.bounds = (min(xs), min(ys), max(xs), max(ys))
 
@@ -94,8 +95,9 @@ class Route:
 
 
 class NavMesh:
-    def __init__(self, tiles, bridge=BRIDGE_GAP):
-        """bridge: largest gap (m) between two islands of the static mesh that is stepped across, 0 for none."""
+    def __init__(self, tiles, bridge=BRIDGE_GAP, bridge_cost=BRIDGE_COST):
+        """bridge: largest gap (m) between two islands of the static mesh that is stepped across, 0 for none. bridge_cost: m of walking that is worth."""
+        self.bridge_cost = bridge_cost
         self.tiles = list(tiles)
         self.polys = []        # per polygon: list of (x, y, z)
         self.tile_of = []
@@ -144,6 +146,11 @@ class NavMesh:
         boundary = []          # (poly, a, b) edges used by one polygon only
         base = 0
         for t in self.tiles:
+            if t.seams is not None:
+                for i, j, a, b in t.seams:
+                    self._add(base + i, base + j, tuple(a), tuple(b))
+                base += len(t.polys)
+                continue
             edges = {}
             for li, p in enumerate(t.polys):
                 n = len(p)
@@ -249,11 +256,15 @@ class NavMesh:
         no shared edges. Join polygons of different tiles that overlap in xy at the same height; the
         portal is one point inside both (the walker passes through it)."""
         seen = set()
+        box = [(a - 0.01, b - 0.01, c + 0.01, d + 0.01) for a, b, c, d in self._bbox]
         for cell in self._grid.values():
             for x in range(len(cell)):
                 for y in range(x + 1, len(cell)):
                     i, j = cell[x], cell[y]
-                    if self.tile_of[i] == self.tile_of[j] or (i, j) in seen:
+                    if self.tile_of[i] == self.tile_of[j]:
+                        continue
+                    p, q = box[i], box[j]           # (most only share a cell: 2.9 million pairs in the Cosmodrome)
+                    if p[0] > q[2] or q[0] > p[2] or p[1] > q[3] or q[1] > p[3] or (i, j) in seen:
                         continue
                     seen.add((i, j))
                     pt = self._common_point(i, j)
@@ -445,7 +456,7 @@ class NavMesh:
                     continue
                 if seg[0] != 'portal':   # walk to the link's start, cross, continue from its end
                     ng = gc + math.dist(pos[cur], seg[1]) + math.dist(seg[1], seg[2]) + (
-                        LINK_COST if seg[0] == 'link' else BRIDGE_COST)
+                        LINK_COST if seg[0] == 'link' else self.bridge_cost)
                 else:
                     ng = gc + math.dist(pos[cur], m)
                 if avoid and any(math.dist(m[:2], (ax, ay)) < r for ax, ay, r in avoid):
