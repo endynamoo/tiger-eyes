@@ -541,6 +541,11 @@ class Brain:
         far_ = math.dist(rp_[0][:2], me[:2])
         return far_ < 6.0 and abs(wrap(math.atan2(rp_[0][1] - me[1], rp_[0][0] - me[0]) - way)) < 0.6
 
+    def off_map(self, now):
+        """Does it stand on ground the walking map does not know (pit_guard looked a moment ago)?"""
+        since_ = getattr(self, 'beside_map', None)
+        return since_ is not None and now - since_ < 0.5
+
     def edge_guard(self, me, over, flags, now):
         """Nobody runs, slides or hops off a cliff: what the game's rays say of the ground where this move leads, sideways and backwards too, and
         where somebody fell to their death before (edges.py). A way over the map that leads down is left alone. Gives the buttons back."""
@@ -559,7 +564,8 @@ class Brain:
             self.edge_since = None
             return flags
         seen_ = getattr(self, 'ground_ahead', None)
-        drops_ = seen_[1] if seen_ and now - seen_[0] < 0.4 and abs(wrap(seen_[2] - way_)) < 0.7 else (0.0, 0.0)
+        # (no fresh answer: on the map that is no reason to stop; beside it, slowly)
+        drops_ = seen_[1] if seen_ and now - seen_[0] < 0.4 and abs(wrap(seen_[2] - way_)) < 0.7 else (0.0, None if self.off_map(now) else 0.0)
         v_ = 0.0
         if len(self.trail) > 3:
             t0_, p0_ = self.trail[max(0, len(self.trail) - 10)]
@@ -607,7 +613,8 @@ class Brain:
             got_ = nm_.locate_all(x_, y_, me[2], 1.6, 1)
             return math.dist(got_[0][1][:2], (x_, y_)) if got_ else 9.0
         d0_ = beside_(me[0], me[1])
-        if d0_ > 1.5:
+        self.beside_map = now if d0_ > 1.5 else None
+        if d0_ > 1.5 and raid_:
             return                                           # (on ground the map does not know)
         v_ = 0.0
         if len(self.trail) > 3:
@@ -623,6 +630,15 @@ class Brain:
             d_ = math.dist(pth_[0][:2], me[:2])
             if abs(wrap(math.atan2(pth_[0][1] - me[1], pth_[0][0] - me[0]) - way_)) < 0.5:
                 to_, reach_ = pth_[0], min(reach_, max(0.5, d_))      # (as far as the next point of its way; there it turns)
+        if d0_ > 1.5:
+            # beside the map, thrown or jumped there, and nobody knows the ground: back on to it, unless it follows your footsteps (a cliff was five
+            # metres from the map's end, and who had got between ran on and over it)
+            home_ = nm_.locate_all(me[0], me[1], me[2], BACK_M, 1)
+            if home_ and (to_ is None or beside_(to_[0], to_[1]) < 0.5):
+                a_ = math.atan2(home_[0][1][1] - me[1], home_[0][1][0] - me[0]) - yaw_
+                over += [(0x20, math.cos(a_) * mag_), (0x24, math.sin(a_) * mag_ * sg_), (0x38, int(mv_.get(0x38, 0)) & ~1)]
+                SC['back_on_map'] = SC.get('back_on_map', 0) + 1
+            return
         n_ = max(1, int(math.ceil(reach_ / 0.5)))
 
         def floor_(a_):
@@ -670,7 +686,7 @@ class Brain:
         mag_ = math.hypot(f_, s_)
         way_ = wrap(yaw_ + math.atan2(s_, f_)) if mag_ > 0.05 else None
         aims_, sees_ = getattr(self, '_aims', (False, False))
-        if not EYES or RAID is not None and RAID.on or sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) \
+        if not LOOK_ABOUT or RAID is not None and RAID.on or sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) \
                 or getattr(self, 'jump_plan', None) or now < self.unstick_until:
             eyes_.yaw, eyes_.rest, eyes_.speed, eyes_.focus, self.eyes_on = yaw_, yaw_, 0.0, None, False
             return
@@ -2168,7 +2184,7 @@ class Brain:
             self.pitch = -math.atan2((aim[2] + hz_) - (me[2] + eye_h() + getattr(self, 'eye_lead', 0.0)), max(math.hypot(dx, dy), 0.5)) \
                 + (0.0 if STREAMER else random.gauss(0, self.k['AIM_JITTER'])) + self.aim_off
         else:
-            if EYES and not (RAID is not None and RAID.on):
+            if LOOK_ABOUT and not (RAID is not None and RAID.on):
                 if now >= self.wander_t:         # (it drew a new way more than once a second, up to 115 degrees off: on patrol that looked like a radar)
                     self.wander_yaw, self.wander_t = wrap(self.wander_yaw + random.uniform(-1.0, 1.0)), now + random.uniform(4.0, 9.0)
             elif random.random() < 0.03:
@@ -3263,7 +3279,8 @@ UNLIMITED = os.environ.get('CB_UNLIMITED') == '1'
 HITLOG = None   # brainsrun.py ... hitlog -> bodylab/hitlog.csv (every HUD hit pair, see run_team)
 PVE_LOCK = os.environ.get('CB_PVE_LOCK', '1') != '0'    # the in-game lock-on aims at AI enemies too
 DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset in the raid only
-EYES = os.environ.get('CB_EYES', '1') != '0'         # who does not aim looks about like a person (Brain.look_about, gaze.py)
+LOOK_ABOUT = os.environ.get('CB_EYES', '1') != '0'         # who does not aim looks about like a person (Brain.look_about, gaze.py)
+BACK_M = 10.0              # m: so far beside the map a bot finds back on to it (Brain.pit_guard)
 PIT_GUARD = os.environ.get('CB_PIT_GUARD', '1') != '0'   # nobody steps off the known floor in a raid (Brain.pit_guard)
 PVE_LEAD = 0.05         # s an AI target is led by: the lock-on reads its place every tick, what is left is a tick or two
 PVE_FEET_Z = 1.1        # m above an enemy's transform (its feet), when its body part cannot be read
