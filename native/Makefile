@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1vr.c
+SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1vr.c src/d1auto.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -72,11 +72,11 @@ build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c
 
 build/event_queue_test: tools/event_queue_test.c src/hle_kernel.c src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c -pthread -lm
 
 build/kernel_hle_test: tools/kernel_hle_test.c src/hle_kernel.c src/d1.h src/guest_time.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c -pthread -lm
 
 build/np_id_test: tools/np_id_test.c src/hle_net.c src/d1.h
 	@mkdir -p build
@@ -92,7 +92,7 @@ build/video_gamma_test: tools/video_gamma_test.c src/hle_gpu.c src/d1.h src/rend
 
 build/render_guard_test: tools/render_guard_test.c src/loader.c src/d1guard.c src/detour.c src/trampoline.h src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/detour.c -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c src/detour.c -pthread -ldl -lm
 
 build/display_cap_test: tools/display_cap_test.c src/settings.c src/settings.h src/d1.h
 	@mkdir -p build
@@ -205,11 +205,11 @@ xlate_vktest: tools/xlate_vktest.c $(XLATE) src/gcn_translate.h src/spirv.h src/
 
 build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse.c src/settings.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1vr.c -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c src/d1vr.c -pthread -ldl -lm
 
 build/mods_glue_test: tools/mods_glue_test.c src/input.c src/d1mouse.c src/settings.c src/d1mods.c src/d1mods.h src/ui.h $(MOD_OBJS)
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -DD1MOD_DEV -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(MOD_OBJS) -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -DD1MOD_DEV -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c $(MOD_OBJS) -pthread -ldl -lm
 
 build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -217,7 +217,7 @@ build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1.h src/se
 
 build/sdl_lookup_test: tools/sdl_lookup_test.c src/input.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c -pthread -ldl -lm
 
 build/swapchain_test: tools/swapchain_test.c src/vk.c src/vk_int.h src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -332,8 +332,8 @@ build/check/code_poke_test.exe: CHECK_SOURCES := src/win32.c
 endif
 build/check/kernel_hle_test.exe: src/hle_kernel.c src/d1.h src/guest_time.h src/win32.c
 build/check/kernel_hle_test.exe: CHECK_EXTRA := -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
-build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c
-build/check/render_guard_test: CHECK_SOURCES := src/detour.c
+build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c src/d1auto.c
+build/check/render_guard_test: CHECK_SOURCES := src/detour.c src/d1auto.c
 build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
 build/check/shader_reuse_test: CHECK_LIBS := -pthread
@@ -349,7 +349,8 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
-VR_TESTS := build/check/xr_screen_test$(CHECK_SUFFIX) build/check/vr_stereo_test$(CHECK_SUFFIX)
+VR_TESTS := build/check/xr_screen_test$(CHECK_SUFFIX) build/check/vr_stereo_test$(CHECK_SUFFIX) build/check/auto_test$(CHECK_SUFFIX)
+build/check/auto_test$(CHECK_SUFFIX): src/d1auto.c src/d1auto.h
 $(VR_TESTS): src/d1xr.c src/d1xr.h src/d1vr.c src/d1vr.h src/vk_int.h src/d1.h
 $(VR_TESTS): CHECK_LIBS := -pthread
 ifeq ($(CHECK_PLATFORM),windows)
