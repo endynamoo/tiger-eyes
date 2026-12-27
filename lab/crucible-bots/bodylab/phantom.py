@@ -259,6 +259,10 @@ CHAR_DATA = (0x850, 0x1660)  # players[i] character data: +0x850.. class/race/ge
                              # +0xE48 gear (0x912240 builds the +0x1660 definition from this range)
 
 
+# From here on it is a block of the player's card as it came (56578: 0x54DFF0 copies it whole): numbers, no pointers. A stat, {u8 stat, u32 value at +4},
+# looks like one: left out as such, bots with a configuration of their own had no armour, recovery or agility, and guns without Attack (27 Dec).
+CARD_BLOCK = 0xC58
+
 # The equipment list in a player's character data: 20 entries of 64 bytes, laid out as in the peer card (tools/item_manager/dress_guardian.py): the item's
 # instance, then content index, weapon object and model (u16 each at +8, +0xA, +0xC), and six dyes at +0x28. Read in a match on 56578
 # without the emulator, 27 Dec: the player's three guns stood in entries 6, 7 and 8 with the numbers of the item table.
@@ -492,7 +496,7 @@ def dress(game, index, say):
     blob = bytearray(p.read(r0 + lo, hi - lo))
     mine = p.read(r1 + lo, hi - lo)
     kept = 0
-    for o in range(0, len(blob) - 7, 8):             # anything that looks like a pointer stays player 1's own
+    for o in range(0, CARD_BLOCK - lo - 7, 8):       # anything that looks like a pointer stays the bot's own
         v = struct.unpack_from('<Q', blob, o)[0]
         if 0x10000 <= v < 0x800000000000 and v >> 32:
             blob[o:o + 8] = mine[o:o + 8]
