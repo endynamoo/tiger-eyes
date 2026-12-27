@@ -226,7 +226,7 @@ for a_ in sys.argv[2:]:
             except OSError:
                 pass
         for n_, bots_ in enumerate(strollers.fireteams(out_there, rng_, here_), 1):
-            team_ = strollers.Fireteam({i: brain.WHO[i] for i in bots_}, rng_, brain.errand_spot, teams_, brain.camps)
+            team_ = strollers.Fireteam({i: brain.WHO[i] for i in bots_}, rng_, brain.world_spot, teams_, brain.camps, brain.loaded_floor)
             for i in bots_:
                 brain.ERRANDS[i], brain.FIRETEAM[i] = strollers.Errand(team_, i), n_
         say('people: strangers about: ' + '; '.join(' + '.join(brain.WHO[i].p.name for i in sorted(t_.who)) for t_ in teams_))

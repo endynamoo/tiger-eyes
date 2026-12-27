@@ -119,7 +119,7 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
 - **Eyes.** They look at something (`gaze.py`): whoever stands with them, you when you come up, somebody who walks by, an enemy the game says they see. After a hit they look
   where it came from, once they have reacted, and walk on meanwhile. A glance goes back to where the body rests, a large turn is walked. Every view has a hand's speed, an aim too: half round to an enemy takes
-  a sweat three quarters of a second and a casual more than one, and whom they have just chosen they stay on for a moment. Before, they drew a new direction
+  a sweat 0.9 seconds and a casual 1.2, and whom they have just chosen they stay on for a moment. Before, they drew a new direction
   every moment and swung round to it, like a radar. `CB_EYES=0`: in fights and on patrol as before. Not in raids.
 - **Your crew.** A few of them come along wherever you go: beside you in strikes, missions, patrols and raids, on your side in the Crucible, and in the Tower they stay where
   you are and come after you when you go on. `python bodylab/people.py crew` says who they are, `... crew NAME NAME` picks them (up to five), `crew none` leaves you alone and
@@ -166,8 +166,9 @@ at random. They only shop in the part of the Tower you are in. Checked offline a
 
 With `people` and `"pve_bots": true`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They come in fireteams of one,
 two or three, who stay together. Each team has goals of its own, by its leader's nature: a sweat looks for enemies nobody else has gone for, a casual sees the world, a sherpa
-goes where others fight. No two teams go to the same place where there is room (45 m apart), all within 150 m of you, and what one team has seen the others don't know. Whoever
-dies comes back to their own. The patrol's enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
+goes where others fight. No two teams go to the same place where there is room (45 m apart), and what one team has seen the others don't know. Where
+you are is nothing to them: the world is theirs as far as the game has its floor loaded, and when you go on they stay. Whoever dies comes back to their own, or, when none of
+those is up, more than 60 m from you and only where enemies are: into a part of the world where nothing happens nobody follows you but your crew. The patrol's enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
 
 **Places that kill.** The game has zones in which one dies without a hit. Whoever dies of nothing that could be seen has shown the others the place: ways go round it, after a
 second death nobody steps in, and it is kept in `bodylab/falls-<world>.json`. Where you stand for some seconds and live, it is taken off again.

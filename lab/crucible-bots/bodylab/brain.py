@@ -5219,6 +5219,28 @@ def errand_spot(near, reach):
     return GROUND[0].spot(tuple(near[:3]), reach)
 
 
+WORLD = [None, 0.0]     # strollers.Ground of the strangers: all floor that hangs together with where they came in, wherever you are; when it was asked for
+LIVE = [None]           # the hook of the run (actions.Actions), to ask the game for floor
+
+
+def world_spot(near, reach):
+    """A place for strangers to go to, anywhere in their world."""
+    if not isinstance(NAV, GameNav):
+        return None
+    if WORLD[0] is None or not WORLD[0].places and time.time() - WORLD[1] > 5.0:
+        from_ = next((POSES[i_] for i_ in ERRANDS if POSES.get(i_)), None)
+        if from_ is None:
+            return None
+        import strollers
+        WORLD[:] = strollers.Ground(NAV.nm, tuple(from_[:3]), random), time.time()
+    return WORLD[0].spot(tuple(near[:3]), reach)
+
+
+def loaded_floor(places):
+    """The first of these places where the game has its floor now: what lies far from you is not loaded, and who walks there falls out of the world."""
+    return safe_spots(LIVE[0], places) if places and LIVE[0] is not None else next(iter(places), None)
+
+
 FALLS = [None]          # edges.Falls of this world
 STEPS = [None]          # footsteps.Footsteps of this world, where the bots follow you
 
@@ -5695,6 +5717,9 @@ def register_down(i, now, last_pose, poses, bots, say):
         edge_ = FALLS[0].died(i)
         if edge_:
             FELL[i] = now
+        if edge_ and i in ERRANDS and loaded_floor([edge_]) is None:     # (the world was unloaded under them: that is no cliff)
+            FALLS[0].edges.remove(edge_)
+            edge_ = None
         if edge_:
             say(f'brains: bot {i} fell to its death from {edge_}: everybody keeps away from there now ({len(FALLS[0].edges)} such places)')
     if not REVIVE_MODE or i in BOT_DOWN or FOLLOW or now - RUN_T0[0] < 20.0:     # not the start-of-run spread (each bot is dropped once)
@@ -6592,7 +6617,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     except (OSError, ValueError):
         memory = {}
     aim_again(memory)
-    act = actions.Actions(game, bots)
+    act = LIVE[0] = actions.Actions(game, bots)
     los_map, pent, pent_t, los_stat = [], {}, [0.0], [0, 0]
     brains = [Brain(game, i, act, memory.setdefault(str(i), {})) for i in bots]
     BOT_ORDER[:] = list(bots)
@@ -7900,7 +7925,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         # a stranger: somewhere else, not beside you. And anybody, while you stand off the map (on the ledge you land on
                         # with a patrol they walked straight off the cliff): on the floor nearest to it
                         if b.i in ERRANDS or poses.get(0) and not STRIKE_ROUTE and isinstance(NAV, GameNav) and not NAV.nm.locate_all(*poses[0][:3], 3.0, 1):
-                            p0_ = b.i in ERRANDS and ERRANDS[b.i].back(now) or poses.get(0) and errand_spot(poses[0], 60.0)
+                            p0_ = ERRANDS[b.i].back(now, poses.get(0)) if b.i in ERRANDS else poses.get(0) and errand_spot(poses[0], 60.0)
                         if RAID is not None and p0_ is not None:
                             p0_ = RAID.comes_back(b.i, p0_)            # out there, when it has to open the way home
                         if p0_ is None or NAV is None or not hasattr(NAV, 'near_spot'):

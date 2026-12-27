@@ -9,7 +9,7 @@ They used to draw a new direction every few seconds and swing round to it at one
   the body   a glance to the side is the head's: up to GLANCE from where the body rests, and back. For more the body has to turn, and it only does that
              for something that matters. A large turn is walked, not spun on the spot (Gaze.steps)
   the turn   starts and ends softly (a damped spring): slow for a glance, quicker after a hit. A hand on a stick has a top speed, and in a fight too:
-             a casual comes round to an enemy behind them in more than a second, a sweat in little more than half of one (Gaze.aim)
+             a casual comes round to an enemy behind them in 1.2 s, a sweat in 0.9 (Gaze.aiming)
 
 The numbers are ours, not measurements of players. Nothing here reads or writes the game."""
 import math

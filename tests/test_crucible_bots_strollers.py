@@ -127,15 +127,55 @@ class Strollers(unittest.TestCase):
             self.assertLess(sum(v > math.radians(12) for v in stood) / len(stood), 0.10, you)
 
 
+class Edges(unittest.TestCase):
+    """A turn is walked. That leads where nobody has asked the walking map, so there they look at the floor."""
+
+    def goes(self, kind, seed, floor, path=None, secs=300.0, others=lambda now, at: [], yaw=0.0):
+        """Where they were, step by step; without a path they only stand there."""
+        s = strollers.Stroller(somebody(kind, seed), random.Random(seed), 0.0, lambda near, reach: None, floor=floor)
+        at, now, out = (0.0, 0.0, 0.0), 0.0, []
+        s.hop_t, s.moved = 1e9, (0.0, at)
+        if path:
+            s.path, s.gaze.yaw = list(path), yaw
+        while now < secs and (s.path or not path):
+            b = s.step(now, DT, at, None, others(now, at), lambda a, z: None)
+            at = (at[0] + math.cos(b['yaw']) * b['push'] * 6 * DT, at[1] + math.sin(b['yaw']) * b['push'] * 6 * DT, 0.0)
+            out.append(at)
+            now += DT
+        return out
+
+    def test_who_stands_on_a_ledge_stays_on_it(self):
+        ledge = lambda p: abs(p[0]) < 1.1 and abs(p[1]) < 1.1
+
+        def round_about(now, at):
+            """Somebody comes and stands beside them, every twenty seconds on another side."""
+            a = 2.4 * int(now / 20)
+            return [(at[0] + 2 * math.cos(a), at[1] + 2 * math.sin(a), 0.0)]
+        off = 0
+        for kind in people.KINDS:
+            for seed in range(4):
+                self.assertTrue(all(map(ledge, self.goes(kind, seed, ledge, others=round_about))), (kind, seed))
+                off += not all(map(ledge, self.goes(kind, seed, None, others=round_about)))
+        self.assertGreater(off, 8, 'without the floor they walk off it')
+
+    def test_a_way_with_corners_on_a_narrow_bridge(self):
+        bridge = lambda p: -1.2 < p[0] < 13.2 and abs(p[1]) < 1.2 or 10.8 < p[0] < 13.2 and -1.2 < p[1] < 13.2
+        for kind in people.KINDS:
+            for yaw in (0.0, 1.6, math.pi):                      # (how they stand when they set off)
+                there = self.goes(kind, 1, bridge, [(12.0, 0.0, 0.0), (12.0, 12.0, 0.0)], 60.0, yaw=yaw)
+                self.assertTrue(all(map(bridge, there)), (kind, yaw))
+                self.assertLess(math.dist(there[-1], (12.0, 12.0, 0.0)), strollers.CLOSE + 0.1, 'and they get there')
+
+
 class Fireteams(unittest.TestCase):
     """Strangers on patrol: in teams, each with a goal of its own."""
 
-    def patrol(self, kinds, secs, you=lambda t: (0.0, 0.0, 0.0), stuck=False, foes=(), down=lambda i, t: False, seed=5):
+    def patrol(self, kinds, secs, you=lambda t: (0.0, 0.0, 0.0), stuck=False, foes=(), down=lambda i, t: False, seed=5, solid=lambda p: True):
         """Teams of these kinds ([['sweat', 'casual'], ...]) on an endless field: [(time, {bot: place}, [each team's goal])], and the teams."""
         rng, teams, at, out, errands, n = random.Random(seed), [], {}, [], {}, 3
         spot = lambda near, reach: (near[0] + rng.uniform(-reach, reach) * 0.7, near[1] + rng.uniform(-reach, reach) * 0.7, 0.0)
         for some in kinds:
-            team = strollers.Fireteam({n + k: somebody(kind, n + k) for k, kind in enumerate(some)}, rng, spot, teams, lambda: foes)
+            team = strollers.Fireteam({n + k: somebody(kind, n + k) for k, kind in enumerate(some)}, rng, spot, teams, lambda: foes, lambda some: next(filter(solid, some), None))
             for i in team.who:
                 errands[i], at[i] = strollers.Errand(team, i), (rng.uniform(-30, 30), rng.uniform(-30, 30), 0.0)
             n += len(some)
@@ -145,7 +185,7 @@ class Fireteams(unittest.TestCase):
                 if down(i, now - 1000.0):
                     at[i] = None
                     continue
-                at[i] = at[i] or e.back(now) or (0.0, 0.0, 0.0)
+                at[i] = at[i] or e.back(now, you(now - 1000.0)) or (0.0, 0.0, 0.0)
                 to = e.goal(now, at[i], you(now - 1000.0))
                 if to and not stuck:
                     d = math.dist(at[i][:2], to[:2])
@@ -171,7 +211,7 @@ class Fireteams(unittest.TestCase):
         for k, team in enumerate(teams):
             self.assertGreater(len({goals[k] for *_, goals in out if goals[k]}), 4)
             self.assertTrue(any(goals[k] is None for *_, goals in out), 'they stay somewhere too')
-        self.assertLess(max(math.hypot(*p[:2]) for _, at, _ in out for p in at.values()), strollers.Fireteam.AWAY + 10)
+        self.assertGreater(max(math.hypot(*p[:2]) for _, at, _ in out for p in at.values()), 150, 'the world is theirs')
 
     def test_two_teams_do_not_hunt_the_same_enemies(self):
         camps = ((90.0, 0.0, 0.0), (-90.0, 0.0, 0.0))
@@ -188,10 +228,26 @@ class Fireteams(unittest.TestCase):
         t, at, _ = next(o for o in out if o[0] >= 75.5)
         self.assertLess(math.dist(at[3], at[4]), 8)
 
-    def test_when_you_go_far_they_turn_up_there_too(self):
-        you = lambda t: (0.0, 0.0, 0.0) if t < 60 else (500.0, 0.0, 0.0)
-        out, _ = self.patrol([['casual', 'sweat']], 300, you)
-        self.assertLess(math.dist(out[-1][1][3][:2], (500.0, 0.0)), strollers.Fireteam.AWAY + 10)
+    def test_where_you_go_is_nothing_to_them(self):
+        """You go far away: they do just what they would have done, and nearer than 35 m to you is no goal of theirs."""
+        here, gone = (lambda t: (900.0, 900.0, 0.0)), (lambda t: (900.0, 900.0, 0.0) if t < 60 else (5000.0, 0.0, 0.0))
+        self.assertEqual(self.patrol([['casual', 'sweat']], 300, here)[0], self.patrol([['casual', 'sweat']], 300, gone)[0])
+        out, _ = self.patrol([['casual', 'sweat'], ['sherpa']], 400)
+        near = [g and math.hypot(*g[:2]) < strollers.Fireteam.SHY for *_, goals in out for g in goals]
+        self.assertLess(sum(map(bool, near)) / len(near), 0.05)
+
+    def test_they_only_go_where_the_ground_is_loaded(self):
+        out, _ = self.patrol([['sweat'], ['casual', 'grinder']], 400, solid=lambda p: abs(p[0]) < 120)
+        self.assertTrue(all(abs(g[0]) < 120 for *_, goals in out for g in goals if g))
+
+    def test_who_is_dead_with_all_their_own_comes_back_where_there_is_life(self):
+        spot = lambda near, reach: (near[0] + 0.5 * reach, near[1], 0.0)
+        for foes, you, where in (((), (0.0, 0.0, 0.0), None), (((10.0, 0.0, 0.0),), (40.0, 0.0, 0.0), None), (((200.0, 0.0, 0.0),), (0.0, 0.0, 0.0), 242.0)):
+            team = strollers.Fireteam({3: somebody('casual')}, random.Random(1), spot, [], lambda: foes)
+            got = strollers.Errand(team, 3).back(1.0, you)
+            self.assertEqual(got and round(got[0]), where and round(where), (foes, you))
+            team.goal(3, 2.0, (7.0, 7.0, 0.0), you)
+            self.assertEqual(strollers.Errand(team, 4).back(3.0, you), (7.0, 7.0, 0.0), 'with one of their own up: to them')
 
     def test_what_cannot_be_reached_is_given_up(self):
         out, _ = self.patrol([['sweat']], 260, stuck=True)
@@ -221,6 +277,8 @@ class Floors(unittest.TestCase):
         nm = navmesh.NavMesh([tile], bridge=4.0)
         self.assertTrue(any(nm.jump), 'the last one is a guess away')
         ground = strollers.Ground(nm, (1, 1, 0), random.Random(1))
+        self.assertTrue(ground.floor((1, 1, 0.2)))
+        self.assertFalse(ground.floor((-3, -3, 0)))
         self.assertEqual([p[0] for p in ground.places], [2.5, 7.5])
         self.assertIsNone(ground.spot((100, 100, 0), 10))
 
