@@ -157,6 +157,9 @@ class WhereTheyArePut(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        home = mock.patch.dict(os.environ, LOCALAPPDATA=tmp.name)          # (a map that was built is kept there)
+        home.start()
+        self.addCleanup(home.stop)
         for module in (floorspot, matchbots):
             patched = mock.patch.object(module, 'HERE', tmp.name)
             patched.start()
