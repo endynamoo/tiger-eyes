@@ -137,7 +137,7 @@ else asks it. The addresses are the same in both clients.
 
 | | With the emulator | Without it (`native/`) |
 |---|---|---|
-| Windows | played, before `guest.py`; with it only tried against a stand-in for the game | the same code; not tried with a match yet |
+| Windows | played, before `guest.py`; with it only tried against a stand-in for the game | played: a Skirmish on The Anomaly with five bots (27 Dec) |
 | Linux | written; not tried in the game | every hook goes into the real program and it runs on, tried without a level; no match yet |
 | macOS | written; never run. Needs `sudo`, and an emulator that lets itself be opened | (there is no such client) |
 
