@@ -117,6 +117,9 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   function makes the body's configuration from it (`phantom.build_own`). They have no perks yet, and armour, class and subclass are still yours. `CB_PEOPLE_GUNS=0`: your guns.
 - **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
+- **Eyes.** They look at something (`gaze.py`): whoever stands with them, you when you come up, somebody who walks by, an enemy the game says they see. After a hit they look
+  where it came from, once they have reacted, and walk on meanwhile. A glance goes back to where the body rests, a large turn is walked. Before, they drew a new direction
+  every moment and swung round to it, like a radar. `CB_EYES=0`: in fights and on patrol as before. Not in raids.
 - **Your crew.** A few of them come along wherever you go: beside you in strikes, missions, patrols and raids, on your side in the Crucible, and in the Tower they stay where
   you are and come after you when you go on. `python bodylab/people.py crew` says who they are, `... crew NAME NAME` picks them (up to five), `crew none` leaves you alone and
   `crew auto` takes those you have played with most (that is where it starts; as long as you know nobody, five of different kinds). Where there are more seats than the

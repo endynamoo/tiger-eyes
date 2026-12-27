@@ -20,6 +20,7 @@ import actions
 import edges
 import footsteps
 import gamelog
+import gaze
 import guest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -177,7 +178,8 @@ class Brain:
         self.strafe, self.strafe_until = 0.0, 0.0
         self.react_at, self.target = 0.0, None
         self.aim_err = 0.0
-        self.wander_yaw = self.yaw
+        self.wander_yaw, self.wander_t = self.yaw, 0.0
+        self.eyes, self.eyes_t, self.eyes_on, self.past = gaze.Gaze(random.Random(), self.yaw), 0.0, False, {}      # where it looks when it does not aim (look_about)
         self.style, self.style_until, self.style_start = 'circle', 0.0, None
         self.errors = {}
         self.fire = fire_flag()
@@ -657,6 +659,50 @@ class Brain:
             SC['pit_stops'] = SC.get('pit_stops', 0) + 1
             over += [(0x20, 0.0), (0x24, 0.0)]
         over.append((0x38, int(mv_.get(0x38, 0)) & ~1))
+
+    def look_about(self, me, mv, flags, now):
+        """Who does not aim looks at what there is (gaze.py): to where a hit came from, at an enemy the game says it sees, at who walks by, else where it
+        goes. Only the view turns: the move is written for the new view and leads where it led before. mv: this step's words, {offset: value}."""
+        dt_, self.eyes_t = min(0.2, max(0.0, now - self.eyes_t)), now
+        eyes_, sg_ = self.eyes, getattr(self, 'strafe_sign', 1.0) or 1.0
+        yaw_ = mv.get(0x08, self.yaw)
+        f_, s_ = mv.get(0x20, 0.0), mv.get(0x24, 0.0) * sg_
+        mag_ = math.hypot(f_, s_)
+        way_ = wrap(yaw_ + math.atan2(s_, f_)) if mag_ > 0.05 else None
+        aims_, sees_ = getattr(self, '_aims', (False, False))
+        if not EYES or RAID is not None and RAID.on or sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) \
+                or getattr(self, 'jump_plan', None) or now < self.unstick_until:
+            eyes_.yaw, eyes_.rest, eyes_.speed, eyes_.focus, self.eyes_on = yaw_, yaw_, 0.0, None, False
+            return
+        if way_ is not None:
+            eyes_.rest = way_
+        eyes_.around(now, me, self.things_to_see(me, now))
+        view_, self.eyes_on = eyes_.turn(now, dt_), True
+        mv[0x08] = view_
+        if way_ is not None:
+            off_ = wrap(way_ - view_)
+            mv[0x20], mv[0x24] = math.cos(off_) * mag_, math.sin(off_) * mag_ * sg_
+            if abs(off_) > 0.7:                      # (nobody sprints sideways)
+                mv[0x38] = int(mv.get(0x38, 0)) & ~1
+
+    def things_to_see(self, me, now):
+        """What there is to look at: enemies the game says it sees, and who moves near it."""
+        out_ = [gaze.Thing(k_, ENEMIES[k_]['pos'], 2.4, (1.0, 2.5)) for k_, v_ in self.los_seen.items()
+                if v_[0] != 0 and now - v_[1] < 1.0 and k_ in ENEMIES and ENEMIES[k_].get('pos')]
+        for j_, p_ in POSES.items():
+            if j_ == self.i or p_ is None:
+                continue
+            t_, was_, v_ = self.past.get(j_, (now - 1.0, p_, 0.0))
+            if now - t_ > 0.3:
+                v_ = math.dist(p_[:2], was_[:2]) / (now - t_) if now - t_ < 2.0 else 0.0
+                self.past[j_] = (now, tuple(p_[:3]), v_)
+            if v_ > 1.0 and math.dist(p_[:3], me[:3]) < 14.0:
+                out_.append(gaze.Thing(j_, tuple(p_[:3]), 1.2 if j_ == 0 else 0.8, (0.6, 1.6)))
+        return out_
+
+    def hit_from(self, now, me, source):
+        """It was hit from there: it looks that way after its reaction (while it does not aim at somebody it sees)."""
+        self.eyes.hit(now, me, source, self.who.reaction(now) if self.who is not None else 0.25)
 
     def hazard_guard(self, me, over):
         """The clamp only moved ROUTE goals, so fights, hunts, the nav planner's path and strafes still walked into the
@@ -2122,7 +2168,10 @@ class Brain:
             self.pitch = -math.atan2((aim[2] + hz_) - (me[2] + eye_h() + getattr(self, 'eye_lead', 0.0)), max(math.hypot(dx, dy), 0.5)) \
                 + (0.0 if STREAMER else random.gauss(0, self.k['AIM_JITTER'])) + self.aim_off
         else:
-            if random.random() < 0.03:
+            if EYES and not (RAID is not None and RAID.on):
+                if now >= self.wander_t:         # (it drew a new way more than once a second, up to 115 degrees off: on patrol that looked like a radar)
+                    self.wander_yaw, self.wander_t = wrap(self.wander_yaw + random.uniform(-1.0, 1.0)), now + random.uniform(4.0, 9.0)
+            elif random.random() < 0.03:
                 self.wander_yaw = wrap(self.yaw + random.uniform(-2.0, 2.0))
             want = self.wander_yaw
             wp = self.nav_waypoint(me, now)
@@ -2234,6 +2283,9 @@ class Brain:
                 pass
         if now < self.unstick_until and not (STREAMER and in_sight_):
             want = self.unstick_yaw          # (15:10 audit: never while a target is in sight - it turned bots away mid-fight)
+        if self.eyes_on and in_sight_:
+            self.yaw, self.eyes_on = self.eyes.yaw, False                  # it aims from where it was looking
+        self._aims = bool(tgt), in_sight_
         err = wrap(want - self.yaw)
         y_prev = self.yaw
         # 22:15 pro: track a moving target by its bearing rate (feed-forward), not only by the error left over, and turn
@@ -3182,6 +3234,12 @@ class Brain:
         # at) and the game bent each bot's shot with it - shots into the floor a few metres in front of the bot.
         # 12 single shots at 14 m: 4/12 hit with your data, 3/3 (the player died) with it cleared. Cleared for every bot:
         mv_.pop(0x04, None)
+        try:
+            self.look_about(me, mv_, flags, now)
+        except Exception as e_:  # noqa: BLE001
+            SC['look_about_err'] = SC.get('look_about_err', 0) + 1
+            if SC['look_about_err'] == 1:
+                SAY(f'brains: looking about failed: {e_!r}')
         final_ = [(0x04, mv_.get(0x04, base_flags | flags))] + list(AIM_CLEAR) + [(o_, v_) for o_, v_ in mv_.items() if o_ not in AIM_CLEAR_OFF]
         SC['over_max'] = max(SC.get('over_max', 0), len(final_))
         self.act.set(self.i, final_)
@@ -3205,6 +3263,7 @@ UNLIMITED = os.environ.get('CB_UNLIMITED') == '1'
 HITLOG = None   # brainsrun.py ... hitlog -> bodylab/hitlog.csv (every HUD hit pair, see run_team)
 PVE_LOCK = os.environ.get('CB_PVE_LOCK', '1') != '0'    # the in-game lock-on aims at AI enemies too
 DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset in the raid only
+EYES = os.environ.get('CB_EYES', '1') != '0'         # who does not aim looks about like a person (Brain.look_about, gaze.py)
 PIT_GUARD = os.environ.get('CB_PIT_GUARD', '1') != '0'   # nobody steps off the known floor in a raid (Brain.pit_guard)
 PVE_LEAD = 0.05         # s an AI target is led by: the lock-on reads its place every tick, what is left is a tick or two
 PVE_FEET_Z = 1.1        # m above an enemy's transform (its feet), when its body part cannot be read
@@ -6101,8 +6160,9 @@ def enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses):
     return who_, dmg_, pools_, how_
 
 
-def hit_taken(b_, hit_, by_handle, now):
-    """Writes such a hit down for the bot: always for its death line, and for its choices where it is careful."""
+def hit_taken(b_, hit_, by_handle, now, at=None, me=None):
+    """Writes such a hit down for the bot: always for its death line, and for its choices where it is careful. at: where it lies, me: where the bot stands.
+    From there, or from where the enemy is when that is known, the bot knows which way to look."""
     _, dmg_, pools_, _how = hit_
     b_.pve_taken = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 10.0] + [(now, dmg_, pools_ and pools_[1])]
     if pools_:
@@ -6114,6 +6174,10 @@ def hit_taken(b_, hit_, by_handle, now):
     eid_ = next((k_ for k_, e_ in ENEMIES.items() if e_.get('th') is not None and e_['th'] == by_handle), None)
     if eid_ is not None:
         b_.hurt_by = (eid_, now)
+    if me is not None and eid_ is not None and ENEMIES[eid_].get('pos'):
+        b_.hit_from(now, me, ENEMIES[eid_]['pos'])
+    elif me is not None and at is not None and 0.08 < math.dist(at[:2], me[:2]) < 1.5:       # the side of the body it lies on
+        b_.hit_from(now, me, tuple(me[k_] + 30.0 * (at[k_] - me[k_]) for k_ in (0, 1)))
 
 
 def death_line(b_, at, mates, now):
@@ -7404,7 +7468,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     if tag == 2 and PVE:
                         eh_ = enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses)
                         if eh_ is not None and by_index.get(eh_[0]) is not None:
-                            hit_taken(by_index[eh_[0]], eh_, u_[0x7C // 4], now)
+                            hit_taken(by_index[eh_[0]], eh_, u_[0x7C // 4], now, f_[4:7], poses.get(eh_[0]))
                     if tag == 2 and pending:
                         victim, hpos, crit = pending
                         attacker = biped_of.get(u_[0x7C // 4])
@@ -7477,6 +7541,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         vb_ = by_index.get(victim)
                         if vb_ is not None:
                             vb_.hurt_by = (attacker, time.time())   # 14 Dec 17:40 lock-on: shoot back at who hit you
+                            if poses.get(attacker) is not None and poses.get(victim) is not None:
+                                vb_.hit_from(now, poses[victim], poses[attacker])
                         if vb_ is not None and dmg_ > 0:
                             vb_.dmg_taken.append((now, dmg_))
                             del vb_.dmg_taken[:-50]
