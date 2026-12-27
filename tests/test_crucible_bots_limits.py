@@ -18,13 +18,14 @@ class Limits(unittest.TestCase):
     def add(self, index, used=0b1, answer=5):
         """add_bot, with a game that has these seats taken and gives that answer; what it did to the new player."""
         with mock.patch.object(phantom, 'players', return_value={'bits': hex(used)}), mock.patch.object(phantom, 'build_record', return_value=(b'', '', None)), \
-                mock.patch.object(phantom, 'add_live', return_value=answer) as asked, mock.patch.object(phantom, 'dress') as dress, mock.patch.object(phantom, 'spawn_body') as body:
-            self.asked, self.dress, self.body = asked, dress, body
+                mock.patch.object(phantom, 'add_live', return_value=answer) as asked, mock.patch.object(phantom, 'dress') as dress, mock.patch.object(phantom, 'spawn_body') as body, \
+                mock.patch.object(phantom.yourprompts, 'install') as prompts:
+            self.asked, self.dress, self.body, self.prompts = asked, dress, body, prompts
             return phantom.add_bot(None, lambda text: None, index)
 
     def test_the_first_free_seat(self):
         self.assertEqual(self.add(None, used=0b111), 3)
-        self.assertTrue(self.dress.called and self.body.called)
+        self.assertTrue(self.dress.called and self.body.called and self.prompts.called)
 
     def test_no_more_than_the_game_stands(self):
         self.assertEqual(self.add(phantom.MOST), phantom.MOST)
