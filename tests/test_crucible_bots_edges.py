@@ -89,7 +89,7 @@ class Guard(unittest.TestCase):
         brain.FALLS[0] = None
         B = brain.Brain
         self.b = types.SimpleNamespace(yaw=0.0, strafe_sign=1.0, trail=[], unstick_until=0.0, i=1)
-        self.b.on_way = types.MethodType(B.on_way, self.b)
+        self.b.on_way, self.b.off_map = types.MethodType(B.on_way, self.b), types.MethodType(B.off_map, self.b)
         self.guard = types.MethodType(B.edge_guard, self.b)
 
     def run_at_it(self, over, secs=6.0, way=0.0, jump=0):
@@ -175,8 +175,20 @@ class OffTheMap(unittest.TestCase):
         self.b.path_used, self.b.nav_path = ('nav', 1e9), [(14.0, 0.0, 0.0), (30.0, 0.0, 0.0)]
         self.assertGreater(self.go(), 12.0)
 
-    def test_who_stands_beside_it_already_is_left_alone(self):
-        self.assertGreater(self.go(at=(12.0, 0.0)), 14.0)
+    def test_who_was_thrown_beside_it_goes_back(self):
+        self.assertLess(self.go(at=(13.0, 0.0)), 11.6)                # (as near as the map's edge counts)
+        with mock.patch.object(brain, 'RAID', mock.Mock(on=True, orders={})):
+            self.assertGreater(self.go(at=(13.0, 0.0)), 14.0, 'in a raid it is left alone, as before')
+
+    def test_beside_the_map_nobody_runs_without_knowing_the_ground(self):
+        b = types.SimpleNamespace(yaw=0.0, strafe_sign=1.0, trail=[(99.0 + k / 20, (k / 4, 0.0)) for k in range(20)], i=1, unstick_until=0.0)
+        for name in ('off_map', 'on_way', 'edge_guard'):
+            setattr(b, name, types.MethodType(getattr(brain.Brain, name), b))
+        for beside, push in ((None, 1.0), (100.0, 0.45)):
+            b.beside_map, out = beside, [(0x20, 1.0), (0x24, 0.0), (0x38, 1)]
+            with mock.patch.object(brain, 'RAY_CLIFF', True), mock.patch.object(brain, 'FALLS', [None]):
+                b.edge_guard((13.0, 0.0, 0.0), out, 0, 100.1)
+            self.assertAlmostEqual(dict(out)[0x20], push)
 
     def test_against_players_it_is_as_it_was(self):
         with mock.patch.object(brain, 'PVE_ONLY', False):
