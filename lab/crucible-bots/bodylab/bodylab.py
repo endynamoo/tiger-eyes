@@ -681,14 +681,11 @@ def main():
                             if os.environ.get('CB_MAP_KEY') and not os.environ.get('CB_TEAM_MODE'):
                                 try:
                                     import floorspot
-                                    put_ = floorspot.spread(me_, n_, os.environ['CB_MAP_KEY']) if os.environ.get('CB_SPREAD') == '1' else []
-                                    with_ = int(os.environ.get('CB_WITH_YOU', '0'))                # so many of them come beside you
-                                    if put_ and with_:
-                                        try:
-                                            put_ = floorspot.ring(me_, with_, os.environ['CB_MAP_KEY'], 3.5) + put_[with_:]
-                                        except OSError:              # you stand off the map, on the ledge you landed on: the nearest floor that is on it
-                                            put_.sort(key=lambda q: math.dist(q, me_))
-                                    for i2_, q_ in enumerate(put_ if len(put_) == n_ else floorspot.ring(me_, n_, os.environ['CB_MAP_KEY'], r_), 1):
+                                    if os.environ.get('CB_SPREAD') == '1':                         # CB_WITH_YOU of them come beside you
+                                        put_ = floorspot.about(me_, n_, int(os.environ.get('CB_WITH_YOU', '0')), os.environ['CB_MAP_KEY'])
+                                    else:
+                                        put_ = floorspot.ring(me_, n_, os.environ['CB_MAP_KEY'], r_)
+                                    for i2_, q_ in enumerate(put_, 1):
                                         spots_[i2_] = q_
                                     say('bots: each on floor of the walking map: ' + ' '.join('[%.1f, %.1f, %.1f]' % tuple(q_) for q_ in spots_.values()))
                                 except (OSError, KeyError, ValueError, IndexError) as exc_:
