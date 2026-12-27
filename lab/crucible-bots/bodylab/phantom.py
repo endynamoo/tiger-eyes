@@ -590,7 +590,10 @@ def person(game, who, name, say):
     if not code or not at:
         raise OSError('no memory in the game')
     p.write(at, bytes(0x2000))
-    p.write(at + 0x100, card(who, face, p.read(player0(game) + CLASS_AT + 4, 5)))
+    rest = p.read(player0(game) + CLASS_AT + 4, 5)
+    if os.environ.get('CB_PEOPLE_HELMETS', '1') == '1':                                     # =0: they do what your setting says
+        rest = rest[:4] + bytes([0 if who['bare'] else 1])
+    p.write(at + 0x100, card(who, face, rest))
     p.write(code, person_code(game.base, at))
     ran = call_live(game, code, 0, say, rsi=0, absolute=True)
     out = p.read(at + 0x1010, FACE_END - CLASS_AT)
