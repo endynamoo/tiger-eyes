@@ -430,6 +430,16 @@ def press(b, hop=JUMP):
     return [(0x04, hop if b['jump'] else 0), (0x08, b['yaw']), (0x0C, 0.0), (0x20, b['push']), (0x24, 0.0), (0x34, 0), (0x38, 0), (0x70, 1.0)]
 
 
+def body(game, i):
+    """actions.pose, but None for who has just died, too: their old body's handle is still there then (goto.py says so with an OSError), and one who fell off the
+    Tower, or you, would end the walk of all."""
+    import actions
+    try:
+        return actions.pose(game, i)
+    except OSError:
+        return None
+
+
 def main(secs, n):
     sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'lab'), os.path.join(os.path.dirname(HERE), 'director')]
     import actions
@@ -443,7 +453,7 @@ def main(secs, n):
     roster = people.Roster(people.home())
     who = roster.seat(people.seated()) or roster.cast(bots, lambda i: 0, 'pve')
     nm = brain.game_nav(os.path.join(HERE, f'navmesh-{os.environ["CB_MAP_KEY"]}.json')).nm
-    here = {i: actions.pose(game, i) for i in [0] + bots}
+    here = {i: body(game, i) for i in [0] + bots}
     bots = [i for i in bots if here[i] and i in who]
     if not bots or not here[0]:
         say('strollers: nobody is there')
@@ -467,7 +477,7 @@ def main(secs, n):
     try:
         while time.time() - start < secs:
             now = time.time()
-            at = {i: p and tuple(p[0][:3]) for i, p in ((i, actions.pose(game, i)) for i in [0] + bots)}
+            at = {i: p and tuple(p[0][:3]) for i, p in ((i, body(game, i)) for i in [0] + bots)}
             for i in bots:
                 if at[i]:
                     others = [at[j] for j in bots if j != i]
