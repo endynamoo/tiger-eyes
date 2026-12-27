@@ -20,6 +20,7 @@ import actions
 import edges
 import footsteps
 import gamelog
+import guest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, 'brain-memory.json')
@@ -524,11 +525,19 @@ class Brain:
         lo_, hi_ = max(0, f_ - 15), min(len(STRIKE_ROUTE), f_ + 16)
         return min(range(lo_, hi_), key=lambda k_: math.dist(pos[:3], STRIKE_ROUTE[k_][:3]))
 
-    def on_way(self, me, now):
-        """Is it on a way over the map (or your footsteps), which may lead down, or across a gap?"""
+    def on_way(self, me, way, now):
+        """Does this move (its direction) follow a way over the map or your footsteps, which may lead down, or across a gap?"""
         pu_ = getattr(self, 'path_used', None)
         rp_ = getattr(self, 'nav_path' if pu_ and pu_[0] == 'nav' else 'navt_path', None)
-        return bool(rp_) and pu_ is not None and now - pu_[1] < 1.0 and math.dist(rp_[0][:2], me[:2]) < 6.0
+        if not rp_ or pu_ is None or now - pu_[1] >= 1.0:
+            return False
+        far_ = math.dist(rp_[0][:2], me[:2])
+        return far_ < 6.0 and abs(wrap(math.atan2(rp_[0][1] - me[1], rp_[0][0] - me[0]) - way)) < 0.6
+
+    def off_map(self, now):
+        """Does it stand on ground the walking map does not know (pit_guard looked a moment ago)?"""
+        since_ = getattr(self, 'beside_map', None)
+        return since_ is not None and now - since_ < 0.5
 
     def edge_guard(self, me, over, flags, now):
         """Nobody runs, slides or hops off a cliff: what the game's rays say of the ground where this move leads, sideways and backwards too, and
@@ -544,11 +553,12 @@ class Brain:
         yaw_ = mv_.get(0x08, self.yaw)
         way_ = wrap(yaw_ + math.atan2(s_, f_))
         self.edge_dir = (math.cos(way_), math.sin(way_), now)          # (ray_tick asks about the ground there)
-        if self.on_way(me, now):
+        if self.on_way(me, way_, now):
             self.edge_since = None
             return flags
         seen_ = getattr(self, 'ground_ahead', None)
-        drops_ = seen_[1] if seen_ and now - seen_[0] < 0.4 and abs(wrap(seen_[2] - way_)) < 0.7 else (0.0, 0.0)
+        # (no fresh answer: on the map that is no reason to stop; beside it, slowly)
+        drops_ = seen_[1] if seen_ and now - seen_[0] < 0.4 and abs(wrap(seen_[2] - way_)) < 0.7 else (0.0, None if self.off_map(now) else 0.0)
         v_ = 0.0
         if len(self.trail) > 3:
             t0_, p0_ = self.trail[max(0, len(self.trail) - 10)]
@@ -570,13 +580,15 @@ class Brain:
         return flags & ~(JUMP | JUMP2)
 
     def pit_guard(self, me, over, flags, now):
-        """In a raid nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only stops who runs
-        forward). The move turns along the edge, or stops; a way that leads down
-        or across, and a jump, are left alone."""
+        """In a raid, a strike or on patrol nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only
+        stops who runs forward). The move turns along the edge, or stops; a way that leads down or across, or where you have walked beside the map,
+        and a jump, are left alone. (Patrol, 27 Dec: you stand on a ledge off the map; who wanted to you, or to an enemy, and had no way went straight
+        ahead, into the ravine between.)"""
         nm_ = getattr(NAV, 'nm', None)
-        if nm_ is None or not PIT_GUARD or RAID is None or not RAID.on or flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
+        raid_ = RAID is not None and RAID.on
+        if nm_ is None or not PIT_GUARD or not (raid_ or PVE and PVE_ONLY) or raid_ and flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
             return
-        if (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
+        if raid_ and (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
             return
         mv_ = dict(over)
         sg_ = getattr(self, 'strafe_sign', 1.0)
@@ -594,7 +606,8 @@ class Brain:
             got_ = nm_.locate_all(x_, y_, me[2], 1.6, 1)
             return math.dist(got_[0][1][:2], (x_, y_)) if got_ else 9.0
         d0_ = beside_(me[0], me[1])
-        if d0_ > 1.5:
+        self.beside_map = now if d0_ > 1.5 else None
+        if d0_ > 1.5 and raid_:
             return                                           # (on ground the map does not know)
         v_ = 0.0
         if len(self.trail) > 3:
@@ -610,6 +623,15 @@ class Brain:
             d_ = math.dist(pth_[0][:2], me[:2])
             if abs(wrap(math.atan2(pth_[0][1] - me[1], pth_[0][0] - me[0]) - way_)) < 0.5:
                 to_, reach_ = pth_[0], min(reach_, max(0.5, d_))      # (as far as the next point of its way; there it turns)
+        if d0_ > 1.5:
+            # beside the map, thrown or jumped there, and nobody knows the ground: back on to it, unless it follows your footsteps (a cliff was five
+            # metres from the map's end, and who had got between ran on and over it)
+            home_ = nm_.locate_all(me[0], me[1], me[2], BACK_M, 1)
+            if home_ and (to_ is None or beside_(to_[0], to_[1]) < 0.5):
+                a_ = math.atan2(home_[0][1][1] - me[1], home_[0][1][0] - me[0]) - yaw_
+                over += [(0x20, math.cos(a_) * mag_), (0x24, math.sin(a_) * mag_ * sg_), (0x38, int(mv_.get(0x38, 0)) & ~1)]
+                SC['back_on_map'] = SC.get('back_on_map', 0) + 1
+            return
         n_ = max(1, int(math.ceil(reach_ / 0.5)))
 
         def floor_(a_):
@@ -631,7 +653,7 @@ class Brain:
                 if gap_ > 2.4:
                     return False
             return True
-        if floor_(way_) or to_ is not None and crack_():
+        if to_ is not None and beside_(to_[0], to_[1]) > 0.5 or floor_(way_) or to_ is not None and crack_():       # (the first: over your footsteps)
             self._pit_ok = (now, way_)
             return
         SC['pit_guard'] = SC.get('pit_guard', 0) + 1
@@ -3158,6 +3180,7 @@ UNLIMITED = os.environ.get('CB_UNLIMITED') == '1'
 HITLOG = None   # brainsrun.py ... hitlog -> bodylab/hitlog.csv (every HUD hit pair, see run_team)
 PVE_LOCK = os.environ.get('CB_PVE_LOCK', '1') != '0'    # the in-game lock-on aims at AI enemies too
 DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset in the raid only
+BACK_M = 10.0              # m: so far beside the map a bot finds back on to it (Brain.pit_guard)
 PIT_GUARD = os.environ.get('CB_PIT_GUARD', '1') != '0'   # nobody steps off the known floor in a raid (Brain.pit_guard)
 PVE_LEAD = 0.05         # s an AI target is led by: the lock-on reads its place every tick, what is left is a tick or two
 PVE_FEET_Z = 1.1        # m above an enemy's transform (its feet), when its body part cannot be read
@@ -3259,15 +3282,19 @@ def who_has(game, thing):
         return False
 
 
+def built_at(path):
+    """Where the walking map at that path is kept once it is built: in the user's own folder for such things, not in the mod's."""
+    import tempfile
+    return os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'matchmaking-bots', os.path.basename(path) + '.built')
+
+
 def game_nav(path):
-    """The walking map at that path, built once and kept (in the user's own folder for such things, not in the mod's): a raid's takes a minute and a half to
-    build, and until then the bots stand there."""
-    import hashlib, inspect, pickle, sys, tempfile
+    """The walking map at that path, built once and kept (built_at): a raid's takes a minute and a half to build, and until then the bots stand there."""
+    import hashlib, inspect, pickle, sys
     import navmesh as nm_
     try:
-        st, at = os.stat(path), os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'matchmaking-bots')
-        os.makedirs(at, exist_ok=True)
-        kept = os.path.join(at, os.path.basename(path) + '.built')
+        st, kept = os.stat(path), built_at(path)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
         with open(nm_.__file__, 'rb') as f_:
             key = [os.path.abspath(path), st.st_size, st.st_mtime_ns, sys.version, hashlib.sha1(f_.read()).hexdigest(), hashlib.sha1(inspect.getsource(GameNav).encode()).hexdigest()]
         try:
@@ -5028,7 +5055,7 @@ def steps_watch(now):
     if STEPS[0] is None:
         STEPS[0], STEPS_AT[0] = footsteps.Footsteps(os.path.join(HERE, f'walked-{MAP_KEY}.json')), now
     you_ = POSES.get(0)
-    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None)
+    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None, now)
     if now - STEPS_AT[0] > 5.0:
         STEPS_AT[0] = now
         try:
@@ -5049,7 +5076,7 @@ def nav_mended(now, say):
     w['looked'] = now
     mesh_ = os.path.join(HERE, f'navmesh-{MAP_KEY}.json')
     try:
-        built_ = os.path.getmtime(os.path.join(os.environ.get('LOCALAPPDATA') or '', 'matchmaking-bots', os.path.basename(mesh_) + '.built'))
+        built_ = os.path.getmtime(built_at(mesh_))
         was_, w['built'] = w.get('built', built_), built_
         if built_ == was_ or built_ < os.path.getmtime(mesh_):
             return
@@ -5851,7 +5878,8 @@ def match_report(i, incidents, say):
         f.write(f'crucible-bot-report {BOT_ID | i:#x} ' + ' '.join(str(t) for t in incidents) + '\n')
 
 
-_SHAD_LOG = os.environ.get('CB_SHAD_LOG') or os.environ.get('D1_SHAD_LOG') or os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
+_SHAD_LOG = os.environ.get('CB_SHAD_LOG')      # else the one the running client writes (guest.py), looked for once
+_USUAL_LOG = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
 
 
 def _game_state():
@@ -5861,6 +5889,9 @@ def _game_state():
 
 def _game_log():
     """(state, world, how many worlds were loaded) as the game's log has it (gamelog.py)."""
+    global _SHAD_LOG
+    if _SHAD_LOG is None:
+        _SHAD_LOG = guest.log_path(guest.find(), _USUAL_LOG)
     if GAMELOG[0] is None or GAMELOG[0].path != _SHAD_LOG:
         GAMELOG[0] = gamelog.GameLog(_SHAD_LOG)
     return GAMELOG[0].read()

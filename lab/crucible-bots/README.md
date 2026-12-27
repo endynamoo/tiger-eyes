@@ -103,7 +103,7 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
 
 - **The game's own map.** `navmaps.py` reads it from your packages for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps.
 - **The ways between its parts.** The game's enemies stay in their areas, so its map ends at doorways. `navmaps.py --mend` finds the ways there from the level's
-  geometry (`walkmap.py`): once for each world, about two minutes, behind the game while you play. The bots take the better map when it is done. A guess over a gap
+  geometry (`walkmap.py`): once for each world, two or three minutes, behind the game while you play. The bots take the better map when it is done. A guess over a gap
   is left for where a known way is 25 m longer.
 - **A map from the level**, where the game has none (most Crucible maps): `walkmap.py` makes one from the places you and the bots are known to stand.
 - **Your footsteps** (`footsteps.py`). Where the map has no way, or only a long detour, bots who follow you go where you went. Kept in `bodylab/walked-<world>.json`.
@@ -113,6 +113,9 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
 
 Known gap: some levels hold surfaces the game does not show and one walks through (in The Devils' Lair one closes a door and a staircase). What marks them is not
 found; a part without a texture is left out, that one has one.
+
+The bots wait two minutes at most for a map that has to be made; a larger one goes on beside the game, for the next match. Where nothing came of it, it is tried again
+when twice as many spawn points are known, or when you delete `bodylab/navmesh-<world>.tried`.
 
 ## Bots every player sees (`together.py`)
 
@@ -419,6 +422,7 @@ a row says otherwise.
 | `raid/sidecar.mjs`, `raid/raid_state.mjs`, `raid/raid_people.mjs`, `raid/raid_hands.mjs` | The raid's way in: the project's script sidecar with the bots' view of the raid, the volumes' counts, who carries what and the party's death |
 | `raid/bundletags.py`, `raid/raid_places.py`, `raid/point_sets.py`, `raid/nav_from_packages.py`, `raid/bundle_volumes.py` | Your own places, patrol ways and walking map out of your packages |
 | `bodylab/bodyops.c`, `bodylab/bodyops.py` | Writes into bodies, made by the game's own thread between two frames. The second carries the first compiled; `tests/test_crucible_bots_bodyops.py` runs both on a made-up world and compares |
+| `bodylab/yourprompts.py` | Only what you can use puts a prompt on your screen, not what a bot stands at. Put in with the first bot |
 | `bodylab/guardcac.py`, `bodylab/crashcatch.py` | A guard for a crash at an area change; who called whom when the game ends (`CB_CRASHCATCH=1`) |
 | `bodylab/floorspot.py` | Where the bots are put beside you: only where there is floor |
 | `bodylab/navmerge.py` | Scans the loaded world's nav mesh again when you are off the kept one (a raid's next region) and adds the new tiles |

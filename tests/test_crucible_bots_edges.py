@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Bots that don't walk off cliffs, and learn from who did (lab/crucible-bots/bodylab/edges.py, brain.py edge_guard). Offline."""
+import json
 import math
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BODYLAB = Path(__file__).resolve().parents[1] / 'lab' / 'crucible-bots' / 'bodylab'
 sys.path.insert(0, str(BODYLAB))
 try:
     import brain
     import edges
+    import navmesh  # noqa: F401 (brain.py loads it when it needs it)
 finally:
     sys.path.remove(str(BODYLAB))
 
@@ -64,6 +67,13 @@ class Falling(unittest.TestCase):
         f.see(1, 0.2, (0.0, 0.0, -200.0))                           # (a body cleared away)
         self.assertIsNone(f.died(1))
 
+    def test_a_file_nobody_can_write_ends_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = edges.Falls(str(Path(tmp, 'no such folder', 'falls.json')))
+            f.see(1, 100.0, (0, 0, 20)), f.see(1, 100.2, (1, 0, 20)), f.see(1, 101.0, (2, 0, 5))
+            self.assertEqual(f.died(1), (1.0, 0.0, 20.0))
+            self.assertEqual(len(f.edges), 1)
+
     def test_the_same_edge_once(self):
         f = edges.Falls()
         self.fall(f)
@@ -79,7 +89,7 @@ class Guard(unittest.TestCase):
         brain.FALLS[0] = None
         B = brain.Brain
         self.b = types.SimpleNamespace(yaw=0.0, strafe_sign=1.0, trail=[], unstick_until=0.0, i=1)
-        self.b.on_way = types.MethodType(B.on_way, self.b)
+        self.b.on_way, self.b.off_map = types.MethodType(B.on_way, self.b), types.MethodType(B.off_map, self.b)
         self.guard = types.MethodType(B.edge_guard, self.b)
 
     def run_at_it(self, over, secs=6.0, way=0.0, jump=0):
@@ -119,8 +129,70 @@ class Guard(unittest.TestCase):
 
     def test_a_way_that_leads_down_is_taken(self):
         self.b.path_used, self.b.navt_path = ('navt', 1e9), [(0.0, 0.0, 0.0), (12.0, 0.0, -3.0)]
-        self.b.on_way = lambda me, now: True
+        self.b.on_way = lambda me, way, now: True
         self.assertGreater(self.run_at_it([(0x20, 1.0), (0x24, 0.0)])[0], 10.0)
+
+    def test_a_way_that_leads_elsewhere_is_no_leave_to_fall(self):
+        self.b.path_used = ('navt', 1e9)
+        self.b.navt_path = [(0.0, 4.0, 0.0), (0.0, 30.0, 0.0)]         # its way leads along y, the fight pushes it along x
+        self.assertLess(self.run_at_it([(0x20, 1.0), (0x24, 0.0)])[0], 10.0)
+        for way, on in ((math.pi / 2, True), (math.pi / 2 + 0.4, True), (0.0, False), (math.pi, False), (-math.pi / 2, False)):
+            self.assertEqual(self.b.on_way((0.0, 0.0, 0.0), way, 100.0), on, way)
+
+
+class OffTheMap(unittest.TestCase):
+    """brain.Brain.pit_guard on patrol: the walking map ends at x = 10, and a ravine begins that no ray was asked about."""
+
+    def setUp(self):
+        doc = {'tiles': [{'tag': '1', 'layers': [{'verts': [(-20, -20, 0), (10, -20, 0), (10, 20, 0), (-20, 20, 0)], 'polys': [(0, 1, 2, 3)]}]}], 'bridge': 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'm.json').write_text(json.dumps(doc), encoding='utf-8')
+            nav = brain.GameNav(str(Path(tmp, 'm.json')))
+        for name, value in (('NAV', nav), ('PVE', True), ('PVE_ONLY', True), ('RAID', None)):
+            p = mock.patch.object(brain, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.b = types.SimpleNamespace(yaw=0.0, strafe_sign=1.0, trail=[], i=1)
+        self.guard = types.MethodType(brain.Brain.pit_guard, self.b)
+
+    def go(self, at=(0.0, 0.0), secs=5.0, flags=0):
+        x, y, t = *at, 100.0
+        while t < 100.0 + secs:
+            out = [(0x20, 1.0), (0x24, 0.0), (0x38, 1)]
+            self.guard((x, y, 0.0), out, flags, t)
+            mv = dict(out)
+            x, y, t = x + mv[0x20] * 7.0 / 30, y + mv[0x24] * 7.0 / 30, t + 1 / 30
+            self.b.trail = [*self.b.trail, (t, (x, y))][-60:]
+            if x > 14:
+                break
+        return x
+
+    def test_nobody_goes_straight_ahead_where_the_map_ends(self):
+        self.assertLess(self.go(), 10.5)                              # (a map ends half a metre before the edge)
+        self.assertLess(self.go(flags=brain.JUMP), 10.5, 'nor in a hop')
+
+    def test_after_you_beside_the_map(self):
+        self.b.path_used, self.b.nav_path = ('nav', 1e9), [(14.0, 0.0, 0.0), (30.0, 0.0, 0.0)]
+        self.assertGreater(self.go(), 12.0)
+
+    def test_who_was_thrown_beside_it_goes_back(self):
+        self.assertLess(self.go(at=(13.0, 0.0)), 11.6)                # (as near as the map's edge counts)
+        with mock.patch.object(brain, 'RAID', mock.Mock(on=True, orders={})):
+            self.assertGreater(self.go(at=(13.0, 0.0)), 14.0, 'in a raid it is left alone, as before')
+
+    def test_beside_the_map_nobody_runs_without_knowing_the_ground(self):
+        b = types.SimpleNamespace(yaw=0.0, strafe_sign=1.0, trail=[(99.0 + k / 20, (k / 4, 0.0)) for k in range(20)], i=1, unstick_until=0.0)
+        for name in ('off_map', 'on_way', 'edge_guard'):
+            setattr(b, name, types.MethodType(getattr(brain.Brain, name), b))
+        for beside, push in ((None, 1.0), (100.0, 0.45)):
+            b.beside_map, out = beside, [(0x20, 1.0), (0x24, 0.0), (0x38, 1)]
+            with mock.patch.object(brain, 'RAY_CLIFF', True), mock.patch.object(brain, 'FALLS', [None]):
+                b.edge_guard((13.0, 0.0, 0.0), out, 0, 100.1)
+            self.assertAlmostEqual(dict(out)[0x20], push)
+
+    def test_against_players_it_is_as_it_was(self):
+        with mock.patch.object(brain, 'PVE_ONLY', False):
+            self.assertGreater(self.go(), 12.0)
 
 
 if __name__ == '__main__':
