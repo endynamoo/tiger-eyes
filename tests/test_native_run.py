@@ -38,6 +38,24 @@ class Settings(unittest.TestCase):
                 R.settings_text([bad])
 
 
+class Guardians(unittest.TestCase):
+    def test_the_players_own_save_is_left_alone(self):
+        self.assertIsNone(R.guardian_profile("own", "orbit", "native-1"))
+        for who in ("geared", "new"):
+            lines = R.guardian_profile(who, "orbit", "native-1").splitlines()
+            self.assertIn("?D1_STORE_DIR=${STAGING}/player-store-native-1", lines)
+            self.assertGreater(lines.index("?D1_STORE_DIR=${STAGING}/player-store-native-1"), lines.index("[server]"))
+
+    def test_who_is_there(self):
+        self.assertIn("?D1_CREATE_IF_NEW=\n", R.guardian_profile("geared", "orbit", "native-1"))
+        self.assertIn("?D1_CREATE_IF_NEW=1\n", R.guardian_profile("new", "orbit", "native-1"))
+
+    def test_it_goes_on_top_of_the_sessions_own_profile(self):
+        for session in ("orbit", "tower"):
+            base = R.guardian_profile("geared", session, "native-1").splitlines()[0].removeprefix("@include ")
+            self.assertTrue((REPO / "tools" / "launcher" / base).is_file(), base)
+
+
 class Scripts(unittest.TestCase):
     def test_a_name_a_file_and_neither(self):
         self.assertEqual(R.auto_script("orbit").name, "orbit.txt")
@@ -46,6 +64,18 @@ class Scripts(unittest.TestCase):
             R.auto_script("no-such")
         with self.assertRaises(ValueError):
             R.auto_script("./nowhere.txt")
+
+
+class Live(unittest.TestCase):
+    def test_only_a_script_that_ends_with_it_and_always_empty(self):
+        auto = REPO / "native" / "tools" / "auto"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(R.live_folder(tmp, auto / "orbit.txt", {}))
+            folder = R.live_folder(tmp, auto / "live.txt", {"name": "a"})
+            (folder / "answers.txt").write_text("0 ok ready\n")
+            self.assertEqual(R.live_folder(tmp, auto / "live-title.txt", {"name": "b"}), folder)
+            self.assertEqual([p.name for p in folder.iterdir()], ["run.json"])
+            self.assertEqual(json.loads((folder / "run.json").read_text())["name"], "b")
 
 
 class Bots(unittest.TestCase):
@@ -141,6 +171,12 @@ class Report(unittest.TestCase):
         unended = GOOD.replace("[auto] PASS in 92 s", "")
         self.assertFalse(R.report(unended, auto=True)["good"])
         self.assertTrue(R.report(unended)["good"])
+
+    def test_what_the_script_waits_for_is_not_yet_reached(self):
+        waiting = GOOD.replace("Entering state 'setup:orbit' for player 0", "[auto] line 4: pressing until \"Entering state 'setup:orbit'\", up to 900 s")
+        reached = R.report(waiting, auto=True)["reached"]
+        self.assertFalse(reached["orbit"])
+        self.assertTrue(reached["title"])
 
     def test_trouble(self):
         for line in ("[vk] the graphics card stopped responding (x, VkResult -4): closing", "halt information: x", "[interp] disabled: unexpected bytes"):
