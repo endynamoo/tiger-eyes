@@ -297,6 +297,17 @@ class InTheBrain(unittest.TestCase):
                 brain.SPOTTED[2, ('e', 'a')] = self.now
                 self.assertIs(self.b.knows_of(('e', 'a'), brain.ENEMIES[('e', 'a')], ME, 60.0), knows)
 
+    def test_your_crew_does_not_leave_you_for_an_enemy(self):
+        """You are 40 m behind it: one 60 m ahead of it is too far from you, unless he shoots at it; a stranger on patrol goes."""
+        brain.POSES[0] = place(180, 40)
+        foes = {'a': (place(0, 60), True)}
+        self.assertIsNone(self.whom(foes, 1.0)[-1])
+        self.b.hurt_by = (('e', 'a'), self.now)
+        self.assertEqual(self.whom(foes, 1.0)[-1], 'a')
+        self.b.hurt_by = None
+        with mock.patch.object(brain, 'ERRANDS', {1: None}):
+            self.assertEqual(self.whom(foes, 1.0)[-1], 'a')
+
     def test_enemies_make_camps(self):
         for k, at in enumerate(((0, 0), (3, 4), (80, 0), (84, 2), (-60, 5))):
             brain.ENEMIES[k] = {'pos': [*at, 0.0]}
