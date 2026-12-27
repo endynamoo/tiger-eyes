@@ -69,7 +69,7 @@ class Watcher(unittest.TestCase):
             runs.append(subprocess.Popen([sys.executable, str(folder / 'brainsrun.py')], **matchbots.NO_WINDOW))
             self.addCleanup(runs[-1].wait)
             self.addCleanup(runs[-1].kill)
-        with mock.patch.object(matchbots.guest, 'find', return_value=None):       # (a game that runs on this PC is older than these)
+        with mock.patch.object(matchbots.guest, 'find', return_value=None):       # (a game that runs while you test is older than these)
             got = matchbots.older_runs()
         self.assertIn(runs[0].pid, got)
         self.assertNotIn(runs[1].pid, got)

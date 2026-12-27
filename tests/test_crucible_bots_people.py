@@ -260,6 +260,39 @@ class Seats(unittest.TestCase):
             self.assertTrue(all(any(lo <= k - 0x30 < hi for lo, hi, _ in phantom.NAME_ROOM) for k in kept), 'nothing else is touched')
 
 
+class Dressing(unittest.TestCase):
+    def test_the_stats_come_along_and_the_pointers_do_not(self):
+        with mock.patch.object(sys, 'path', [str(BODYLAB), *sys.path]):
+            import phantom
+        memory = bytearray(phantom.STRIDE * 2)
+        lo, hi = phantom.CHAR_DATA
+        stat = lambda at, k, which, value: struct.pack_into('<BxxxI', memory, at + 8 * k, which, value)
+        for k in range(6):
+            stat(phantom.CARD_BLOCK + 8, k, k + 1, 100 + k)                    # the character's own
+        for gun in range(3):
+            stat(phantom.STATS_AT + 128 * gun, 0, phantom.ATTACK, 200)
+        struct.pack_into('<Q', memory, lo + 0x20, 0x37F8E4040)                 # a pointer of the player's
+        struct.pack_into('<Q', memory, phantom.STRIDE + lo + 0x20, 0x11111110000)     # and the bot's
+
+        class Game:
+            base = 0
+
+            class p:
+                read = staticmethod(lambda at, n: bytes(memory[at:at + n]))
+                write = staticmethod(lambda at, data: memory.__setitem__(slice(at, at + len(data)), data))
+                u = staticmethod(lambda at, f: struct.unpack_from('<' + f, memory, at)[0])
+                frozen = staticmethod(mock.MagicMock())
+        with mock.patch.object(phantom, 'player0', return_value=0), mock.patch.object(phantom, 'call_live', return_value=1), \
+                mock.patch.object(phantom, 'build_own', return_value=None), mock.patch.dict('os.environ', {'CB_PEOPLE': 'PatrolPigeon'}):
+            phantom.dress(Game, 1, lambda text: None)
+        bot = memory[phantom.STRIDE:]
+        self.assertEqual(bot[phantom.CARD_BLOCK:phantom.GEAR_AT], memory[phantom.CARD_BLOCK:phantom.GEAR_AT])
+        self.assertEqual(struct.unpack_from('<Q', bot, lo + 0x20)[0], 0x11111110000)
+        for gun in range(3):
+            got = {bot[phantom.STATS_AT + 128 * gun + 8 * k]: struct.unpack_from('<I', bot, phantom.STATS_AT + 128 * gun + 8 * k + 4)[0] for k in range(16)}
+            self.assertEqual(got[phantom.ATTACK], 200, 'a gun of their own, as strong as yours')
+
+
 class InTheBrain(unittest.TestCase):
     def setUp(self):
         with mock.patch.object(sys, 'path', [str(BODYLAB), str(BODYLAB.parent / 'lab'), str(BODYLAB.parent / 'director'), *sys.path]):

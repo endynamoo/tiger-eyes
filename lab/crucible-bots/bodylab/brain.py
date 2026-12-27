@@ -20,6 +20,7 @@ import actions
 import edges
 import footsteps
 import gamelog
+import guest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, 'brain-memory.json')
@@ -529,11 +530,14 @@ class Brain:
         lo_, hi_ = max(0, f_ - 15), min(len(STRIKE_ROUTE), f_ + 16)
         return min(range(lo_, hi_), key=lambda k_: math.dist(pos[:3], STRIKE_ROUTE[k_][:3]))
 
-    def on_way(self, me, now):
-        """Is it on a way over the map (or your footsteps), which may lead down, or across a gap?"""
+    def on_way(self, me, way, now):
+        """Does this move (its direction) follow a way over the map or your footsteps, which may lead down, or across a gap?"""
         pu_ = getattr(self, 'path_used', None)
         rp_ = getattr(self, 'nav_path' if pu_ and pu_[0] == 'nav' else 'navt_path', None)
-        return bool(rp_) and pu_ is not None and now - pu_[1] < 1.0 and math.dist(rp_[0][:2], me[:2]) < 6.0
+        if not rp_ or pu_ is None or now - pu_[1] >= 1.0:
+            return False
+        far_ = math.dist(rp_[0][:2], me[:2])
+        return far_ < 6.0 and abs(wrap(math.atan2(rp_[0][1] - me[1], rp_[0][0] - me[0]) - way)) < 0.6
 
     def edge_guard(self, me, over, flags, now):
         """Nobody runs, slides or hops off a cliff: what the game's rays say of the ground where this move leads, sideways and backwards too, and
@@ -549,7 +553,7 @@ class Brain:
         yaw_ = mv_.get(0x08, self.yaw)
         way_ = wrap(yaw_ + math.atan2(s_, f_))
         self.edge_dir = (math.cos(way_), math.sin(way_), now)          # (ray_tick asks about the ground there)
-        if self.on_way(me, now):
+        if self.on_way(me, way_, now):
             self.edge_since = None
             return flags
         seen_ = getattr(self, 'ground_ahead', None)
@@ -4994,7 +4998,7 @@ def steps_watch(now):
     if STEPS[0] is None:
         STEPS[0], STEPS_AT[0] = footsteps.Footsteps(os.path.join(HERE, f'walked-{MAP_KEY}.json')), now
     you_ = POSES.get(0)
-    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None)
+    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None, now)
     if now - STEPS_AT[0] > 5.0:
         STEPS_AT[0] = now
         try:
@@ -5828,7 +5832,8 @@ def match_report(i, incidents, say):
         f.write(f'crucible-bot-report {BOT_ID | i:#x} ' + ' '.join(str(t) for t in incidents) + '\n')
 
 
-_SHAD_LOG = os.environ.get('CB_SHAD_LOG') or os.environ.get('D1_SHAD_LOG') or os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
+_SHAD_LOG = os.environ.get('CB_SHAD_LOG')      # else the one the running client writes (guest.py), looked for once
+_USUAL_LOG = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
 
 
 def _game_state():
@@ -5838,6 +5843,9 @@ def _game_state():
 
 def _game_log():
     """(state, world, how many worlds were loaded) as the game's log has it (gamelog.py)."""
+    global _SHAD_LOG
+    if _SHAD_LOG is None:
+        _SHAD_LOG = guest.log_path(guest.find(), _USUAL_LOG)
     if GAMELOG[0] is None or GAMELOG[0].path != _SHAD_LOG:
         GAMELOG[0] = gamelog.GameLog(_SHAD_LOG)
     return GAMELOG[0].read()
