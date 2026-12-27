@@ -707,7 +707,7 @@ class Brain:
                 eyes_.focus, eyes_.rest, eyes_.want = None, eyes_.yaw, eyes_.yaw
         else:
             if way_ is not None:
-                eyes_.rest = way_
+                eyes_.along(way_, dt_)
             eyes_.around(now, me, self.things_to_see(me, now))
             view_, spring_ = (eyes_.turn(now, dt_), None) if hand_ is None else eyes_.order(now)
         if hand_ is not None:
@@ -1843,7 +1843,7 @@ class Brain:
                     d -= 6.0
             # (behind a wall counts for longer: the game is only asked about its target and the two nearest, so with 1 s for both a bot went from one
             # behind a wall to the next and back, as the word on each ran out, twice a second)
-            if v_ and time.time() - v_[1] < (1.0 if v_[0] else 3.0 if raid_d_ is not None else HIDDEN_S if self.careful() else 1.0):
+            if v_ and time.time() - v_[1] < ((2.0 if self.careful() else 1.0) if v_[0] else 3.0 if raid_d_ is not None else HIDDEN_S if self.careful() else 1.0):
                 if v_[0] == 0 and on_it_ and time.time() - getattr(self, 'seen_t', 0.0) < 0.5:
                     d -= 25.0          # (a leg, a post, another Vex in between: it is there again in a moment)
                 elif v_[0] == 0:
@@ -1857,6 +1857,8 @@ class Brain:
                     self.__dict__.setdefault('_pve_vis', {})[eid] = ck_
                 if not ck_[1]:
                     d += 40.0
+            elif self.careful():
+                d += 40.0              # further off and not asked about: no better than one behind a wall, or it goes through them all
             # a squad the script is waiting on (its fall moves the strike on: the
             # boss, the Walker, the guards) is 15 m more attractive than one it is not
             if e.get('wanted'):
@@ -7918,7 +7920,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     if PVE and mp_ is not None and ENEMIES:
                         tid0_ = b_.target[0] if b_.target else None
                         near_ = sorted((k_ for k_, e_ in ENEMIES.items() if e_.get('pos') and e_.get('th') and k_ != tid0_),
-                                       key=lambda k_: math.dist(mp_[:2], ENEMIES[k_]['pos'][:2]))[:2]
+                                       key=lambda k_: math.dist(mp_[:2], ENEMIES[k_]['pos'][:2]))
+                        if b_.careful() and len(near_) > 2:      # the nearest, and all others by turns: one in plain sight further off was never found
+                            b_.los_n = getattr(b_, 'los_n', 0) + 1
+                            near_ = [near_[0], near_[1 + b_.los_n % (len(near_) - 1)]]
+                        near_ = near_[:2]
                         # in the raid the ones its job ranks first, not the nearest (a Hobgoblin on a ledge 50 m off
                         # was its target, found hidden, dropped, forgotten a second later and its target again), and the Templar
                         # while he only shoots

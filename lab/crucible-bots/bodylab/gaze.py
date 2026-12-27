@@ -20,6 +20,8 @@ HEARS = 4.0                           # m: steps behind one are heard
 WIDE = math.radians(70)               # a turn of the body from here on is walked
 HIT_S = 2.2                           # so long somebody looks where a hit came from
 BORED_S = 14.0                        # what was looked at is of no interest again for so long
+CALM_S = (4.0, 11.0)                   # after a look at somebody they look ahead for a while: in a crowd there is always somebody
+SWAY, CORNER = math.radians(14), math.radians(55)      # the walk sways by so much, and the view does not; from here on it is a corner
 DRIFT = math.radians(2.5)
 SOFT = {'glance': (3.2, 1.2, 6.0), 'turn': (4.0, 2.3, 9.0), 'hit': (8.0, 4.2, 30.0)}      # how: (1/s, stiffness; rad/s at most; rad/s2 to get going)
 AIM = (7.0, 2.4, 18.0), (12.0, 4.5, 45.0)          # the same for an aim: the worst hand there is, and the best
@@ -44,6 +46,7 @@ class Gaze:
         self.rest = self.yaw                         # where the body stands to
         self.speed, self.how, self.want = 0.0, 'glance', self.yaw
         self.focus, self.until, self.seen = None, 0.0, {}          # what they look at, how long; what they have looked at: until when it bores them
+        self.calm = 0.0                              # until when nobody who merely walks by catches their eye
         self.shot = None                             # (from when, until when, where to) after a hit
         self.phase = rng.uniform(0.0, 60.0)
 
@@ -60,6 +63,14 @@ class Gaze:
         """They walk that way: they look where they go, and will stand like that."""
         self.focus, self.want, self.how, self.rest = None, way, 'turn', way
 
+    def along(self, way, dt):
+        """They walk that way and may look about meanwhile: the body faces where they go, not every sway of the walk."""
+        off = wrap(way - self.rest)
+        if abs(off) > CORNER:
+            self.rest = way
+        elif abs(off) > SWAY:
+            self.rest = wrap(self.rest + (off - math.copysign(SWAY, off)) * min(1.0, dt / 0.5))
+
     def fixed(self, at, me):
         """They have something in front of them, a counter: that is where the body faces."""
         self.focus, self.how, self.rest = None, 'turn', math.atan2(at[1] - me[1], at[0] - me[0])
@@ -71,10 +82,10 @@ class Gaze:
         towards = lambda t: math.atan2(t.at[1] - me[1], t.at[0] - me[0])
         if self.focus is not None and (self.focus not in by or now >= self.until):      # (0 is somebody: you)
             self.seen[self.focus] = now + BORED_S * self.rng.uniform(0.6, 1.4)
-            self.focus = None
+            self.focus, self.calm = None, now + self.rng.uniform(*CALM_S)
         best = None
         for t in things:
-            if t.key == self.focus or t.pull <= 0.0 or now < self.seen.get(t.key, 0.0) and t.pull < 3.0:
+            if t.key == self.focus or t.pull <= 0.0 or now < self.seen.get(t.key, 0.0) and t.pull < 3.0 or now < self.calm and t.pull < 2.0:
                 continue
             aside, far = abs(wrap(towards(t) - self.yaw)), math.dist(t.at[:2], me[:2])
             if aside > SEES and far > HEARS or abs(wrap(towards(t) - self.rest)) > GLANCE and t.pull < 2.0:

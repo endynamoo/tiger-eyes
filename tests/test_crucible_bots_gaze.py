@@ -51,6 +51,28 @@ class Eyes(unittest.TestCase):
         self.assertGreater(max(abs(v) for t, v, _ in out if t < 8), 10.0)
         self.assertLess(max(abs(v) for t, v, _ in out if t > 12), 5.0, 'the view comes back to where the body rests')
 
+    def test_in_a_crowd_they_do_not_look_from_one_to_the_next(self):
+        g = self.gaze()
+        out = watch(g, 60, lambda t: [gaze.Thing(k, place(-45 + 10 * k, 6)) for k in range(10)])
+        self.assertLess(sum(s > 15 for *_, s in out) / len(out), 0.25)
+        self.assertGreater(max(abs(v) for _, v, _ in out), 15, 'but now and then at somebody')
+
+    def test_the_view_does_not_sway_with_the_walk(self):
+        g, now, views = self.gaze(), 100.0, []
+        for n in range(600):
+            g.along(math.radians(13 * math.copysign(1, math.sin(n / 30))), DT)
+            g.around(now, ME, [])
+            views.append(math.degrees(g.turn(now, DT)))
+            now += DT
+        self.assertLess(max(map(abs, views)), 6)
+        for deg in (40, 90):
+            for _ in range(80):
+                g.along(math.radians(deg), DT)
+                g.around(now, ME, [])
+                g.turn(now, DT)
+                now += DT
+            self.assertAlmostEqual(math.degrees(g.yaw), deg, delta=19)
+
     def test_you_are_somebody_too(self):
         """Player 0."""
         out = watch(self.gaze(), 6, lambda t: [gaze.Thing(0, place(30, 8))] if t < 3 else [])
