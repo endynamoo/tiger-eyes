@@ -6017,8 +6017,8 @@ def enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses):
     """(player, damage, (health and shield before, after) or None, how it was read) of a 'received damage' event that no other player dealt; None when a
     player did, or nobody of ours was hit. An enemy is nobody's biped, so run_team dropped these hits, every one of them: the bots never knew
     that they were being shot. Between players a hit is two events, one naming who was hit (pending) and one naming who did it; a hit on an
-    enemy is the first alone (who_shot), so an enemy's should be the second alone, and who was hit is known by where the hit lies. Worked out
-    offline from the record as run_team reads it: not seen in the game yet. PVE_HITS counts which way it went, and the run says so at its end."""
+    enemy is the first alone (who_shot), so an enemy's should be the second alone, and who was hit is known by where the hit lies. Seen on patrol
+    (56578, d1native on Windows, 27 Dec): 36 in two minutes, most by their place. PVE_HITS counts which way it went, and the run says so at its end."""
     by_ = biped_of.get(u_[0x7C // 4])
     if pending is not None and pending[0] is not None:
         if by_ is not None and by_ != pending[0]:
