@@ -6125,7 +6125,8 @@ def death_line(b_, at, mates, now):
     see_ = sum(1 for k_, v_ in b_.los_seen.items() if k_ in ENEMIES and v_[0] != 0 and now - v_[1] < 1.0)
     tr_ = b_.trail[-15:]
     v_ = math.dist(tr_[0][1], tr_[-1][1]) / (tr_[-1][0] - tr_[0][0]) if len(tr_) > 1 and tr_[-1][0] > tr_[0][0] else 0.0
-    return (f'brains: death: bot {b_.i} in {b_.state} for {now - (b_.state_since or now):.1f} s, {said_}; {see_} saw it, {sum(1 for d_ in near_ if d_ < 25.0)} enemies in 25 m, '
+    where_ = ' at (%.0f, %.0f, %.0f)' % tuple(at[:3]) if at else ''
+    return (f'brains: death: bot {b_.i}{where_} in {b_.state} for {now - (b_.state_since or now):.1f} s, {said_}; {see_} saw it, {sum(1 for d_ in near_ if d_ < 25.0)} enemies in 25 m, '
             f'nearest {f"{near_[0]:.0f} m" if near_ else "-"}, {mates} friends in 20 m; {v_:.1f} m/s, magazine {getattr(b_, "_mag_prev", None)}'
             f'{", reloading" if now < b_.reload_until else ""}')
 
