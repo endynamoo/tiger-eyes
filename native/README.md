@@ -35,7 +35,8 @@ newer), so it needs no compiler or system headers. From a source checkout, Play 
 (`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/ProjectTiger/data/d1native-build.log`)
 and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
 `tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
-This PC always uses the emulator. `native/Play-Native.sh` is the separate native launcher.
+On Linux, This PC uses the emulator there; on Windows the option also plays against the servers on This PC (its network checked
+against the real servers, not yet seen in the game). `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
@@ -390,6 +391,22 @@ display-pacer, input-timing and settings checks on made-up records.
 
 Closing the window stops the game and prints the summary.
 
+### Runs on this PC, by hand or by themselves (Windows)
+
+`tools/ps4_setup/d1-native-run.py` plays a build of d1native against the servers on this PC: no internet, no tester key and no
+emulator. It takes an unpacked tester release whose Setup was run once for This PC, puts your build in the place of the release's
+own for the run, and says afterwards what the run reached, its frame rate and what went wrong (`report.json` in the run's folder).
+
+```
+python tools/ps4_setup/d1-native-run.py --release <release folder>                  # play it yourself
+python tools/ps4_setup/d1-native-run.py --release <release folder> --auto orbit     # it plays itself, and passes or fails
+python tools/ps4_setup/d1-native-run.py --release <release folder> --bots all       # with AI players (lab/crucible-bots)
+```
+
+A script (`D1_AUTO=<file>`; `tools/auto/`) has one step a line: wait for a text in the log, press, hold a stick, take a
+screenshot. The steps are listed in `src/d1auto.c`. The buttons go in where the game reads its controller, so the window needs no
+focus. Not yet run with the game: `tools/auto_test.c` and `tests/test_native_run.py` cover it offline.
+
 ## Network (Project Tiger This PC servers)
 
 d1native uses real Linux sockets, and an HTTP/HTTPS client that loads the system OpenSSL
@@ -502,6 +519,7 @@ Not yet tested in the game, or between two PCs.
 - `src/draw.c`: draw execution (targets, pipelines, descriptors, GCN state -> Vulkan)
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
+- `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`)
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)
