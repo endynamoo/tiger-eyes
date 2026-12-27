@@ -75,7 +75,7 @@ class Eyes(unittest.TestCase):
             g.hit(100.0, ME, place(deg, 30)[:2], reaction=0.25)
             out = watch(g, 5)
             self.assertLess(abs([v for t, v, _ in out if t < 0.24][-1]), 3.0, 'not before they can have noticed')
-            self.assertAlmostEqual([v for t, v, _ in out if t < 1.0][-1], deg, delta=6)
+            self.assertAlmostEqual([v for t, v, _ in out if t < 1.5][-1], deg, delta=6)
             self.assertLess(abs(out[-1][1]), 8.0, 'and when nothing more comes they are back')
 
     def test_a_turn_begins_and_ends_softly(self):
@@ -83,7 +83,7 @@ class Eyes(unittest.TestCase):
         out = watch(g, 4, lambda t: [gaze.Thing(1, place(100, 2), 2.5, (9.0, 9.0))])
         speeds = [s for *_, s in out]
         self.assertLess(speeds[0], 0.4 * max(speeds))
-        self.assertLess(max(speeds), 270)
+        self.assertLess(max(speeds), 135)
         self.assertLess(max(v for _, v, _ in out), 103, 'no swinging past it')
 
     def test_a_large_turn_is_walked(self):
@@ -94,6 +94,27 @@ class Eyes(unittest.TestCase):
         g = self.gaze()
         g.around(100.0, ME, [gaze.Thing(1, place(30, 6))])
         self.assertEqual(g.steps(100.0), 0.0, 'a glance is not')
+
+    def test_a_hand_on_a_stick(self):
+        """Half round to somebody behind them, and how long that takes; then the aim is held on who moves."""
+        took = {}
+        for skill in (0.0, 0.5, 1.0):
+            g, now, fastest = self.gaze(), 0.0, 0.0
+            while abs(gaze.wrap(math.radians(170) - g.yaw)) > math.radians(1):
+                was = g.yaw
+                g.aim(math.radians(170), 1 / 45, skill)
+                fastest, now = max(fastest, abs(gaze.wrap(g.yaw - was)) * 45), now + 1 / 45
+                self.assertLess(now, 3.0)
+            took[skill] = now
+            self.assertLess(math.degrees(fastest), 330)
+            for k in range(90):                                       # he runs across, 40 degrees a second
+                want = math.radians(170 + 40 * k / 45)
+                g.aim(want, 1 / 45, skill)
+                self.assertLess(abs(gaze.wrap(want - g.yaw)), math.radians(1.0))
+        self.assertGreater(took[0.0], took[0.5])
+        self.assertGreater(took[0.5], took[1.0])
+        self.assertGreater(took[1.0], 0.55)
+        self.assertLess(took[0.0], 1.8)
 
     def test_a_slow_loop_does_not_make_it_swing(self):
         g, now = self.gaze(), 100.0
@@ -144,12 +165,16 @@ class InTheBrain(unittest.TestCase):
         out = self.walk(30.0)
         self.assertLess(max(abs(v) for v, *_ in out), 6.0)
 
-    def test_who_aims_is_left_alone(self):
+    def test_who_aims_turns_with_a_hand_too_and_walks_where_it_would(self):
         self.walk(1.0)
         self.b.hit_from(self.now, ME, place(160, 25))
-        self.b._aims = (True, True)
-        self.assertEqual({v for v, *_ in self.walk(1.0, yaw=math.radians(20))}, {math.degrees(math.radians(20))})
-        self.assertFalse(self.b.eyes_on)
+        self.b._aims = (True, True)                                    # it sees whom it aims at: the hit has to wait
+        out = self.walk(2.0, yaw=math.radians(-120))
+        views = [v for v, *_ in out]
+        self.assertLess(max(abs(gaze.wrap(math.radians(b - a))) for a, b in zip(views, views[1:])), 5.5 / 30, 'no snapping')
+        self.assertAlmostEqual(views[-1], -120, delta=0.1)
+        for _, way, *_ in out:
+            self.assertAlmostEqual(abs(way), 120, delta=0.01)
 
     def test_in_a_raid_and_switched_off_too(self):
         for name, value in (('RAID', mock.Mock(on=True)), ('LOOK_ABOUT', False)):
