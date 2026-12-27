@@ -109,6 +109,12 @@ impl Content {
         self.entry(tag).map(|(_, e)| e.class_tag)
     }
 
+    /// The ids of the packages of a name: `pvp_ketch` is `ps4_pvp_ketch_destination_0613_1.pkg`, and not `ps4_pvp_ketchup_...`.
+    pub fn family(&self, name: &str) -> Vec<u16> {
+        let ours = |p: &&crate::Package| p.name.trim_start_matches("ps4_").strip_prefix(name).is_some_and(|r| r.starts_with('_'));
+        self.estate.packages.iter().filter(ours).map(|p| p.id()).collect()
+    }
+
     /// Every tag whose entry has this class.
     pub fn of_class(&self, class: u32) -> Vec<u32> {
         let mut out: Vec<u32> = self
