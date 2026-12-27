@@ -12,7 +12,7 @@ definition, +0x644 biped handle, and the biped's position.
 """
 import os
 import struct, time
-import goto
+import goto, yourprompts
 
 FLAG, COUNTER = 0x2F6AF40, 0x2F6AF44  # 56578 eboot address, unverified
 SEATS = 0x14                 # of them, as the client registers the block (below)
@@ -387,7 +387,6 @@ def add_bot(game, say, index=None, at=None):
         index = next((i for i in range(1, SEATS) if not used >> i & 1), None)
     if index is None or not 0 < index <= MOST:
         raise OSError(f'no more than {MOST} bots: the game does not stand more players')
-    import yourprompts
     yourprompts.install(game, say)
     rec, src, _ = build_record(game, salt=index)
     if add_live(game, index, rec, say) == 0xFFFFFFFF:      # (and nobody to dress: that would write past the players' table)
