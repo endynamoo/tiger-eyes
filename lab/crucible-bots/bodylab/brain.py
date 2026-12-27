@@ -582,25 +582,25 @@ class Brain:
     def pit_guard(self, me, over, flags, now):
         """In a raid, a strike or on patrol nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only
         stops who runs forward). The move turns along the edge, or stops; a way that leads down or across, or where you have walked beside the map,
-        and a jump, are left alone. (Patrol, 27 Dec: you stand on a ledge off the map; who wanted to you, or to an enemy, and had no way went straight
-        ahead, into the ravine between.)"""
+        and in a raid a jump, are left alone. Gives the buttons back. (Patrol, 27 Dec: you stand on a ledge off the map; who wanted to you, or to an
+        enemy, and had no way went straight ahead, into the ravine between.)"""
         nm_ = getattr(NAV, 'nm', None)
         raid_ = RAID is not None and RAID.on
         if nm_ is None or not PIT_GUARD or not (raid_ or PVE and PVE_ONLY) or raid_ and flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
-            return
+            return flags
         if raid_ and (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
-            return
+            return flags
         mv_ = dict(over)
         sg_ = getattr(self, 'strafe_sign', 1.0)
         f_, s_ = mv_.get(0x20, 0.0), mv_.get(0x24, 0.0) * sg_
         mag_ = math.hypot(f_, s_)
         if mag_ < 0.05:
-            return
+            return flags
         yaw_ = mv_.get(0x08, self.yaw)
         way_ = wrap(yaw_ + math.atan2(s_, f_))
         ok_ = getattr(self, '_pit_ok', None)
         if ok_ and now - ok_[0] < 0.07 and abs(wrap(ok_[1] - way_)) < 0.15:
-            return                                           # (asked a moment ago: the map takes its time to answer)
+            return flags                                           # (asked a moment ago: the map takes its time to answer)
 
         def beside_(x_, y_):
             got_ = nm_.locate_all(x_, y_, me[2], 1.6, 1)
@@ -608,7 +608,7 @@ class Brain:
         d0_ = beside_(me[0], me[1])
         self.beside_map = now if d0_ > 1.5 else None
         if d0_ > 1.5 and raid_:
-            return                                           # (on ground the map does not know)
+            return flags                                           # (on ground the map does not know)
         v_ = 0.0
         if len(self.trail) > 3:
             t0_, p0_ = self.trail[max(0, len(self.trail) - 10)]
@@ -619,7 +619,7 @@ class Brain:
         to_ = None
         if pth_:
             if any(math.dist(p_[:2], me[:2]) < 6.0 and p_[2] < me[2] - 1.5 for p_ in pth_[:3]):
-                return                                       # (its way goes down there)
+                return flags                                       # (its way goes down there)
             d_ = math.dist(pth_[0][:2], me[:2])
             if abs(wrap(math.atan2(pth_[0][1] - me[1], pth_[0][0] - me[0]) - way_)) < 0.5:
                 to_, reach_ = pth_[0], min(reach_, max(0.5, d_))      # (as far as the next point of its way; there it turns)
@@ -631,7 +631,8 @@ class Brain:
                 a_ = math.atan2(home_[0][1][1] - me[1], home_[0][1][0] - me[0]) - yaw_
                 over += [(0x20, math.cos(a_) * mag_), (0x24, math.sin(a_) * mag_ * sg_), (0x38, int(mv_.get(0x38, 0)) & ~1)]
                 SC['back_on_map'] = SC.get('back_on_map', 0) + 1
-            return
+                flags &= ~(JUMP | JUMP2)
+            return flags
         n_ = max(1, int(math.ceil(reach_ / 0.5)))
 
         def floor_(a_):
@@ -655,7 +656,7 @@ class Brain:
             return True
         if to_ is not None and beside_(to_[0], to_[1]) > 0.5 or floor_(way_) or to_ is not None and crack_():       # (the first: over your footsteps)
             self._pit_ok = (now, way_)
-            return
+            return flags
         SC['pit_guard'] = SC.get('pit_guard', 0) + 1
         side_ = getattr(self, '_pit_side', 1.0)
         for t_ in (0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.5, -1.5):
@@ -668,6 +669,7 @@ class Brain:
             SC['pit_stops'] = SC.get('pit_stops', 0) + 1
             over += [(0x20, 0.0), (0x24, 0.0)]
         over.append((0x38, int(mv_.get(0x38, 0)) & ~1))
+        return flags & ~(JUMP | JUMP2)                       # (in the air no guard holds it: with a hop it went on over the edge)
 
     def hazard_guard(self, me, over):
         """The clamp only moved ROUTE goals, so fights, hunts, the nav planner's path and strafes still walked into the
@@ -3047,7 +3049,7 @@ class Brain:
         except Exception:  # noqa: BLE001
             SC['hazard_guard_err'] = SC.get('hazard_guard_err', 0) + 1
         try:
-            self.pit_guard(me, over, flags, now)
+            flags = self.pit_guard(me, over, flags, now)
         except Exception as e_:  # noqa: BLE001
             SC['pit_guard_err'] = SC.get('pit_guard_err', 0) + 1
             if SC['pit_guard_err'] == 1:
