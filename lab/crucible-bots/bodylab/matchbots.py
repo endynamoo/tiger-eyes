@@ -11,7 +11,8 @@ until the client leaves the world (the brains stop themselves when it does). The
     matchbots.py [once] [keys] [people]
         once    handles one match and exits (tests); without it, it runs for the session
         keys    gives each bot a key of its own: the match host credits and scores each of them
-        people  makes each bot somebody (people.py), who comes back another day; with keys
+        people  makes each bot somebody (people.py), who comes back another day; with keys. With mod.json "friends" some of them are in the
+                game's own friends list, and come when you invite them (friends.py)
 Env: CB_MAX_BOTS (cap, default 11), CB_HUMANS (players who are people, default 1).
 Log: bodylab/matchbots.txt
 
@@ -32,6 +33,7 @@ SHAD = os.path.join(APP, 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt')   # wh
 CRUCIBLE = os.path.join(APP, 'ps4', 'fixtures', '56578', 'activities', 'crucible.json')
 OUT = os.path.join(HERE, 'matchbots.txt')
 PEOPLE = ['people'] if 'people' in sys.argv[1:] else []      # every bot is somebody (people.py), with a key of its own
+FRIENDS = [None]                                             # the game's friends list (friends.Keeper), with `people` and mod.json "friends"
 sys.path.insert(0, os.path.join(MOD, 'lab'))
 sys.path.insert(0, os.path.join(MOD, 'director'))
 import guest  # noqa: E402
@@ -293,16 +295,42 @@ def bot_join_lines(n, ffa):
 
 
 def invite(env, n, mode, team_of, crew=None):
-    """With `people`: who the n bots of this match are, told to the programs that add and play them (people.seated). So many of your crew come along, on
-    your side (people.Roster.crew; as many as mod.json's "crew" says, 2, where nothing else is asked for; 0 there: never any)."""
+    """With `people`: who the n bots of this match are, told to the programs that add and play them (people.seated). Whoever is in your fireteam because
+    you invited them in the game (friends.py) comes first. So many of your crew come along, on your side (people.Roster.crew; as many as mod.json's
+    "crew" says, 2, where nothing else is asked for; 0 there: never any)."""
     if not PEOPLE or n < 1:
         return
     import people
     most = int(mod_cfg().get('crew', 2))
-    who = people.Roster(people.home()).cast(range(1, n + 1), team_of, mode, crew=most if crew is None else crew if most else 0)
+    invited = FRIENDS[0].fireteam() if FRIENDS[0] else []
+    who = people.Roster(people.home()).cast(range(1, n + 1), team_of, mode, crew=most if crew is None else crew if most else 0, invited=invited)
     env['CB_CREW'] = ','.join(str(i) for i in sorted(who) if who[i].crew)
     env['CB_PEOPLE'] = ','.join(who[i].p.name if i in who else '' for i in range(1, n + 1))
-    say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind}{", crew" if p.crew else ""})' for _, p in sorted(who.items())))
+    tag = lambda p: ', invited' if p.p.name in invited else ', crew' if p.crew else ''
+    say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind}{tag(p)})' for _, p in sorted(who.items())))
+    if FRIENDS[0]:
+        FRIENDS[0].playing([p.p.name for p in who.values()], activity_index())
+
+
+def activity_index():
+    """The launched activity's row in the game's table (what a friend's card names), or None."""
+    try:
+        import session
+        hash_, index, _ = session.launched()
+        return index if index is not None else next((r[0] for r in session.world_table() if r[1] == hash_), None)
+    except Exception:  # noqa: BLE001 (their card then names no activity)
+        return None
+
+
+def with_friends(play, *a):
+    """play(*a): an activity, during which nobody leaves your fireteam."""
+    if FRIENDS[0]:
+        FRIENDS[0].playing(())
+    try:
+        return play(*a)
+    finally:
+        if FRIENDS[0]:
+            FRIENDS[0].playing(None)
 
 
 def one_match(world):
@@ -746,6 +774,10 @@ def main():
     team_gap = cfg.get('team_gap', False) and not solo_on and os.environ.get('CB_NO_TEAM_GAP') != '1'
     team_gap_after = float(cfg.get('team_gap_after_s', 20))     # only if the refusal line is not seen first
     say('matchbots: watching for Crucible matches' + (f' and {", ".join(sorted(pve_kinds))} activities' if pve_on else ''))
+    if PEOPLE and cfg.get('friends') and not once and FRIENDS[0] is None:
+        import friends
+        orbit = friends.in_the_game(say, shad_log, lambda: GAME['client']) if cfg.get('friends_in_orbit') else None
+        FRIENDS[0] = friends.run(say, orbit=orbit)
     last = None
     follow = {}
     try:
@@ -800,7 +832,7 @@ def main():
                 lobby_watch(follow)
         if st == 'activity:in_world' and last != 'activity:in_world' and world and world.startswith('pvp_'):
             time.sleep(5)               # the spawn settles; bodylab waits for your body too
-            one_match(world)
+            with_friends(one_match, world)
             if once:
                 return
             st, world = client()
@@ -816,7 +848,7 @@ def main():
             if kind == 'social' and PEOPLE:
                 time.sleep(5)
                 try:
-                    one_social(world, session.activity_name(world, h_launch))
+                    with_friends(one_social, world, session.activity_name(world, h_launch))
                 except Exception as e:  # noqa: BLE001
                     say(f'{world}: nobody came ({e!r})')
                 if once:
@@ -825,7 +857,7 @@ def main():
             elif kind in pve_kinds:
                 time.sleep(5)
                 try:
-                    one_pve(world, kind, h_launch)
+                    with_friends(one_pve, world, kind, h_launch)
                 except Exception as e:  # noqa: BLE001
                     say(f'{world}: the bots did not start ({e!r})')
                 if once:

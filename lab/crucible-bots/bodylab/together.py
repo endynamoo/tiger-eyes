@@ -8,6 +8,7 @@
   python together.py look   who is on the session's list
   python together.py people how many people are in the session, and whether it is held here (matchbots.py asks)
   python together.py join   on a friend's PC, once in each start of the game: it lets the bots in
+  python together.py orbit NAME=NUMBER ...   in orbit: these bots are in your fireteam's own session, by name; nobody: out of it
 
 phantom.add_bot makes a player inside one game, whom no other game knows. Here two things happen instead:
 
@@ -16,7 +17,11 @@ phantom.add_bot makes a player inside one game, whom no other game knows. Here t
 2. The console that holds the session puts them on the session's player list (together.c). The game sends the list to the
    others by itself, and every game makes the players; the responder tells them what the bots wear. Every game needs let_in for that.
 
-The brains (brainsrun.py) drive them like the others: they are players of this game too, and their bodies move here."""
+The brains (brainsrun.py) drive them like the others: they are players of this game too, and their bodies move here.
+
+`orbit` is for the roster (matchbots.py, mod.json "friends_in_orbit"): in orbit there is no world and nobody has a body, only the list of the fireteam's
+session, which the game's own roster shows as your fireteam. NOT TRIED IN A RUNNING GAME: the list and what the roster reads of it were run
+offline (the test below), and what a launch does with a second player of this console is not known. So whoever puts them in takes them out before one."""
 import os
 import struct
 import sys
@@ -43,26 +48,30 @@ CODE = bytes.fromhex(
     '098b0a39f9750389039083c0014881c2e800000083f81475e14c89e14c89da4c89d64c89cf41ffd0892b5b5d415cc30f1f005b4c89cf5d415c41ffe066662e0f1f8400000000'
     '000f1f004c8b56284189f94989c8664183fa01740f4489cf41ffe0660f1f840000000000498d820000f9f4483dffff130077e24881ecf80000004989e3488dbc24e80000004c'
     '89d80f1f40000fb60e4883c0014883c6018848ff4839f875ed49c1ea1031c00fb77c24124c89de4488d0b44031c766897c24124489cf41ffd04881c4f8000000c366662e0f1f'
-    '84000000000066904157415641554154554889f5534881ec18010000488b06488b901815800248894424084885d2743448638280b1050083f8ff74284869c058820100488d84'
-    '02882a0100488b38488b442408480530f17500ffd04885c00f85200200004531ffc7451cffffffff660f76c04c8d6570488d453048c74514ffffffff0f1145200f11004883c0'
-    '200f1140f04939c475f04d85ff0f84f1010000458b870c5d00004d8db7541c000044894518418b87541c0000894514498d87641c0000418b8f541c000048894424384889c231'
-    'c0eb160f1f0083c0014881c2e800000083f8140f84cf0100000fa3c173e88b324139f075e1488b72f86683fe010f849c01000089451cc7451000000000418b972886000083fa'
-    '057f1fba02000000b8020000008955104881c4180100005b5d415c415d415e415fc3418b972886000083fa097fd54183f81377cf83f8ff0f84cf0300004c63e8498d875c1c00'
-    '00c74424280000000031db4d69ede800000048890424488d44245048894424184d01fd4c89ef4c29e848f7df488944242048897c24300f1f40004d8b0424418b1631f6488b04'
-    '240f1f000fa3f2730c488b084939c80f840f01000083c6014805e800000083fe1475e14d85c0beffffffff0f94c2837d08010f843401000089749d204883c3014983c4184883'
-    'fb1475aa48634518418b16488b4c24384889c64869c0680100004d8d84078c01000031c0eb1b0f1f84000000000083c0014881c1e800000083f8140f84ca0200000fa3c273e8'
-    '8b3939fe75e2488b79f86683ff010f84980200008b542428418900498dbf24620000498d87245d000085d274190f1f00c700ffffffff4883e880c740c0ffffffff4839f875ea'
-    '418b068945148b4510e9a4feffff4c8db820060000e9d7fdffffc7451001000000b801000000e987feffff4881ee0000070b4881feffff13000f8750feffffe91efeffffb8ff'
-    'ffffffe941feffff0f1f40008b45084d85c00f94c283f801743a83f8030f94c008d00f85f8feffff83feff0f84effeffff488b4424084c89ff4805402ab800ffd0c744242801'
-    '000000e9d6feffff660f1f440000395d0c760583fb0a7e07b801000000ebb583feff0f85a101000084d20f8599010000418b063dffff0f000f84d8010000488b742420498d85'
-    'a01c0000498d8dd01c00000f1f440000488b104889940660e3ffff4883c0084839c875ec488b7c24304c8d9c2480000000498d85781c0000498db5081d0000498d0c3b0f1f44'
-    '00000fb61088940188e3ffff4883c0014839f075ed498b4424084c895c24104c89e148898424e8000000498b44241048898424f0000000498b85301d00004889442440498b85'
-    '381d0000450fb78dd01c00004889442448486345184869c068010000498d84078c0100008b38c700ffffffff410fb695701c0000488b442408897c242c8b75184c89ff524489'
-    'ca48057026b80066c1ea0383e201524489ca66c1ea0283e201524489ca4183e10166c1ea0483e2015231d24c8b442438ffd04c8b5c24304883c42085c00f88a200000089dabf'
-    'abaaaaaa4883ec0889d9480fafd7488b7c24104d89d9418bb5581c000041b8ff0100004983c4184c8d97602bb800bfffffffff48c1ea218d145229d1488d5424485283c10189'
-    'f289c6574c89ff6a008944243041ffd28b4424304883c42089449d204883c301e9cdfcffff89749d204983c4184883c301e9bcfcffff4881ef0000070b4881ffffff13000f87'
-    '54fdffffe923fdffffb8ffffffffe945fdffff486345188b7c242c4869c068010000498d84078c0100008938c7451004000000e9cafcffffba03000000b803000000e9f2fbff'
-    'ff')
+    '84000000000066904157415641554154554889f5534881ec28010000488b06448b86540200004889442410488b801815800248c7842490000000000000004585c00f85780200'
+    '004885c0743748639080b1050083faff742b4869d258820100488d8410882a0100488b38488b442410480530f17500ffd04989c64885c00f856c0200004531f6c7451cffffff'
+    'ff660f76c0488d5d70488d453048c74514ffffffff0f1145200f11004883c0200f1140f04839d875f04d85f60f843d020000418bbe0c5d0000498d86541c000048890424897d'
+    '18418b86541c0000894514498d86641c0000418b8e541c000048894424484889c231c0eb149083c0014881c2e800000083f8140f841a0200000fa3c173e88b3239f775e2488b'
+    '72f86683fe010f84e801000089451cc7451000000000418b962886000083fa057f1fba02000000b8020000008955104881c4280100005b5d415c415d415e415fc3418b962886'
+    '000083fa097fd583ff1377d083f8ff0f84e60400004c63e0498d865c1c00004c8dbd580200004531ed4d69e4e80000004889442408488d4424604889442428c7442438000000'
+    '004d01f44c89e74c29e048f7df488944243048897c24400f1f440000488b0424488b3b31f68b10488b4424080f1f8400000000000fa3f2730c488b084839cf0f844f01000083'
+    'c6014805e800000083fe1475e1837d0801beffffffff0f8472010000428974ad204983c5014883c3184983c7364983fd1475a348634518488b4c24484889c64869c068010000'
+    '498dbc068c010000488b04248b1031c0eb19660f1f44000083c0014881c1e800000083f8140f84cf0300000fa3c273e8448b014439c675e04c8b41f8664183f8010f849a0300'
+    '008b5424388907498d86245d00004981c62462000085d2741f660f1f840000000000c700ffffffff4883e880c740c0ffffffff4c39f075ea488b04248b008945148b4510e988'
+    'feffff488b44241031ff488db42490000000480550277700ffd084c00f84a5fdffff4c8bb424900000004d85f60f8494fdffff4981c620060000e98bfdffffc7451001000000'
+    'b801000000e93bfeffff4881ee0000070b4881feffff13000f8704feffffe9d3fdffffb8ffffffffe9f5fdffff660f1f8400000000008b450883f801743883f8030f84bdfeff'
+    'ff4885ff0f84b4feffff488b4424104c89f74805402ab800ffd0c744243801000000e99cfeffff660f1f8400000000008b85500200004589eb85c00f84de010000440fa3e80f'
+    '83bd0100004885ff0f846afeffff83feff0f8561feffff488b04248b003dffff0f000f8497020000488b742430498d8424a01c0000498d8c24d01c00000f1f440000488b1048'
+    '89940660e3ffff4883c0084839c175ec488b7c24404c8d942490000000498d8424781c0000498db424081d0000498d0c3a0f1f000fb61088940188e3ffff4883c0014839c675'
+    'ed41803f000f8572010000488b43084c895424204889d944895c241c48898424f8000000488b43104889842400010000498b8424301d00004889442450498b8424381d000045'
+    '0fb78c24d01c00004889442458486345184869c068010000498d84068c0100008b38c700ffffffff410fb69424701c0000488b442410897c243c8b75184c89f7524489ca4805'
+    '7026b80066c1ea0383e201524489ca66c1ea0283e201524489ca4183e10166c1ea0483e2015231d24c8b442448ffd0448b5c243c4c8b54244089c64883c42085c00f88470100'
+    '004489d8bfabaaaaaa4883ec084489d9480fafc7488d7c24584d89d1418b9424581c000041b8ff01000048c1e8218d044029c1488b44241857bfffffffff5783c1014c89f76a'
+    '004805602bb8008974243cffd04883c4208b74241ce9bafcffff0f1f40004885ff0f84adfcffff83feff0f85f0fdffffe99ffcffff443b6d0c73e34983fd0a77dd4885ff7409'
+    '83feff0f8424feffff428974ad204883c3184983c5014983c736e929fcffff488b4424104c895424204c89fe44895c241c488b7c2428480580852b00ffd0488b442428448b5c'
+    '241c488d9424b80000004c8b5424200f1f00488b084883c0084883c20848894af84c39d075ec498d57144c89d0488db424b20000000f1f4400000fb70a4883c0024883c20266'
+    '8948fe4839f075ece914feffff4981e80000070b4981f8ffff13000f8752fcffffe91efcffffb8ffffffffe943fcffff486345188b5c243c4869c068010000498d84068c0100'
+    '008918c7451004000000e9c4fbffffba03000000b803000000e9dcfaffff')
 ENTER, ENTRY = 0x90, 0x120
 
 
@@ -71,10 +80,13 @@ def bot_ids(n):
     return tuple(first + (n << 16) for first in (0x0B070001, 0xD1B0700000001001, 0xD1B0700000001501))
 
 
-def order(base, what, count):
-    """The page together.c works on: what to do, room for its answer, and the bots' ids."""
+def order(base, what, count, who=None):
+    """The page together.c works on: what to do, room for its answer, and the bots' ids. who: {number: name} of those who are to be in the fireteam's own
+    session, instead of `count` in the activity's."""
+    names = [(who or {}).get(n, '') for n in range(MOST)]
     return struct.pack('<QII', base, what, count) + struct.pack('<4i', 0, 0, -1, -1) + struct.pack(f'<{MOST}i', *[-1] * MOST) \
-        + b''.join(struct.pack('<3Q', *bot_ids(n)) for n in range(MOST))
+        + b''.join(struct.pack('<3Q', *bot_ids(n)) for n in range(MOST)) + struct.pack('<II', sum(1 << n for n in who or ()), who is not None) \
+        + b''.join(struct.pack('<20s34s', n.encode('ascii')[:16], n.encode('utf-16-le')[:32]) for n in names)
 
 
 def answer(page):
@@ -139,12 +151,12 @@ class Together:
             patch(p, base + s, call_to(s, TRAMP + 0x20 * (s in PUT_SITES)))
         return code
 
-    def ask(self, what, count=0):
+    def ask(self, what, count=0, who=None):
         """Have the game do it, once, on the thread that owns the session."""
         page = self.p.alloc(0x1000)
         if not page:
             raise OSError('no memory in the game')
-        blank = order(self.base, what, count)
+        blank = order(self.base, what, count, who)
         self.p.write(page, blank)
         phantom.call_live(self.game, self.code + ENTRY, 0, self.say, rsi=page, absolute=True)
         return answer(self.p.read(page, len(blank)))
@@ -212,11 +224,37 @@ def play_along(game, control, count, say=print, wait=6.0, at=None):
     return got['bots']
 
 
+def in_orbit(game, who, say=print):
+    """who: {number: name}, the bots who are in the fireteam's session from now on, and no others ({}: nobody). Only for a player who is alone: raises OSError
+    with somebody else in the fireteam, whose game would be sent them."""
+    t = Together(game, say)
+    now = t.ask(LOOK, who={})
+    if now['why']:
+        raise OSError(WHY.get(now['why'], now['why']))
+    if bin(now['players'] & 0xFFFFF).count('1') - len(now['bots']) > 1:
+        raise OSError('there are other people in your fireteam')
+    got = t.ask(ADD if who else OUT, who=who)
+    say(f"orbit: {len(got['bots'])} in your fireteam's session (players {got['players']:#b}, you are {got['me']}): {WHY.get(got['why'], got['why'])}")
+    return got
+
+
+def named(words):
+    """{number: name} of NAME=NUMBER words; None when one is not that."""
+    out = {}
+    for word in words:
+        name, _, number = word.partition('=')
+        if not (number.isdigit() and int(number) < MOST and 0 < len(name) <= 16 and name.isascii()):
+            return None
+        out[int(number)] = name
+    return out
+
+
 def main():
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lab'))
     import lab
     what = sys.argv[1] if len(sys.argv) > 1 else 'look'
-    if what not in ('look', 'join', 'people') and not (what.isdigit() and int(what) <= MANY):
+    who = named(sys.argv[2:])
+    if what not in ('look', 'join', 'people', 'orbit') and not (what.isdigit() and int(what) <= MANY) or who is None:
         sys.exit(__doc__)
     try:
         game = lab.Game()
@@ -228,6 +266,8 @@ def main():
         elif what == 'join':
             let_in(game)
             print('this game lets the bots in')
+        elif what == 'orbit':
+            in_orbit(game, who)
         else:
             play_along(game, lab.run_folder()[1], int(what))
     except OSError as e:

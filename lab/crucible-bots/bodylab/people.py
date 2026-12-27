@@ -12,6 +12,7 @@ One brain (brain.py) drives every bot. A person is what differs: a kind, a chara
   Player          one of them in this match: how fast, how exact, how brave right now (brain.py asks at each decision)
   Roster          everybody, and what they remember; kept in one file on this PC
   Roster.crew     the few who come along wherever you go
+  Roster.friends  who is in the game's own friends list (friends.py)
 
     python people.py crew                 who they are
     python people.py crew NAME NAME ...   pick them (up to five, the first come first)
@@ -48,6 +49,8 @@ ENOUGH = 16                      # that many
 CREW = 5                         # as many as a raid takes beside you
 CREW_KINDS = ('sherpa', 'grinder', 'sweat', 'casual', 'grinder')     # who fills it up as long as you know nobody
 CREW_NEAR = 0.8                  # how close they stay at least, whoever they are (see TRAITS)
+FRIENDS = 12                     # as many as the server has room for (d1-responder's bot_friends.rs)
+FRIENDS_MET = 5                  # of them, at most, are there because you have played together, besides your crew
 # how often each kind turns up
 MIX = {'pvp': {'grinder': 3, 'sherpa': 1, 'sweat': 3, 'casual': 3}, 'pve': {'grinder': 5, 'sherpa': 3, 'sweat': 1, 'casual': 2},
        'social': {'grinder': 4, 'sherpa': 2, 'sweat': 2, 'casual': 4}}
@@ -241,18 +244,40 @@ class Roster:
         self.pick([p.name for p in out])
         return out
 
+    def friends(self, rng=None):
+        """The people in your friends list: your crew, then those you have played with most, then whoever was in it before, filled up with new ones. So
+        somebody you never play with makes room in time."""
+        path = self.path and os.path.join(os.path.dirname(self.path), 'friend-list.json')
+        known, kept = {p.name: p for p in self.people}, []
+        with contextlib.suppress(OSError, TypeError, ValueError, KeyError):
+            with open(path, encoding='utf-8') as f:
+                kept = [known[n] for n in json.load(f)['friends'] if n in known]
+        rng = rng or random.Random()
+        crew = self.crew(rng)
+        met = sorted((p for p in self.people if p.m['with_you'] and p not in crew), key=lambda p: (-p.m['with_you'], -p.m['last'], p.name))
+        out = list(dict.fromkeys([*crew, *met[:FRIENDS_MET], *kept]))[:FRIENDS]
+        while len(out) < FRIENDS:
+            kind = min(KINDS, key=lambda k: (sum(p.kind == k for p in out), rng.random()))         # some of each kind
+            out.append(rng.choice([p for p in self.people if p.kind == kind and p not in out]))
+        if path:
+            _write(path, {'friends': [p.name for p in out]})
+        return out
+
     def pick(self, names):
         """These are the crew from now on."""
         if self.path:
             _write(os.path.join(os.path.dirname(self.path), 'crew.json'), {'crew': list(names)})
 
-    def cast(self, bots, team_of, mode='pvp', now=None, rng=None, crew=0):
-        """{bot: Player}: the first `crew` of your crew, on your side; then people who are on at this hour, about half of them old faces once you
-        know some, on the sides so that these are as even as they come, with your friends on yours."""
+    def cast(self, bots, team_of, mode='pvp', now=None, rng=None, crew=0, invited=()):
+        """{bot: Player}: those you have invited (names, friends.py) and the first of your crew, `crew` of them or as many as you have invited, on your
+        side; then people who are on at this hour, about half of them old faces once you know some, on the sides so that these are as even as they
+        come, with your friends on yours."""
         rng = rng or random.Random()
         yours = [i for i in bots if team_of(i) == team_of(0)]
         theirs = [i for i in bots if team_of(i) != team_of(0)]
-        mates = self.crew(rng)[:min(crew, len(yours))] if crew else []
+        known = {p.name: p for p in self.people}
+        mates = [known[n] for n in invited if n in known]
+        mates = list(dict.fromkeys([*mates, *(self.crew(rng) if crew else [])]))[:min(max(crew, len(mates)), len(yours))]
         hour = time.localtime(now).tm_hour
         now_on = lambda p: 1.0 if p.on_at(hour) else 0.1
         # those you have met by how well you know them, the others by how often their kind turns up
