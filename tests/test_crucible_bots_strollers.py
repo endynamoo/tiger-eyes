@@ -34,10 +34,11 @@ def somebody(kind, seed=1):
 def live(who, secs, you=None, at=(0.0, 0.0, 0.0), wall=None, seed=2):
     """One of them on an endless floor: [(time, place, what was pressed)]."""
     rng = random.Random(seed)
-    spot = lambda near, reach: (near[0] + rng.uniform(-10, 10), near[1] + rng.uniform(-10, 10), 0.0)
+    spot = lambda near, reach: tuple(v + rng.uniform(-1, 1) * min(10, 0.7 * reach) for v in near[:2]) + (0.0,)
+    where = you if callable(you) else lambda t: you
     s, out, now = strollers.Stroller(who, random.Random(seed), 0.0, spot), [], 0.0
     while now < secs:
-        b = s.step(now, DT, at, you, [], lambda a, z: [z])
+        b = s.step(now, DT, at, where(now), [], lambda a, z: [z])
         x, y = at[0] + math.cos(b['yaw']) * b['push'] * 6 * DT, at[1] + math.sin(b['yaw']) * b['push'] * 6 * DT
         if wall is None or x < wall:
             at = (x, y, 0.0)
@@ -73,6 +74,17 @@ class Strollers(unittest.TestCase):
                 left = b['push'] > 0
                 now += DT
             self.assertTrue(looked and left, kind)
+
+    def test_your_crew_comes_after_you(self):
+        """You stand, and after a minute you are forty metres on."""
+        far = {}
+        for crew in (True, False):
+            who = somebody('sweat')
+            who.crew = crew
+            _, out = live(who, 180.0, you=lambda t: (0.0, 0.0, 0.0) if t < 60 else (40.0, 0.0, 0.0))
+            far[crew] = [math.dist(at[:2], (0.0, 0.0) if t < 60 else (40.0, 0.0)) for t, at, _ in out if 10 < t < 60 or t > 75]
+        self.assertLess(max(far[True]), strollers.CREW_FAR + 4.0)
+        self.assertGreater(max(far[False]), strollers.CREW_FAR + 8.0, 'a sweat who is nobody of yours goes their own way')
 
     def test_people_gather_where_people_meet(self):
         hubs, rng = [(40.0, 0.0, 0.0), (-40.0, 0.0, 0.0)], random.Random(6)

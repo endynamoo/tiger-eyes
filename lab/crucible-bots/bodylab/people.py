@@ -11,16 +11,24 @@ One brain (brain.py) drives every bot. A person is what differs: a kind, a chara
   cast(...)       who is on now, and who of them sits where
   Player          one of them in this match: how fast, how exact, how brave right now (brain.py asks at each decision)
   Roster          everybody, and what they remember; kept in one file on this PC
+  Roster.crew     the few who come along wherever you go
+
+    python people.py crew                 who they are
+    python people.py crew NAME NAME ...   pick them (up to five, the first come first)
+    python people.py crew auto | none     those you have played with most; nobody
 
 A character is made from the name, so a person is the same on every PC and needs no file; the file only holds what happened to them.
 What they remember is what you did together: whoever has played with you often turns up more, sits on your side more, and stays closer.
 
 The numbers are ours, not measurements of players. Nothing here reads or writes the game."""
+import contextlib
+import difflib
 import itertools
 import json
 import math
 import os
 import random
+import sys
 import time
 
 from names import NAMES          # {kind: names}: a thousand
@@ -35,9 +43,12 @@ KINDS = {
     'casual': (0.30, 0.35, 0.45, 0.40, 0.45),
 }
 SPREAD = 0.06                    # how much people of one kind differ (standard deviation)
-# how often each kind turns up
 OLD_FACES = 0.5                  # of the seats go to somebody you have met, once you know enough people: with a thousand there would be no regulars
 ENOUGH = 16                      # that many
+CREW = 5                         # as many as a raid takes beside you
+CREW_KINDS = ('sherpa', 'grinder', 'sweat', 'casual', 'grinder')     # who fills it up as long as you know nobody
+CREW_NEAR = 0.8                  # how close they stay at least, whoever they are (see TRAITS)
+# how often each kind turns up
 MIX = {'pvp': {'grinder': 3, 'sherpa': 1, 'sweat': 3, 'casual': 3}, 'pve': {'grinder': 5, 'sherpa': 3, 'sweat': 1, 'casual': 2},
        'social': {'grinder': 4, 'sherpa': 2, 'sweat': 2, 'casual': 4}}
 
@@ -108,8 +119,8 @@ class Person:
 class Player:
     """A person in this match. Times are the caller's clock, in seconds."""
 
-    def __init__(self, person, rng=None):
-        self.p, self.rng = person, rng or random.Random()
+    def __init__(self, person, rng=None, crew=False):
+        self.p, self.rng, self.crew = person, rng or random.Random(), crew
         self.mood, self.mood_t = 0.0, None        # -1 nothing works, 1 everything does
         self.kills = self.deaths = 0
         self.hand, self.hand_t = [0.0, 0.0], None  # the aim's error, radians: to the side, up
@@ -181,7 +192,7 @@ class Player:
 
     @property
     def near(self):
-        return min(1.0, self.p.near + 0.25 * self.p.bond)
+        return max(CREW_NEAR if self.crew else 0.0, min(1.0, self.p.near + 0.25 * self.p.bond))
 
     def follow_m(self):
         """In an activity: how far from you before they come after you, metres."""
@@ -210,38 +221,65 @@ class Roster:
             pass                 # none yet, or not readable: they have forgotten
         self.people = [Person(n, kind, kept.get(n)) for kind, names in NAMES.items() for n in names]
 
-    def cast(self, bots, team_of, mode='pvp', now=None, rng=None):
-        """{bot: Player}: people who are on at this hour, about half of them old faces once you know some; then the
-        sides, as even as they come, with your friends on yours."""
+    def crew(self, rng=None):
+        """The people who come along, the first ones first: as you picked them, or once and for good those you have played with most, filled up with
+        new ones of different kinds. [] when you want nobody."""
+        known, path = {p.name: p for p in self.people}, self.path and os.path.join(os.path.dirname(self.path), 'crew.json')
+        try:
+            with open(path, encoding='utf-8') as f:
+                return [known[n] for n in dict.fromkeys(json.load(f)['crew']) if n in known][:CREW]
+        except (OSError, TypeError, ValueError, KeyError):
+            pass                 # none yet
         rng = rng or random.Random()
+        out = sorted((p for p in self.people if p.m['with_you']), key=lambda p: (-p.m['with_you'], -p.m['last'], p.name))[:CREW]
+        kinds = list(CREW_KINDS)
+        for p in out:
+            if p.kind in kinds:
+                kinds.remove(p.kind)
+        for kind in kinds[:CREW - len(out)]:
+            out.append(rng.choice([p for p in self.people if p.kind == kind and p not in out]))
+        self.pick([p.name for p in out])
+        return out
+
+    def pick(self, names):
+        """These are the crew from now on."""
+        if self.path:
+            _write(os.path.join(os.path.dirname(self.path), 'crew.json'), {'crew': list(names)})
+
+    def cast(self, bots, team_of, mode='pvp', now=None, rng=None, crew=0):
+        """{bot: Player}: the first `crew` of your crew, on your side; then people who are on at this hour, about half of them old faces once you
+        know some, on the sides so that these are as even as they come, with your friends on yours."""
+        rng = rng or random.Random()
+        yours = [i for i in bots if team_of(i) == team_of(0)]
+        theirs = [i for i in bots if team_of(i) != team_of(0)]
+        mates = self.crew(rng)[:min(crew, len(yours))] if crew else []
         hour = time.localtime(now).tm_hour
         now_on = lambda p: 1.0 if p.on_at(hour) else 0.1
         # those you have met by how well you know them, the others by how often their kind turns up
-        met = {p: MIX[mode][p.kind] * (0.1 + p.bond) * now_on(p) for p in self.people if p.m['matches']}
-        new = {p: MIX[mode][p.kind] / len(NAMES[p.kind]) * now_on(p) for p in self.people if p not in met}
+        met = {p: MIX[mode][p.kind] * (0.1 + p.bond) * now_on(p) for p in self.people if p.m['matches'] and p not in mates}
+        new = {p: MIX[mode][p.kind] / len(NAMES[p.kind]) * now_on(p) for p in self.people if p not in met and p not in mates}
         old_faces = OLD_FACES * min(1.0, len(met) / ENOUGH)
         came = []
-        for _ in range(min(len(bots), len(self.people))):
+        for _ in range(min(len(bots), len(self.people)) - len(mates)):
             left = met if met and (not new or rng.random() < old_faces) else new
             p = rng.choices(list(left), list(left.values()))[0]
             came.append(p)
             del left[p]
-        yours = [i for i in bots if team_of(i) == team_of(0)]
-        theirs = [i for i in bots if team_of(i) != team_of(0)]
-        side = came[:len(yours)]
-        if yours and theirs and len(came) == len(bots):
+        beside = len(yours) - len(mates)                 # seats on your side that are free
+        side = came[:beside]
+        if beside and theirs and len(mates) + len(came) == len(bots):
             mean = lambda ps: sum(p.skill for p in ps) / len(ps)
 
             def cost(mine):
                 rest = [p for p in came if p not in mine]
-                return abs(mean(mine) - mean(rest)) - 0.12 * sum(p.bond for p in mine) / len(mine)
-            side = list(min(itertools.combinations(came, len(yours)), key=cost))
-        return {i: Player(p, rng) for i, p in zip(yours + theirs, side + [p for p in came if p not in side])}
+                return abs(mean([*mates, *mine]) - mean(rest)) - 0.12 * sum(p.bond for p in mine) / len(mine)
+            side = list(min(itertools.combinations(came, beside), key=cost))
+        return {i: Player(p, rng, p in mates) for i, p in zip(yours + theirs, mates + side + [p for p in came if p not in side])}
 
     def seat(self, names, rng=None):
-        """{bot: Player} for {bot: name}; a name nobody here has is left out."""
-        known = {p.name: p for p in self.people}
-        return {i: Player(known[n], rng) for i, n in names.items() if n in known}
+        """{bot: Player} for {bot: name}; a name nobody here has is left out. Who of them is your crew: along()."""
+        known, crew = {p.name: p for p in self.people}, along()
+        return {i: Player(known[n], rng, i in crew) for i, n in names.items() if n in known}
 
     def remember(self, who, team_of, now=None):
         """After a match: what each of them takes home."""
@@ -253,10 +291,14 @@ class Roster:
             m['deaths'] += player.deaths
             m['last'] = int(now or time.time())
         if self.path:
-            os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
-            with open(self.path + '.new', 'w', encoding='utf-8') as f:
-                json.dump({'version': 1, 'people': {p.name: p.m for p in self.people if p.m['matches']}}, f, indent=1)
-            os.replace(self.path + '.new', self.path)
+            _write(self.path, {'version': 1, 'people': {p.name: p.m for p in self.people if p.m['matches']}})
+
+
+def _write(path, what):
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path + '.new', 'w', encoding='utf-8') as f:
+        json.dump(what, f, indent=1)
+    os.replace(path + '.new', path)
 
 
 def loadout(name):
@@ -270,7 +312,46 @@ def seated():
     return {i: n for i, n in enumerate(os.environ.get('CB_PEOPLE', '').split(','), 1) if n}
 
 
+def along():
+    """The bots who are your crew here (CB_CREW, from matchbots.py: "1,2")."""
+    return {int(i) for i in os.environ.get('CB_CREW', '').split(',') if i.isdigit()}
+
+
 def home():
-    """Where the bots keep what is theirs on this PC (brain.py's walking maps are there too)."""
+    """Where the bots keep what they remember of you on this PC (brain.py's walking maps are there too). CB_PEOPLE_FILE: another file, for a run that is
+    a test and not you."""
+    if os.environ.get('CB_PEOPLE_FILE'):
+        return os.environ['CB_PEOPLE_FILE']
     base = os.environ.get('LOCALAPPDATA') or os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
     return os.path.join(base, 'matchmaking-bots', 'people.json')
+
+
+def main(words):
+    """The crew, from a terminal. Its exit code."""
+    roster = Roster(home())
+    if words[:1] != ['crew']:
+        print(__doc__)
+        return 2
+    names, wish = {n.lower(): n for some in NAMES.values() for n in some}, words[1:]
+    if wish == ['auto']:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(os.path.dirname(roster.path), 'crew.json'))
+    elif wish == ['none']:
+        roster.pick([])
+    elif wish:
+        for n in wish:
+            if n.lower() not in names:
+                near = difflib.get_close_matches(n.lower(), names, 3, 0.5)
+                print(f'nobody is called {n}' + (': ' + ', '.join(names[k] for k in near) + '?' if near else ''))
+                return 1
+        if len(set(map(str.lower, wish))) > CREW:
+            print(f'no more than {CREW} can come along')
+            return 1
+        roster.pick(dict.fromkeys(names[n.lower()] for n in wish))
+    for p in roster.crew():
+        print(f'{p.name} ({p.kind}), {p.m["with_you"]} times with you')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

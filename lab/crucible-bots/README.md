@@ -122,6 +122,10 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   your armour. **Not seen in the game yet**: how a body comes by its armour was read in the code of 56578 (`phantom.py`, above `SHADER`), and the tests are offline.
 - **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
+- **Your crew.** A few of them come along wherever you go: beside you in strikes, missions, patrols and raids, on your side in the Crucible, and in the Tower they stay where
+  you are and come after you when you go on. `python bodylab/people.py crew` says who they are, `... crew NAME NAME` picks them (up to five), `crew none` leaves you alone and
+  `crew auto` takes those you have played with most (that is where it starts; as long as you know nobody, five of different kinds). Where there are more seats than the
+  fireteam's, `"crew": 2` in `mod.json` says how many come. Whoever was near you for a minute in the Tower remembers that too, as after a match.
 - `people` includes `keys`: the host scores each bot. For the score on the HUD the host has to give each bot a seat of its own (`MatchRegistry::seat_for`): without that they
   all sat on the player's, and it stayed at 0.
 
