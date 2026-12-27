@@ -3181,7 +3181,7 @@ REAL_AMMO = os.environ.get('CB_REAL_AMMO') == '1'
 UNLIMITED = os.environ.get('CB_UNLIMITED') == '1'
 HITLOG = None   # brainsrun.py ... hitlog -> bodylab/hitlog.csv (every HUD hit pair, see run_team)
 PVE_LOCK = os.environ.get('CB_PVE_LOCK', '1') != '0'    # the in-game lock-on aims at AI enemies too
-DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset in the raid only
+DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset where no players are fought
 BACK_M = 10.0              # m: so far beside the map a bot finds back on to it (Brain.pit_guard)
 PIT_GUARD = os.environ.get('CB_PIT_GUARD', '1') != '0'   # nobody steps off the known floor in a raid (Brain.pit_guard)
 PVE_LEAD = 0.05         # s an AI target is led by: the lock-on reads its place every tick, what is left is a tick or two
@@ -4009,8 +4009,10 @@ def holds_now(say, now):
 
 
 def damage_teams():
-    """Does a new body's damage go out with its team? (CB_DAMAGE_TEAMS; unset: only where raid.py plays, the one place it was tried)"""
-    return DAMAGE_TEAMS == '1' or (DAMAGE_TEAMS != '0' and RAID is not None)
+    """Does a new body's damage go out with its team? CB_DAMAGE_TEAMS; unset: in raids, and wherever only the game's own enemies are fought. Without it a grenade
+    or a super takes whoever stands about with it: on patrol six bots died in one second within 8 m, two of them with nearly full health, and a third of
+    the hits they took from themselves were of 100 damage."""
+    return DAMAGE_TEAMS == '1' or (DAMAGE_TEAMS != '0' and (RAID is not None or PVE_ONLY))
 
 
 def hold_update(say, brains, now):
