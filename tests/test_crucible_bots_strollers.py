@@ -127,6 +127,46 @@ class Strollers(unittest.TestCase):
             self.assertLess(sum(v > math.radians(12) for v in stood) / len(stood), 0.10, you)
 
 
+class Edges(unittest.TestCase):
+    """A turn is walked. That leads where nobody has asked the walking map, so there they look at the floor."""
+
+    def goes(self, kind, seed, floor, path=None, secs=300.0, others=lambda now, at: [], yaw=0.0):
+        """Where they were, step by step; without a path they only stand there."""
+        s = strollers.Stroller(somebody(kind, seed), random.Random(seed), 0.0, lambda near, reach: None, floor=floor)
+        at, now, out = (0.0, 0.0, 0.0), 0.0, []
+        s.hop_t, s.moved = 1e9, (0.0, at)
+        if path:
+            s.path, s.gaze.yaw = list(path), yaw
+        while now < secs and (s.path or not path):
+            b = s.step(now, DT, at, None, others(now, at), lambda a, z: None)
+            at = (at[0] + math.cos(b['yaw']) * b['push'] * 6 * DT, at[1] + math.sin(b['yaw']) * b['push'] * 6 * DT, 0.0)
+            out.append(at)
+            now += DT
+        return out
+
+    def test_who_stands_on_a_ledge_stays_on_it(self):
+        ledge = lambda p: abs(p[0]) < 1.1 and abs(p[1]) < 1.1
+
+        def round_about(now, at):
+            """Somebody comes and stands beside them, every twenty seconds on another side."""
+            a = 2.4 * int(now / 20)
+            return [(at[0] + 2 * math.cos(a), at[1] + 2 * math.sin(a), 0.0)]
+        off = 0
+        for kind in people.KINDS:
+            for seed in range(4):
+                self.assertTrue(all(map(ledge, self.goes(kind, seed, ledge, others=round_about))), (kind, seed))
+                off += not all(map(ledge, self.goes(kind, seed, None, others=round_about)))
+        self.assertGreater(off, 8, 'without the floor they walk off it')
+
+    def test_a_way_with_corners_on_a_narrow_bridge(self):
+        bridge = lambda p: -1.2 < p[0] < 13.2 and abs(p[1]) < 1.2 or 10.8 < p[0] < 13.2 and -1.2 < p[1] < 13.2
+        for kind in people.KINDS:
+            for yaw in (0.0, 1.6, math.pi):                      # (how they stand when they set off)
+                there = self.goes(kind, 1, bridge, [(12.0, 0.0, 0.0), (12.0, 12.0, 0.0)], 60.0, yaw=yaw)
+                self.assertTrue(all(map(bridge, there)), (kind, yaw))
+                self.assertLess(math.dist(there[-1], (12.0, 12.0, 0.0)), strollers.CLOSE + 0.1, 'and they get there')
+
+
 class Errands(unittest.TestCase):
     """Strangers on patrol."""
 
@@ -171,6 +211,8 @@ class Floors(unittest.TestCase):
         nm = navmesh.NavMesh([tile], bridge=4.0)
         self.assertTrue(any(nm.jump), 'the last one is a guess away')
         ground = strollers.Ground(nm, (1, 1, 0), random.Random(1))
+        self.assertTrue(ground.floor((1, 1, 0.2)))
+        self.assertFalse(ground.floor((-3, -3, 0)))
         self.assertEqual([p[0] for p in ground.places], [2.5, 7.5])
         self.assertIsNone(ground.spot((100, 100, 0), 10))
 

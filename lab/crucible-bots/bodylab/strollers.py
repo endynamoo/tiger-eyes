@@ -33,6 +33,7 @@ SMOOTH = 11.0, 3.2, 30.0                   # what the game's own loop makes of t
 WALKS_BY = 14.0                            # m: who walks by nearer than this may catch their eye
 CLOSE, MEET = 1.2, 4.5                     # m: a corner is passed; you have come up to somebody
 STUCK_S = 1.5
+ON_WAY, STEPS = 0.15, (0.5, 1.0)           # rad, m: who walks elsewhere than along their way, a turn, has floor so far ahead or stands
 AT_STANDS = 0.8                            # of the errands that are not to you lead to a vendor or a terminal
 AT_HUBS = 0.6                              # ... or, where none is known, to a place where people meet
 LEAST, BEYOND = 1.2, 1.0                   # m: how near one stands to a vendor; and how far past the reach, for the walking map ends before a counter does
@@ -52,12 +53,14 @@ def gait(aside):
 
 
 class Stroller:
-    def __init__(self, player, rng, now, spot, hubs=(), stands=None):
-        """player: people.Player. spot(near, reach): a place to go to about there, or None. hubs: where people meet. stands: Stands, the same for all."""
+    def __init__(self, player, rng, now, spot, hubs=(), stands=None, floor=None):
+        """player: people.Player. spot(near, reach): a place to go to about there, or None. hubs: where people meet. stands: Stands, the same for all.
+        floor(place): can one stand there? Without it nobody looks where they step when they walk a turn."""
         self.who, self.rng, self.spot, self.hubs, self.stands = player, rng, spot, list(hubs), stands
         self.stand, self.busy = None, 0.0                        # where they shop, or are on the way to; until when they look at it
         self.push, self.least, self.most, hops, self.company = WAYS[player.p.kind]
         self.hop_every = 60.0 / hops
+        self.floor = floor or (lambda at: True)
         self.path, self.gaze, self.past = [], gaze.Gaze(rng), {}      # past: where each of the others was a moment ago
         self.until = now + rng.uniform(0.5, 6.0)                 # (they don't all set off at once)
         self.hop_t = now + rng.expovariate(1.0 / self.hop_every)
@@ -157,7 +160,11 @@ class Stroller:
             push = eyes.steps(now) if not self.stand else 0.0
             if now >= self.until:
                 self.plan(now, me, you, others, route)
-        return {'yaw': eyes.turn(now, dt), 'push': push, 'jump': now < self.jump_until}
+        yaw = eyes.turn(now, dt)
+        if push and not (self.path and abs(wrap(eyes.want - yaw)) < ON_WAY) and self.floor(me) \
+                and not all(self.floor((me[0] + d * math.cos(yaw), me[1] + d * math.sin(yaw), me[2])) for d in STEPS):
+            push = 0.0                                            # (a turn is walked, but not over an edge: only their way is known to have floor)
+        return {'yaw': yaw, 'push': push, 'jump': now < self.jump_until}
 
     def sights(self, now, me, you, others, greets):
         """What there is to look at from where they stand: you while they greet you, whoever stands with them, who walks by."""
@@ -267,6 +274,10 @@ class Ground:
         xs, ys = [v[0] for v in poly], [v[1] for v in poly]
         return min(max(xs) - min(xs), max(ys) - min(ys)) >= least     # (room to stand, not the edge of something)
 
+    def floor(self, at):
+        """Is there floor at that place that can be walked to?"""
+        return any(i in self.on for i, _ in self.nm.locate_all(*at, 0.0, 4))
+
     def spot(self, near, reach):
         got = [p for p in self.places if math.dist(p, near) < reach]
         return self.rng.choice(got) if got else None
@@ -354,7 +365,7 @@ def main(secs, n):
     act.p.write(act.data, b'\x01')
     start = last = checked = told = time.time()
     came = brain._game_log()[2]
-    them, gone = {i: Stroller(who[i], rng, start, ground.spot, hubs, stands) for i in bots}, None
+    them, gone = {i: Stroller(who[i], rng, start, ground.spot, hubs, stands, ground.floor) for i in bots}, None
     try:
         while time.time() - start < secs:
             now = time.time()
