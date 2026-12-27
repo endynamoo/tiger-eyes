@@ -55,13 +55,29 @@ def spread(me, n, world, near=10.0, far=55.0, rng=random):
     import strollers
     ground = strollers.Ground(brain.game_nav(os.path.join(HERE, f'navmesh-{world}.json')).nm, tuple(me), rng)
     out = []
-    for apart in (6.0, 3.0, 0.0):
+    for apart in (6.0, 3.0, 0.5):                   # (the last: any other place, not the same one 0.3 m higher)
         left = [p for p in ground.places if near < math.dist(p, me) < far]
         rng.shuffle(left)
         for p in left:
             if len(out) < n and all(math.dist(p, q) > apart for q in out):
                 out.append([p[0], p[1], p[2] + 0.3])
-    return out
+    for p in sorted(ground.places, key=lambda p: math.dist(p, me)) if not out else ():      # nothing about you: the nearest there is
+        out.append([p[0], p[1], p[2] + 0.3])
+    return out[:n]
+
+
+def about(me, n, beside, world):
+    """n places on the walking map: `beside` of them next to you, the others spread about. When you stand off the map (on the ledge you landed on) those
+    come to the nearest floor that is on it, and where there are fewer places than people, some share one: nobody is put where there may be no floor."""
+    out = spread(me, n, world)
+    if not out:
+        raise OSError('the walking map has no floor for anybody')
+    try:
+        next_to_you = ring(me, beside, world) if beside else []
+    except OSError:
+        next_to_you = []
+        out.sort(key=lambda p: math.dist(p, me))
+    return (next_to_you + [out[k % len(out)] for k in range(n)])[:n]
 
 
 def ring(me, n, world, r=3.5):

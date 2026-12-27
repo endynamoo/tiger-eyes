@@ -1,14 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Tower's people (lab/crucible-bots/bodylab/strollers.py): how they walk, stop and greet. Offline, on a made-up floor."""
+import contextlib
+import io
+import json
 import math
+import os
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BODYLAB = Path(__file__).resolve().parents[1] / 'lab' / 'crucible-bots' / 'bodylab'
 sys.path.insert(0, str(BODYLAB))
 try:
+    import brain  # noqa: F401 (floorspot.py loads it when it needs it)
+    import floorspot
+    import matchbots
     import navmesh
     import people
     import strollers
@@ -139,6 +148,60 @@ class Floors(unittest.TestCase):
         ground = strollers.Ground(nm, (1, 1, 0), random.Random(1))
         self.assertEqual([p[0] for p in ground.places], [2.5, 7.5])
         self.assertIsNone(ground.spot((100, 100, 0), 10))
+
+
+class WhereTheyArePut(unittest.TestCase):
+    """floorspot.about on a map of a few fields, ten metres apart and joined by a strip."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        for module in (floorspot, matchbots):
+            patched = mock.patch.object(module, 'HERE', tmp.name)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def fields(self, n):
+        verts = [(x, y, 0) for k in range(n + 1) for x in (10 * k,) for y in (0, 10)]
+        polys = [(2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1) for k in range(n)]
+        (self.tmp / 'navmesh-w.json').write_text(json.dumps({'tiles': [{'tag': '1', 'layers': [{'verts': verts, 'polys': polys}]}], 'bridge': 0}), encoding='utf-8')
+        return lambda p: 0 <= p[0] <= 10 * n and 0 <= p[1] <= 10
+
+    def test_on_the_map_even_when_there_are_fewer_places_than_people(self):
+        for n in (2, 4, 12):
+            on = self.fields(n)
+            for me in ((5.0, 5.0, 0.0), (-9.0, 5.0, 0.0)):               # on it, and on a ledge beside it
+                put = floorspot.about(me, 11, 2, 'w')
+                self.assertEqual(len(put), 11)
+                self.assertTrue(all(map(on, put)), (n, me, put))
+
+    def test_two_of_them_come_with_you(self):
+        self.fields(12)
+        near = [math.dist(p[:2], (5, 5)) < 6 for p in floorspot.about((5.0, 5.0, 0.0), 11, 2, 'w')]
+        self.assertEqual(near[:2], [True, True])
+        self.assertFalse(any(near[2:]))
+        off = floorspot.about((-9.0, 5.0, 0.0), 11, 2, 'w')
+        self.assertEqual([p[0] for p in off[:2]], [5.0, 15.0], 'from the ledge: the nearest there are')
+
+    def social(self, **env):
+        ran = []
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, env), mock.patch.object(matchbots, 'ensure_mesh'), \
+                mock.patch.object(matchbots, 'end_leftovers'), mock.patch.object(matchbots, 'brains_running', return_value=False), mock.patch.object(matchbots, 'invite'), \
+                mock.patch.object(matchbots, 'say', ran.append), mock.patch.object(matchbots, 'py', side_effect=lambda *a, **k: (ran.append(a), (0, 'x'))[1]):
+            matchbots.one_social('w', 'Tower')
+        return ran
+
+    def test_no_more_strangers_than_asked_for(self):
+        for most, with_you, strangers in ((None, 2, 9), ('1', 1, 0), ('4', 2, 2), ('30', 2, 9), ('0', 0, 0)):
+            with mock.patch.dict(os.environ, {} if most is None else {'CB_MAX_BOTS': most}):
+                self.assertEqual(matchbots.strangers_for({}, with_you), strangers, (most, with_you))
+        self.assertEqual(matchbots.strangers_for({'patrol_strangers': 20}, 2), 9, 'brainsrun.py plays eleven')
+
+    def test_without_a_map_nobody_comes(self):
+        self.assertFalse([a for a in self.social() if isinstance(a, tuple)])
+        self.fields(3)
+        self.assertEqual([a[-1] for a in self.social(CB_MAX_BOTS='4') if isinstance(a, tuple)], ['bots:4', '4'])
 
 
 if __name__ == '__main__':
