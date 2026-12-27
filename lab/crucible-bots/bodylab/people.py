@@ -84,6 +84,7 @@ GUNS = {
 
 # The Guardian somebody plays: class, gender and race as the game numbers them, and one of their class's three subclasses (item hash). Who plays what is taste, not a
 # count of players: a few more Hunters among the sweats and the casuals, a few more Titans and Warlocks among the sherpas; genders and races are even.
+BARE = 0.5                       # so many leave the helmet off where the game's own "wear helmet" setting goes (our choice)
 CLASSES, GENDERS, RACES = ('Titan', 'Hunter', 'Warlock'), ('male', 'female'), ('Human', 'Awoken', 'Exo')
 CLASS_TASTE = {'grinder': (3, 3, 3), 'sherpa': (4, 3, 4), 'sweat': (3, 5, 3), 'casual': (3, 4, 3)}
 SUBCLASSES = (
@@ -111,6 +112,7 @@ def character(name, kind):
     out['cls'] = rng.choices(range(len(CLASSES)), CLASS_TASTE[kind])[0]
     out['gender'], out['race'] = rng.randrange(len(GENDERS)), rng.randrange(len(RACES))
     out['subclass'] = rng.choice(list(SUBCLASSES[out['cls']]))
+    out['bare'] = rng.random() < BARE                   # no helmet in the Tower: only then can anybody see a Human, an Awoken or an Exo
     return out
 
 

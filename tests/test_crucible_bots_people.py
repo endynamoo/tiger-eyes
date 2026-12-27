@@ -66,6 +66,8 @@ class Characters(unittest.TestCase):
                 self.assertEqual({c['subclass'] for c in theirs}, set(people.SUBCLASSES[cls]))
         hunters = {kind: sum(c['cls'] == 1 for c in some) for kind, some in many.items()}
         self.assertEqual(max(hunters, key=hunters.get), 'sweat')
+        bare = [people.character(name, kind)['bare'] for kind, names in people.NAMES.items() for name in names]
+        self.assertTrue(0.4 < sum(bare) / len(bare) < 0.6, 'half of them show who they are in the Tower')
         seen = {(c['cls'], c['gender'], c['race']) for kind, names in people.NAMES.items() for c in (people.character(name, kind) for name in names)}
         self.assertEqual(len(seen), 18)
 
