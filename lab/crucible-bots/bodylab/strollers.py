@@ -30,6 +30,7 @@ WAYS = {
     'casual': (0.55, 15.0, 70.0, 2.0, 0.4),
 }
 SMOOTH = 11.0, 3.2, 30.0                   # what the game's own loop makes of the views given here (hand.py)
+IN_TOWN = 110.0                            # m from you: as far as people shop
 WALKS_BY = 14.0                            # m: who walks by nearer than this may catch their eye
 CLOSE, MEET = 1.2, 4.5                     # m: a corner is passed; you have come up to somebody
 STUCK_S = 1.5
@@ -198,7 +199,7 @@ class Stands:
         area = you and min(self.stands, key=lambda s: math.dist(s['at'], you))['area']
         there, shops = [n for n, _ in self.at.values()], {}
         for n, s in enumerate(self.stands):
-            if you and (area is not None and s['area'] not in (None, area) or math.dist(s['at'], you) > (within or Errand.AWAY)):
+            if you and (area is not None and s['area'] not in (None, area) or math.dist(s['at'], you) > (within or IN_TOWN)):
                 continue
             if s['vendor'] != self.last.get(who):
                 shops.setdefault(s['vendor'], []).append((n, s, there.count(n)))
@@ -217,32 +218,111 @@ class Stands:
         return s, at
 
 
-class Errand:
-    """A stranger on patrol: they go somewhere, stay a moment, go somewhere else, and fight what they meet (the brain does that part). Not on your
-    heels, but in the part of the world that is loaded, which is round you."""
-    AWAY, ROUND = 110.0, 70.0        # m from you at most; a new errand is this near to them, or to you when they are far off
+class Fireteam:
+    """Strangers on patrol who play together, or one alone: one goal for all of them, in a part of the world where no other team is. They go somewhere, stay a moment,
+    go somewhere else, and fight what they meet (the brain does that part). Not on your heels, but in the part of the world that is loaded, which is round you.
 
-    def __init__(self, player, rng, spot):
-        self.who, self.rng, self.spot = player, rng, spot
-        _, least, most, _, _ = WAYS[player.p.kind]
-        self.least, self.most = least / 3.0, most / 3.0
-        self.to, self.since, self.until = None, 0.0, None
+    What they are out for is their leader's nature: a sweat looks for enemies nobody else has gone for, a grinder too, and gets about, a sherpa goes
+    where others fight, a casual sees the world."""
+    AWAY, ROUND = 150.0, 100.0       # m from you at most; a new goal is this near to them, or to you when they are far off
+    APART = 45.0                     # m between two teams' goals, where there is room for it
+    CLOSE, FORM = 11.0, 5.0          # m: who is further from the leader comes after them; to a place so near them
+    HUNTS = {'sweat': 0.8, 'grinder': 0.6, 'sherpa': 0.5, 'casual': 0.25}
 
-    def goal(self, now, me, you):
-        """Where they are going, or None while they stay where they are."""
+    def __init__(self, players, rng, spot, teams, foes=lambda: ()):
+        """players: {bot: people.Player}. spot(near, reach): a place on the floor there, or None. teams: all teams, this one is added. foes(): where enemies are."""
+        self.who, self.rng, self.spot, self.teams, self.foes = players, rng, spot, teams, foes
+        teams.append(self)
+        self.at = {}                                             # bot -> (when, where)
+        self.to, self.since, self.until, self.why = None, 0.0, None, 'came'
+        self.been, self.beside = [], {}
+
+    def leader(self, now):
+        """Who leads: of those who are up the one who knows best (a sherpa before all); None when nobody is."""
+        up = [i for i, (t, _) in self.at.items() if now - t < 3.0]
+        return max(up, key=lambda i: (self.who[i].p.kind == 'sherpa', self.who[i].p.skill, -i), default=None)
+
+    def place(self, now):
+        """Where they are, by their leader, or where they were going."""
+        lead = self.leader(now)
+        return self.at[lead][1] if lead is not None else self.to
+
+    def goal(self, i, now, me, you):
+        """Where bot i is going, or None while it stays where it is."""
+        self.at[i] = (now, tuple(me[:3]))
+        lead = self.leader(now)
+        if i == lead:
+            return self.lead(now, me, you)
+        with_, (when, to, by) = self.at[lead][1], self.beside.get(i, (0.0, None, None))
+        if math.dist(me[:2], with_[:2]) < (self.CLOSE if to is None else self.FORM + 1.0) and abs(me[2] - with_[2]) < 4.0:
+            self.beside.pop(i, None)
+            return None                                          # near enough
+        if to is None or math.dist(by[:2], with_[:2]) > self.FORM or now - when > 12.0:
+            to = self.spot(with_, self.FORM) or with_
+            self.beside[i] = (now, to, with_)
+        return to
+
+    def lead(self, now, me, you):
         lost = you is not None and math.dist(me[:2], you[:2]) > self.AWAY
         if self.to is not None:
             there = math.dist(me[:2], self.to[:2]) < 4.0 and abs(me[2] - self.to[2]) < 3.0
             wrong = you is not None and math.dist(self.to[:2], you[:2]) > self.AWAY
-            if not there and not wrong and now - self.since < 45.0:
+            if not there and not wrong and now - self.since < 60.0:
                 return self.to
-            self.to, self.until = None, now + (self.rng.uniform(self.least, self.most) if there else 0.5)
+            _, least, most, _, _ = WAYS[self.who[self.leader(now)].p.kind]
+            self.been = [*self.been, self.to][-5:]
+            self.to, self.until = None, now + (self.rng.uniform(least / 3.0, most / 3.0) if there else 0.5)
         if self.until is not None and now < self.until and not lost:
             return None
-        self.to, self.since, self.until = self.spot(you if lost else me, self.ROUND), now, now + 3.0
-        if self.to is not None and you is not None and math.dist(self.to[:2], you[:2]) > self.AWAY:
-            self.to = self.spot(you, self.ROUND)
+        self.to, self.since, self.until = self.next(now, me, you, lost), now, now + 3.0
         return self.to
+
+    def next(self, now, me, you, lost):
+        """The next goal: of some places the one furthest from where the other teams are and go, and from where they have just been."""
+        others = [p for t in self.teams if t is not self for p in (t.to, t.place(now)) if p]
+        ok = lambda p: p is not None and (you is None or math.dist(p[:2], you[:2]) <= self.AWAY)
+        free = lambda p: min([math.dist(p[:2], q[:2]) for q in others] + [2 * self.APART])
+        kind = self.who[self.leader(now)].p.kind
+        if self.rng.random() < self.HUNTS[kind]:
+            foes = [f for f in self.foes() if ok(f) and free(f) > self.APART]
+            if foes:
+                near = min(foes, key=lambda f: math.dist(f[:2], me[:2]) + 0.6 * self.rng.uniform(0.0, 60.0))
+                to = self.spot(near, 22.0)                       # (to where they are, not in among them: the rest is the brain's)
+                if ok(to):
+                    self.why = 'hunts'
+                    return to
+        some = [p for p in (self.spot(you if lost else me, self.ROUND) for _ in range(14)) if ok(p)] or [p for p in [you and self.spot(you, self.ROUND)] if ok(p)]
+        self.why = 'looks round'
+        return max(some, key=lambda p: min(free(p), 2 * self.APART) + 0.5 * min([math.dist(p[:2], q[:2]) for q in self.been] + [60.0]) + self.rng.uniform(0.0, 12.0),
+                   default=None)
+
+
+def fireteams(bots, rng, at=None):
+    """The bots in teams of three, two and one, as people come: [[bot, ...], ...]. at: {bot: where they are}: who is near each other goes together."""
+    left, out = list(bots), []
+    rng.shuffle(left)
+    while left:
+        first, n = left.pop(), rng.choices((3, 2, 1), (4, 3, 3))[0]
+        if at and first in at:
+            left.sort(key=lambda b: -math.dist(at[b], at[first]) if b in at else -1e9)
+        out.append(sorted([first, *(left.pop() for _ in range(min(n - 1, len(left))))]))
+    return out
+
+
+class Errand:
+    """One of a Fireteam, as the brain asks for it."""
+    AWAY = Fireteam.AWAY
+
+    def __init__(self, team, i):
+        self.team, self.i = team, i
+
+    def goal(self, now, me, you):
+        """Where they are going, or None while they stay where they are."""
+        return self.team.goal(self.i, now, me, you)
+
+    def back(self, now):
+        """Where they come back after a death: to their own."""
+        return self.team.place(now)
 
 
 class Ground:

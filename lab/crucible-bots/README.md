@@ -162,11 +162,15 @@ up to a minute), look round and go on: three at one vendor at most, one at a ter
 the Tower, the Reef and the Iron Temple; the Lighthouse has none. Left out: Xur, who is not always there, and one kiosk without a name. Without the file they meet at places picked
 at random. They only shop in the part of the Tower you are in. Checked offline against the Tower's walking map, not seen in the game yet.
 
-## Strangers on patrol (`strollers.Errand`)
+## Strangers on patrol (`strollers.Fireteam`)
 
-With `people` and `"pve_bots": true`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They have errands of their own
-within 110 m of you, fight what they meet, and come back somewhere else when they die, not beside you. The patrol's
-enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
+With `people` and `"pve_bots": true`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They come in fireteams of one,
+two or three, who stay together. Each team has goals of its own, by its leader's nature: a sweat looks for enemies nobody else has gone for, a casual sees the world, a sherpa
+goes where others fight. No two teams go to the same place where there is room (45 m apart), all within 150 m of you, and what one team has seen the others don't know. Whoever
+dies comes back to their own. The patrol's enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
+
+**Places that kill.** The game has zones in which one dies without a hit. Whoever dies of nothing that could be seen has shown the others the place: ways go round it, after a
+second death nobody steps in, and it is kept in `bodylab/falls-<world>.json`. Where you stand for some seconds and live, it is taken off again.
 
 You land on a ledge that is not on the walking map. While you stand off the map nobody is put beside you, but on the nearest floor that is on it: in a circle round you
 they fell off the cliff.

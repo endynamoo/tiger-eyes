@@ -127,41 +127,91 @@ class Strollers(unittest.TestCase):
             self.assertLess(sum(v > math.radians(12) for v in stood) / len(stood), 0.10, you)
 
 
-class Errands(unittest.TestCase):
-    """Strangers on patrol."""
+class Fireteams(unittest.TestCase):
+    """Strangers on patrol: in teams, each with a goal of its own."""
 
-    def patrol(self, kind, secs, you=lambda t: (0.0, 0.0, 0.0), stuck=False):
-        rng = random.Random(5)
+    def patrol(self, kinds, secs, you=lambda t: (0.0, 0.0, 0.0), stuck=False, foes=(), down=lambda i, t: False, seed=5):
+        """Teams of these kinds ([['sweat', 'casual'], ...]) on an endless field: [(time, {bot: place}, [each team's goal])], and the teams."""
+        rng, teams, at, out, errands, n = random.Random(seed), [], {}, [], {}, 3
         spot = lambda near, reach: (near[0] + rng.uniform(-reach, reach) * 0.7, near[1] + rng.uniform(-reach, reach) * 0.7, 0.0)
-        e, at, now, out = strollers.Errand(somebody(kind), random.Random(3), spot), (20.0, 0.0, 0.0), 1000.0, []
-        for _ in range(int(secs / 0.5)):
-            to = e.goal(now, at, you(now - 1000.0))
-            if to and not stuck:
-                d = math.dist(at[:2], to[:2])
-                at = tuple(a + (b - a) * min(1.0, 3.0 / max(d, 0.01)) for a, b in zip(at, to))
-            out.append((now, at, to))
-            now += 0.5
-        return out
+        for some in kinds:
+            team = strollers.Fireteam({n + k: somebody(kind, n + k) for k, kind in enumerate(some)}, rng, spot, teams, lambda: foes)
+            for i in team.who:
+                errands[i], at[i] = strollers.Errand(team, i), (rng.uniform(-30, 30), rng.uniform(-30, 30), 0.0)
+            n += len(some)
+        for k in range(int(secs / 0.5)):
+            now = 1000.0 + 0.5 * k
+            for i, e in errands.items():
+                if down(i, now - 1000.0):
+                    at[i] = None
+                    continue
+                at[i] = at[i] or e.back(now) or (0.0, 0.0, 0.0)
+                to = e.goal(now, at[i], you(now - 1000.0))
+                if to and not stuck:
+                    d = math.dist(at[i][:2], to[:2])
+                    at[i] = tuple(a + (b - a) * min(1.0, 3.0 / max(d, 0.01)) for a, b in zip(at[i], to))
+            out.append((now - 1000.0, dict(at), [t.to for t in teams]))
+        return out, teams
 
-    def test_they_get_about_and_stay_in_the_world_round_you(self):
-        for kind in people.KINDS:
-            out = self.patrol(kind, 300)
-            self.assertGreater(len({to for _, _, to in out if to}), 4, kind)
-            self.assertTrue(any(to is None for _, _, to in out), kind)
-            self.assertLess(max(math.hypot(*at[:2]) for _, at, _ in out), strollers.Errand.AWAY + 5, kind)
+    def test_a_team_stays_together_and_away_from_the_others(self):
+        out, teams = self.patrol([['sweat', 'grinder', 'casual'], ['casual', 'sherpa'], ['grinder', 'grinder', 'grinder'], ['casual']], 400)
+        inside, between = [], []
+        for t, at, _ in out:
+            if t > 90:
+                for team in teams:
+                    mine = [at[i] for i in team.who]
+                    inside += [math.dist(a, b) for a in mine for b in mine if a is not b]
+                    between += [math.dist(a, at[j]) for a in mine for other in teams if other is not team for j in other.who]
+        self.assertLess(sum(d > 25 for d in inside) / len(inside), 0.05)
+        self.assertLess(sum(d < 25 for d in between) / len(between), 0.10, 'they are not one crowd')
+        self.assertGreater(sum(between) / len(between), 70)
+
+    def test_each_has_goals_of_its_own_and_gets_about(self):
+        out, teams = self.patrol([['sweat'], ['casual', 'casual'], ['sherpa', 'grinder']], 400)
+        for k, team in enumerate(teams):
+            self.assertGreater(len({goals[k] for *_, goals in out if goals[k]}), 4)
+            self.assertTrue(any(goals[k] is None for *_, goals in out), 'they stay somewhere too')
+        self.assertLess(max(math.hypot(*p[:2]) for _, at, _ in out for p in at.values()), strollers.Fireteam.AWAY + 10)
+
+    def test_two_teams_do_not_hunt_the_same_enemies(self):
+        camps = ((90.0, 0.0, 0.0), (-90.0, 0.0, 0.0))
+        out, teams = self.patrol([['sweat', 'sweat'], ['sweat']], 300, foes=camps)
+        self.assertEqual({team.why for team in teams} & {'hunts'}, {'hunts'})
+        same = [a and b and math.dist(a, b) < 30 for *_, (a, b) in out]
+        self.assertLess(sum(map(bool, same)) / len(same), 0.05)
+        self.assertTrue(any(a and math.dist(a, c) < 25 for *_, (a, _) in out for c in camps))
+
+    def test_who_comes_back_comes_back_to_their_own_and_somebody_else_leads_meanwhile(self):
+        out, (team, _) = self.patrol([['sweat', 'casual'], ['grinder']], 200, down=lambda i, t: i == 3 and 60 < t < 75)
+        goals = {g[0] for t, _, g in out if 64 < t < 75}
+        self.assertTrue(goals, 'the other one goes on')
+        t, at, _ = next(o for o in out if o[0] >= 75.5)
+        self.assertLess(math.dist(at[3], at[4]), 8)
 
     def test_when_you_go_far_they_turn_up_there_too(self):
-        you = lambda t: (0.0, 0.0, 0.0) if t < 60 else (400.0, 0.0, 0.0)
-        out = self.patrol('casual', 200, you)
-        self.assertLess(math.dist(out[-1][1][:2], (400.0, 0.0)), strollers.Errand.AWAY + 5)
+        you = lambda t: (0.0, 0.0, 0.0) if t < 60 else (500.0, 0.0, 0.0)
+        out, _ = self.patrol([['casual', 'sweat']], 300, you)
+        self.assertLess(math.dist(out[-1][1][3][:2], (500.0, 0.0)), strollers.Fireteam.AWAY + 10)
 
     def test_what_cannot_be_reached_is_given_up(self):
-        self.assertGreater(len({to for _, _, to in self.patrol('sweat', 200, stuck=True) if to}), 2)
+        out, _ = self.patrol([['sweat']], 260, stuck=True)
+        self.assertGreater(len({g[0] for *_, g in out if g[0]}), 2)
 
     def test_nowhere_to_go(self):
-        e = strollers.Errand(somebody('grinder'), random.Random(1), lambda near, reach: None)
+        team = strollers.Fireteam({3: somebody('grinder')}, random.Random(1), lambda near, reach: None, [])
+        e = strollers.Errand(team, 3)
         self.assertIsNone(e.goal(1.0, (0, 0, 0), (0, 0, 0)))
-        self.assertIsNone(e.goal(2.0, (0, 0, 0), None))
+        self.assertIsNone(e.goal(9.0, (0, 0, 0), None))
+
+    def test_teams_of_one_to_three_who_stand_near_each_other(self):
+        at = {i: (100.0 * (i // 3), float(i), 0.0) for i in range(3, 12)}
+        sizes = set()
+        for seed in range(40):
+            teams = strollers.fireteams(range(3, 12), random.Random(seed), at)
+            self.assertEqual(sorted(i for t in teams for i in t), list(range(3, 12)))
+            sizes |= {len(t) for t in teams}
+        self.assertEqual(sizes, {1, 2, 3})
+        self.assertGreater(len(strollers.fireteams(range(3, 12), random.Random(1), at)), 2)
 
 
 class Floors(unittest.TestCase):
