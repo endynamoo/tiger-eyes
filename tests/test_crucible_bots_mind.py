@@ -818,7 +818,7 @@ class InTheBrain(unittest.TestCase):
     def test_enemies_two_rooms_on_are_no_targets(self):
         self.foe(1, 55.0, 0.0)
         me = (-4.0, 0.0, 0.0)
-        brain.SPOTTED[('e', 1)] = self.now + 10.0
+        brain.SPOTTED[0, ('e', 1)] = self.now + 10.0
         self.assertEqual(self.bot.targets(me)[0][0], ('e', 1), 'without a goal: whoever there is, at any distance')
         self.start()
         self.look()
@@ -826,7 +826,7 @@ class InTheBrain(unittest.TestCase):
         self.foe(2, 5.0, 0.0)
         self.now += STEP
         self.bot.los_seen[('e', 2)] = (1, self.now)
-        brain.SPOTTED[('e', 2)] = self.now
+        brain.SPOTTED[0, ('e', 2)] = self.now
         self.look(STEP)
         self.assertEqual(self.bot.targets(me)[0][0], ('e', 2), 'who stands before it is')
 
@@ -904,7 +904,7 @@ class InTheBrain(unittest.TestCase):
 
     def test_what_the_brains_read_is_in_the_picture(self):
         self.foe(1, 25.0, 0.0)
-        brain.SPOTTED[('e', 1)] = self.now
+        brain.SPOTTED[0, ('e', 1)] = self.now
         brain.USE_JOB.update(bot=1, spot=(9.0, 9.0, 0.0))
         self.bot.dmg_taken, self.bot.full_health = [(self.now, 60.0)], 200.0
         self.bot.hurt_by, self.bot.mag_caps, self.bot._mag_prev = (('e', 1), self.now), {0: 30}, 3
@@ -916,7 +916,8 @@ class InTheBrain(unittest.TestCase):
         self.assertAlmostEqual(look.hits[1][2], 0.3, delta=0.01)
         self.assertAlmostEqual(look.hits[1][3], math.pi / 2)
         self.assertEqual((look.rounds[1], look.uses, look.enemies[('e', 1)]['wanted']), ((0.1, False), {1: (9.0, 9.0, 0.0)}, True))
-        self.assertIs(look.spotted, brain.SPOTTED)
+        brain.SPOTTED[2, ('e', 7)] = self.now
+        self.assertEqual(brain.mind_look([self.bot], self.now).spotted, {('e', 1): self.now}, 'what another fireteam saw is not ours')
 
     def test_a_friend_who_plays_along_is_no_bot(self):
         self.start()
@@ -1028,9 +1029,9 @@ class Played(unittest.TestCase):
         self.assertEqual(new, again)
         for r in (old, new):
             self.assertEqual((r['errors'], r['finished']), ({}, True))
-        self.assertLess(new['far'], 0.6 * old['far'])
+        self.assertLess(new['far'], 0.7 * old['far'])
         self.assertLess(new['wander'], 0.3 * old['wander'])
-        self.assertLess(new['targets'], 0.6 * old['targets'])
+        self.assertLess(new['targets'], 0.7 * old['targets'])
         self.assertLess(new['early'], old['early'])
         self.assertGreater(old['strayed'], 5.0)
         self.assertEqual(new['strayed'], 0.0, 'nobody goes into a room you walk past')

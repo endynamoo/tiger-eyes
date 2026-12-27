@@ -626,7 +626,7 @@ def one_pve(world, kind, h):
     strangers = 0
     if kind == 'patrol' and PEOPLE and not shared:             # others who are out there, as on a server with people on it
         strangers = strangers_for(cfg, n)
-        env.update(CB_SPREAD='1', CB_WITH_YOU=str(n))
+        env.update(CB_SPREAD='1', CB_WITH_YOU=str(n), CB_FAR='40,140')
     invite(env, n + strangers, 'social' if strangers else 'pve', lambda i: 0, crew=n)      # (your fireteam is your crew)
     ensure_mesh(world, world)
     rec = None

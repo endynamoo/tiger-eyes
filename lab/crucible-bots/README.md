@@ -114,15 +114,27 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   after a bad run. Until then neither the lock-on nor the trigger works. The aim has an error of its own, which settles on a target. The medians are from
   five matches (56578, d1native on Windows, 27 Dec); all the numbers behind them are ours, not measurements of players.
 - **Name and guns.** The name goes into the record a bot joins with. The guns (`GUNS`) go into its gear list with the item tables' own stats and dyes, and the game's own
-  function makes the body's configuration from it (`phantom.build_own`). They have no perks yet, and armour, class and subclass are still yours. `CB_PEOPLE_GUNS=0`: your guns.
+  function makes the body's configuration from it (`phantom.build_own`). They have no perks yet. `CB_PEOPLE_GUNS=0`: your guns.
+- **Armour.** Five pieces and a shader (`looks.py`), drawn by the name's own seed out of pools for each class and kind: a sweat has an exotic of Year 3 with armour of the
+  Trials and the Iron Banner, a sherpa what drops in the raids, a grinder what the Vanguard, the factions and the strikes give, a casual whatever they picked up. Never
+  more than one exotic. The same name always wears the same; only where two in one place would look alike does the later one change (about two in a hundred, with 16 people
+  out of a thousand). `how_many` counts the looks in the pools: 1.2 to 65 million for each kind in each class. `CB_PEOPLE_LOOKS=0`:
+  your armour. Seen in the Tower: how a body comes by its armour was read in the code of 56578 (`phantom.py`, above `SHADER`), and the tests are offline.
+- **Their Guardian.** Class, gender, race, a face and one of the class's three subclasses belong to the name too (`people.character`; `people.py crew` says them). Who plays
+  what is taste, not a count of players: a few more Hunters among the sweats and the casuals, a few more Titans and Warlocks among the sherpas. The face is one of each part the
+  screen offers on which a Guardian is made, read from the running game; you see it where you go without a helmet yourself. They have the abilities of their subclass as its
+  grid starts out (`ps4/fixtures/56578/items/subclass-abilities.tsv`). It is all or nothing: where the game has no face, no abilities or not all five pieces of armour for
+  somebody, they stay of your class. `CB_PEOPLE_CLASSES=0`: everybody is what you are. `CB_PEOPLE_ABILITIES=0`: their own class, but only its jump and its sprint.
+  Not seen in the game yet. Offline the game's own two functions for this (56578, under Unicorn, with the tables from the packages, guns left out) made all 1,000 of them: the right
+  body and abilities, five models, and nothing read that is not loaded. How and why: `phantom.py`, above `TRANSLATE`.
 - **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
 - **Eyes.** They look at something (`gaze.py`): whoever stands with them, you when you come up, somebody who walks by, an enemy the game says they see. After a hit they look
   where it came from, once they have reacted, and walk on meanwhile. A glance goes back to where the body rests, a large turn is walked. Every view has a hand's speed, an aim too: half round to an enemy takes
-  a sweat three quarters of a second and a casual more than one, and whom they have just chosen they stay on for a moment. Before, they drew a new direction
+  a sweat 0.9 seconds and a casual 1.2, and whom they have just chosen they stay on for a moment. Before, they drew a new direction
   every moment and swung round to it, like a radar. `CB_EYES=0`: in fights and on patrol as before. Not in raids.
 - **Your crew.** A few of them come along wherever you go: beside you in strikes, missions, patrols and raids, on your side in the Crucible, and in the Tower they stay where
-  you are and come after you when you go on. `python bodylab/people.py crew` says who they are, `... crew NAME NAME` picks them (up to five), `crew none` leaves you alone and
+  you are and come after you when you go on. `python bodylab/people.py crew` says who they are, `... crew NAME NAME` picks them (up to five), with `crew none` others get their seats, and
   `crew auto` takes those you have played with most (that is where it starts; as long as you know nobody, five of different kinds). Where there are more seats than the
   fireteam's, `"crew": 2` in `mod.json` says how many come. Whoever was near you for a minute in the Tower remembers that too, as after a match.
 - `people` includes `keys`: the host scores each bot. For the score on the HUD the host has to give each bot a seat of its own (`MatchRegistry::seat_for`): without that they
@@ -186,7 +198,7 @@ when twice as many spawn points are known, or when you delete `bodylab/navmesh-<
 With `people` and `"pve_bots": true` in `mod.json` (it is off there), 15 of them (`"tower_people"`) are about in the Tower and the other social places. They walk to somewhere, stop, look round, and turn to you
 when you come up to them; a sweat runs and hops, a casual strolls. Only floor that is connected on foot to where you stand is used.
 Seen in the Tower (56578, d1native on Windows, 27 Dec): 16 with their names, walking about at 60 frames a second. 17 stood there for 12 s; with 18 the game ended itself
-(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they wear what you wear, and don't dance.
+(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they don't dance.
 
 **At the vendors** (`stands.py`). Most of their errands lead to a vendor, a vault or a kiosk. They stand in front of it, face it for a while (a sweat for seconds, a casual for
 up to a minute), look round and go on: three at one vendor at most, one at a terminal. Where these stand is read from your packages, some 20 seconds once for each world, and kept in
@@ -194,11 +206,16 @@ up to a minute), look round and go on: three at one vendor at most, one at a ter
 the Tower, the Reef and the Iron Temple; the Lighthouse has none. Left out: Xur, who is not always there, and one kiosk without a name. Without the file they meet at places picked
 at random. They only shop in the part of the Tower you are in. Checked offline against the Tower's walking map, not seen in the game yet.
 
-## Strangers on patrol (`strollers.Errand`)
+## Strangers on patrol (`strollers.Fireteam`)
 
-With `people` and `"pve_bots": true`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They have errands of their own
-within 110 m of you, fight what they meet, and come back somewhere else when they die, not beside you. The patrol's
-enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
+With `people` and `"pve_bots": true`, a patrol has nine others besides your fireteam (`"patrol_strangers"` in `mod.json`; `brainsrun.py` plays eleven bots in all). They come in fireteams of one,
+two or three, who stay together. Each team has goals of its own, by its leader's nature: a sweat looks for enemies nobody else has gone for, a casual sees the world, a sherpa
+goes where others fight. No two teams go to the same place where there is room (45 m apart), and what one team has seen the others don't know. Where
+you are is nothing to them: the world is theirs as far as the game has its floor loaded, and when you go on they stay. Whoever dies comes back to their own, or, when none of
+those is up, more than 60 m from you and only where enemies are: into a part of the world where nothing happens nobody follows you but your crew. The patrol's enemies come with the servers' `D1_AH_PUBLIC_AMBIENT=1`.
+
+**Places that kill.** The game has zones in which one dies without a hit. Whoever dies of nothing that could be seen has shown the others the place: ways go round it, after a
+second death nobody steps in, and it is kept in `bodylab/falls-<world>.json`. Where you stand for some seconds and live, it is taken off again.
 
 You land on a ledge that is not on the walking map. While you stand off the map nobody is put beside you, but on the nearest floor that is on it: in a circle round you
 they fell off the cliff.
@@ -414,7 +431,7 @@ Off unless you ask for them:
 
 | Setting | What it does |
 |---|---|
-| `CB_DAMAGE_TEAMS=1` | A new bot's damage goes out with its team, so its shots spare its own side. Unset: in the raid only; `0`: nowhere |
+| `CB_DAMAGE_TEAMS=1` | A new bot's damage goes out with its team, so its shots spare its own side. Unset: in raids, strikes and patrols; `0`: nowhere |
 | `CB_CRASHCATCH=1` | `crashcatch.py` keeps who called whom when the game ends (`_private/crashes`, the game's memory: it stays on your PC) |
 | `CB_AIMLOG=1` | What every bot's aim did with the game's own enemies (`_private/tmp/aimlog-*.csv.gz`) |
 
@@ -436,7 +453,8 @@ replans; one more than 40 points behind the front with no enemy seen for 10 s is
 `teacher.py`). They sprint when travelling, jump only where the path rises, and deploy their Ghost at an armed console.
 `routesim.py` runs `Brain.step()` offline against a mock wall, to compare changes without the game.
 
-How they fight the game's own enemies outside the raids (`brain.py`, `Brain.careful`; offline only so far, not seen in the game):
+How they fight the game's own enemies outside the raids (`brain.py`, `Brain.careful`). Seen in the game: that it reports an enemy's hits on a bot (36 read in two
+minutes on patrol, most by where they lie; 56578, d1native on Windows, 27 Dec). What the bots make of them has only been compared offline:
 
 - A hit by an enemy counts. Before, `run_team` dropped every damage event whose attacker is no player, so no bot knew that it was being shot.
 - With half its health gone since it was last left alone for 5 s a bot breaks off, whether it sees its target or not: away from who hit it
@@ -510,6 +528,7 @@ a row says otherwise.
 | `raid/bundletags.py`, `raid/raid_places.py`, `raid/point_sets.py`, `raid/nav_from_packages.py`, `raid/bundle_volumes.py` | Your own places, patrol ways and walking map out of your packages |
 | `bodylab/bodyops.c`, `bodylab/bodyops.py` | Writes into bodies, made by the game's own thread between two frames. The second carries the first compiled; `tests/test_crucible_bots_bodyops.py` runs both on a made-up world and compares |
 | `bodylab/gaze.py`, `bodylab/hand.c`, `bodylab/hand.py` | Where the bots look; and the last thing in each tick, which brings every view there at a person's speed, the lock-on's too |
+| `bodylab/objective.py` | What you are to do next and where, as your own screen has it: the objective's text, its marker's place, the next turn of the way. `watch 60` says every change |
 | `bodylab/yourprompts.py` | Only what you can use puts a prompt on your screen, not what a bot stands at. Put in with the first bot |
 | `bodylab/guardcac.py`, `bodylab/crashcatch.py` | A guard for a crash at an area change; who called whom when the game ends (`CB_CRASHCATCH=1`) |
 | `bodylab/floorspot.py` | Where the bots are put beside you: only where there is floor |

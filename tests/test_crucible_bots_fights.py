@@ -70,6 +70,13 @@ class Setting(unittest.TestCase):
         return self.bot.state, (c * fwd - s * side, s * fwd + c * side)
 
 
+class OwnSide(Setting):
+    def test_their_blasts_spare_their_own_where_no_players_are_fought(self):
+        for wish, only_enemies, raid, spared in (('', True, None, True), ('', False, None, False), ('', False, object(), True), ('0', True, None, False), ('1', False, None, True)):
+            with mock.patch.multiple(brain, DAMAGE_TEAMS=wish, PVE_ONLY=only_enemies, RAID=raid):
+                self.assertIs(brain.damage_teams(), spared, (wish, only_enemies, raid))
+
+
 class HitsFromEnemies(Setting):
     def read(self, ev, pending=None, damage=0.0):
         return brain.enemy_hit_on(*ev, pending, damage, {h: i for i, h in HANDLE.items()}, {0: (50.0, 0.0, 0.0), 1: (4.0, 0.0, 2.0), 2: None})
@@ -240,6 +247,27 @@ class NotAmongThem(Setting):
 
 
 class DeathLine(Setting):
+    def test_a_shot_from_nobody_on_the_list_is_run_from_too(self):
+        self.foe(7, (20.0, 0.0), True)
+        tgt = (('e', 7), [20.0, 0.0, 0.0])
+        self.assertEqual(self.bot.threats(self.me, tgt, self.now), [(20.0, 0.0, 0.0)])
+        with mock.patch.object(brain, 'thing_at', return_value=(3.0, 4.0, 60.0)), mock.patch.object(brain, 'who_is_it') as asked:
+            brain.hit_taken(self.bot, (1, 90.0, None, 'place'), 0x99, self.now, (0.0, 0.3, 1.0), self.me)
+            brain.hit_taken(self.bot, (1, 90.0, None, 'place'), 0x5007, self.now, (0.0, 0.3, 1.0), self.me)
+        self.assertEqual(asked.call_count, 1, 'who is on the list is no stranger')
+        self.assertEqual(self.bot.threats(self.me, tgt, self.now)[0], (3.0, 4.0, 60.0))
+        self.assertNotIn((3.0, 4.0, 60.0), self.bot.threats(self.me, tgt, self.now + 5.0))
+
+    def test_who_killed_it_is_said_even_when_the_shot_is_read_after_the_death(self):
+        self.foe(7, (20.0, 0.0))
+        self.assertIn('no hit came in', brain.killer_line(self.bot, self.me, self.now))
+        with mock.patch.object(brain, 'thing_at', side_effect=lambda g, h: {0x5007: (20.0, 0.0, 1.0), 0x99: (3.0, 4.0, 60.0)}.get(h)):
+            brain.hit_taken(self.bot, (1, 30.0, None, 'place'), 0x5007, self.now - 1.0)
+            brain.hit_taken(self.bot, (1, 900.0, None, 'place'), 0x99, self.now + 0.1)
+        line = brain.killer_line(self.bot, self.me, self.now)
+        self.assertIn('30 damage -1.0 s by 0x5007 (pack), 20 m off and +1 m up', line)
+        self.assertIn('900 damage +0.1 s by 0x99 (no enemy on the list), 5 m off and +60 m up at (3, 4, 60)', line)
+
     def test_what_it_says(self):
         self.foe(7, (11.0, 0.0), True)
         self.foe(8, (60.0, 0.0), False)

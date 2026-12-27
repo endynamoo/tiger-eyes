@@ -122,3 +122,27 @@ class TalentGridTests(unittest.TestCase):
     def test_real_grid_132_defaults_if_present(self):
         _, _, nodes = self.tg.read_grid(132)
         self.assertEqual(self.tg.abilities(132), self.tg.abilities(132, self.tg.default_active(nodes)))
+
+    @unittest.skipUnless(
+        os.environ.get("D1_ORACLE") and os.environ.get("D1_PKGDIR"),
+        "D1_ORACLE and D1_PKGDIR not set; subclass-abilities.tsv is not made again from the packages",
+    )
+    def test_the_committed_subclasses_are_what_the_packages_say(self):
+        committed = REPO / "ps4" / "fixtures" / "56578" / "items" / "subclass-abilities.tsv"
+        with tempfile.TemporaryDirectory() as tmp:
+            again = Path(tmp) / "again.tsv"
+            self.assertEqual(self.tg.export_subclasses(again), 12)
+            self.assertEqual(again.read_bytes(), committed.read_bytes())
+
+    def test_a_subclass_and_its_identity_synthetic(self):
+        tg = self.tg
+        root = bytearray(0x1D8)
+        struct.pack_into("<I", root, 0x1D0, 0x80A00002)
+        table = struct.pack("<QQQ", 0, 2, 0x10) + bytes(8) + struct.pack("<QQ", 2, 0) + struct.pack("<QII", 0, 0x80A00003, 0) + struct.pack("<QII", 0, 0x80A00004, 0)
+        definition = bytearray(0x80)
+        struct.pack_into("<Q", definition, 0x48, 0x20)
+        struct.pack_into("<I", definition, 0x68, 0xC0FFEE)
+        with patch.object(tg, "entry", lambda tag: {tg.CLIENT_ROOT: bytes(root), 0x80A00002: table, 0x80A00004: bytes(definition)}[tag]):
+            self.assertEqual(tg.identity(1), 0xC0FFEE)
+            with self.assertRaises(SystemExit):
+                tg.identity(2)
