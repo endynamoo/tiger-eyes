@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The bots go where you went (lab/crucible-bots/bodylab/footsteps.py), when their walking map knows no way. Offline, on made-up walks and maps."""
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -16,12 +17,28 @@ finally:
     sys.path.remove(str(BODYLAB))
 
 
-def walk(steps, *corners):
-    """Somebody walks from corner to corner, looked at every 0.3 m."""
+CLOCK = [100.0]
+
+
+def walk(steps, *corners, hz=20):
+    """Somebody walks from corner to corner at 6 m/s, looked at so often a second."""
     for a, b in zip(corners, corners[1:]):
-        n = max(1, int(footsteps.math.dist(a, b) / 0.3))
+        n = max(1, int(math.dist(a, b) / 6.0 * hz))
         for k in range(n + 1):
-            steps.add(tuple(a[c] + (b[c] - a[c]) * k / n for c in range(3)))
+            steps.add(tuple(a[c] + (b[c] - a[c]) * k / n for c in range(3)), CLOCK[0])
+            CLOCK[0] += 1 / hz
+
+
+def run_off(steps, deep, hz):
+    """Somebody runs along x and at x = 8 off something so deep, and on down there."""
+    x, z, fast = 0.0, float(deep), 0.0
+    while x < 40:
+        steps.add((x, 0.0, z), CLOCK[0])
+        CLOCK[0] += 1 / hz
+        x += 7 / hz
+        if x > 8 and z > 0:
+            fast += 10 / hz
+            z = max(0.0, z - fast / hz)
 
 
 class Walks(unittest.TestCase):
@@ -37,18 +54,44 @@ class Walks(unittest.TestCase):
         self.assertIsNone(s.way((1, 1, 5), (20, 18, 0)), 'a storey up')
 
     def test_a_drop_is_taken_down_only(self):
+        for hz in (10, 20, 30, 45, 60):
+            s = footsteps.Footsteps()
+            run_off(s, 2.3, hz)
+            self.assertIsNotNone(s.way((1, 0, 2.3), (19, 0, 0)), hz)
+            self.assertIsNone(s.way((19, 0, 0), (1, 0, 2.3)), hz)
+
+    def test_a_cliff_is_no_way(self):
+        for hz in (10, 20, 30, 45, 60):
+            for deep in (4, 5, 12, 30):
+                s = footsteps.Footsteps()
+                run_off(s, deep, hz)
+                self.assertIsNone(s.way((1, 0, deep), (38, 0, 0)), (hz, deep))
+                self.assertIsNone(s.way((38, 0, 0), (1, 0, deep)), (hz, deep))
+                self.assertIsNotNone(s.way((1, 0, deep), (6, 0, deep)), 'the way up there stays')
+                self.assertIsNotNone(s.way((28, 0, 0), (38, 0, 0)), 'and the one down there')
+
+    def test_stairs_both_ways(self):
         s = footsteps.Footsteps()
-        walk(s, (0, 0, 6), (10, 0, 6))
-        walk(s, (10.5, 0, 2), (20, 0, 2))
-        self.assertIsNotNone(s.way((1, 0, 6), (19, 0, 2)))
-        self.assertIsNone(s.way((19, 0, 2), (1, 0, 6)))
+        walk(s, (0, 0, 0), (5, 0, 0), (15, 0, 7), (20, 0, 7), (15, 0, 7), (5, 0, 0))
+        self.assertIsNotNone(s.way((1, 0, 0), (19, 0, 7)))
+        self.assertIsNotNone(s.way((19, 0, 7), (1, 0, 0)))
+
+    def test_round_and_round_a_room_is_one_circle(self):
+        s = footsteps.Footsteps()
+        for k in range(4000):
+            a = k * 0.16
+            s.add((5 * math.cos(a) + 0.3 * math.sin(a * 7.3), 5 * math.sin(a), 0.0), CLOCK[0])
+            CLOCK[0] += 0.133
+        self.assertLess(footsteps.length(s.way((5, 0, 0), (-5, 0, 0))), 25)
+        self.assertLess(len(s._net()[0]), 200, 'one circle, however often')
+        self.assertLessEqual(sum(map(len, s.walks)), footsteps.KEPT + footsteps.LONG)
 
     def test_a_respawn_is_no_step(self):
         s = footsteps.Footsteps()
         walk(s, (0, 0, 0), (10, 0, 0))
         walk(s, (100, 0, 0), (110, 0, 0))
         self.assertIsNone(s.way((1, 0, 0), (109, 0, 0)))
-        s.add(None)
+        s.add(None, CLOCK[0])
         walk(s, (110, 0, 0), (111, 0, 0))
         self.assertEqual(len(s.walks), 3)
 

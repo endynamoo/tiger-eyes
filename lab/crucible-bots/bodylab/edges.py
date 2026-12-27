@@ -60,9 +60,12 @@ class Falls:
         if not any(math.dist(edge, p) < 1.5 for p in self.edges):
             self.edges = [*self.edges, edge][-self.KEPT:]
             if self.path:
-                with open(self.path + '.new', 'w', encoding='utf-8') as f:
-                    json.dump({'edges': self.edges}, f, separators=(',', ':'))
-                os.replace(self.path + '.new', self.path)
+                try:
+                    with open(self.path + '.new', 'w', encoding='utf-8') as f:
+                        json.dump({'edges': self.edges}, f, separators=(',', ':'))
+                    os.replace(self.path + '.new', self.path)
+                except OSError:                      # (somebody else has it open: it is known for now, and written with the next one)
+                    pass
         return edge
 
     def ahead(self, at, way):
