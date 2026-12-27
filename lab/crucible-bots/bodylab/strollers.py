@@ -6,9 +6,11 @@
 
 Who they are comes from people.py (CB_PEOPLE), and with it how they do this: a sweat runs and hops from one errand to the next, a casual strolls and
 stands about, a sherpa stops where others are, and whoever knows you stays nearer to you. Their errands are places on the floor that can be
-walked to; where the vendors stand is not known here yet.
+walked to, most of them in front of a vendor, a vault or a kiosk (stands-<CB_MAP_KEY>.json, which stands.py reads from your packages): they face it
+for a while, and look round before they go. Without that file they meet at a few places with enough room.
 
 The numbers are ours, not measurements of players. Stroller itself reads and writes no game: it is told where everybody is and says what to press."""
+import json
 import math
 import os
 import random
@@ -28,7 +30,11 @@ WAYS = {
 TURN = math.radians(240)                   # a second, at most
 CLOSE, MEET = 1.2, 4.5                     # m: a corner is passed; you have come up to somebody
 STUCK_S = 1.5
-AT_HUBS = 0.6                              # of the errands that are not to you lead to a place where people meet
+AT_STANDS = 0.8                            # of the errands that are not to you lead to a vendor or a terminal
+AT_HUBS = 0.6                              # ... or, where none is known, to a place where people meet
+LEAST, BEYOND = 1.2, 1.0                   # m: how near one stands to a vendor; and how far past the reach, for the walking map ends before a counter does
+APART, THERE = 1.4, 0.4                    # m between two who shop; how exactly one goes to one's place
+ROOM = 3                                   # people at one vendor at a time; one at a terminal
 
 
 def wrap(a):
@@ -36,9 +42,10 @@ def wrap(a):
 
 
 class Stroller:
-    def __init__(self, player, rng, now, spot, hubs=()):
-        """player: people.Player. spot(near, reach): a place to go to about there, or None. hubs: where people meet."""
-        self.who, self.rng, self.spot, self.hubs = player, rng, spot, list(hubs)
+    def __init__(self, player, rng, now, spot, hubs=(), stands=None):
+        """player: people.Player. spot(near, reach): a place to go to about there, or None. hubs: where people meet. stands: Stands, the same for all."""
+        self.who, self.rng, self.spot, self.hubs, self.stands = player, rng, spot, list(hubs), stands
+        self.stand, self.busy = None, 0.0                        # where they shop, or are on the way to; until when they look at it
         self.push, self.least, self.most, hops, self.company = WAYS[player.p.kind]
         self.hop_every = 60.0 / hops
         self.path, self.yaw, self.look, self.look_t = [], None, None, 0.0
@@ -48,21 +55,38 @@ class Stroller:
         self.met, self.greet = False, None                       # greet: (from, to), when they look at you
 
     def plan(self, now, me, you, others, route):
-        """A new errand: near you as often as they care to be, where people meet, where somebody stands, or anywhere."""
-        r = self.rng.random()
+        """A new errand: near you as often as they care to be, to a stand or where people meet, where somebody stands, or anywhere."""
+        r, to = self.rng.random(), None
+        self.go()
         if you and r < 0.5 * self.who.near:
             about, reach = you, 18.0
+        elif self.stands and self.rng.random() < AT_STANDS and (got := self.stands.visit(self, me, you, others)):
+            self.stand, to = got
         elif self.hubs and self.rng.random() < AT_HUBS:
             about, reach = self.rng.choice(self.hubs), 5.0
         elif others and self.rng.random() < self.company:
             about, reach = self.rng.choice(others), 5.0
         else:
             about, reach = me, 60.0
-        to = self.spot(about, reach)
+        to = to or self.spot(about, reach)
         self.path = (to and route(me, to)) or []
         self.moved, self.tries = (now, me), 0
         if not self.path:
+            self.go()
             self.until = now + self.rng.uniform(1.0, 4.0)
+
+    def go(self):
+        """Their place at a stand is free again."""
+        if self.stands and self.stand:
+            self.stands.leave(self)
+        self.stand = None
+
+    def stop(self, now):
+        """They are where they wanted to be."""
+        self.path, stay = [], self.rng.uniform(self.least, self.most)
+        self.until = now + stay
+        if self.stand:
+            self.busy = now + stay * self.rng.uniform(0.6, 0.95)
 
     def step(self, now, dt, me, you, others, route):
         """What to press now: {'yaw', 'push', 'jump'}. me, you, others: (x, y, z)."""
@@ -75,25 +99,33 @@ class Stroller:
             self.greet = (seen, seen + self.rng.uniform(2.0, 6.0), self.rng.random() < 0.3 + 0.5 * self.who.p.bond)
         self.met = near
         if self.path:
-            while self.path and math.dist(me[:2], self.path[0][:2]) < CLOSE:
+            while self.path and math.dist(me[:2], self.path[0][:2]) < (THERE if self.stand and len(self.path) == 1 else CLOSE):
                 self.path.pop(0)
             if not self.path:
-                self.until = now + self.rng.uniform(self.least, self.most)
+                self.stop(now)
         if self.path:
             to = self.path[0]
+            left = math.dist(me[:2], self.path[-1][:2]) if self.stand else 99.0
+            last = left < 2.5                                     # (no running or hopping up to a counter)
             want = math.atan2(to[1] - me[1], to[0] - me[0])
-            push = self.push if abs(wrap(want - self.yaw)) < 0.9 else 0.0
-            if now >= self.hop_t:
+            push = (min(self.push, 0.5) if last else self.push) if abs(wrap(want - self.yaw)) < 0.9 else 0.0
+            if now >= self.hop_t and not last:
                 self.jump_until, self.hop_t = now + 0.15, now + self.rng.expovariate(1.0 / self.hop_every)
             if self.moved is None or math.dist(me[:2], self.moved[1][:2]) > 0.5:
                 if self.moved:
                     self.walked += math.dist(me[:2], self.moved[1][:2])
                 self.moved = (now, me)
+            elif now - self.moved[0] > STUCK_S and left < 1.5:    # somebody is in the way: near enough
+                self.stop(now)
+                push = 0.0
             elif now - self.moved[0] > STUCK_S:                   # something is in the way: over it, and then somewhere else
                 self.tries += 1
                 self.jump_until, self.moved = now + 0.3, (now, me)
                 if self.tries >= 3:
                     self.path, self.until = [], now + self.rng.uniform(0.5, 2.0)
+                    self.go()
+        elif self.stand and now < self.busy:                      # (with a vendor's screen open nobody sees you)
+            want = math.atan2(self.stand['at'][1] - me[1], self.stand['at'][0] - me[0])
         elif near and self.greet and self.greet[0] <= now < self.greet[1]:
             want = math.atan2(you[1] - me[1], you[0] - me[0])
             if self.greet[2]:
@@ -112,6 +144,46 @@ class Stroller:
                 self.plan(now, me, you, others, route)
         self.yaw = wrap(self.yaw + max(-TURN * dt, min(TURN * dt, wrap(want - self.yaw))))
         return {'yaw': self.yaw, 'push': push, 'jump': now < self.jump_until}
+
+
+class Stands:
+    """The vendors, vaults and kiosks that can be walked up to, and who is at which: they don't go to the same one twice in a row, rather
+    to where fewer are, and rather to one near you and near them. Who needs what from whom is not known here."""
+
+    def __init__(self, stands, before, rng):
+        """stands: stands.py's. before(stand): where people can stand at it."""
+        self.rng, self.at, self.last = rng, {}, {}               # at: who -> (which stand, where)
+        self.stands = [s for s in ({**s, 'floor': before(s)} for s in stands) if s['floor']]
+
+    def __len__(self):
+        return len(self.stands)
+
+    def leave(self, who):
+        self.at.pop(who, None)
+
+    def visit(self, who, me, you, people):
+        """(a stand, a place in front of it that nobody has), or None. Only in the area you are in (the one whose stands you are nearest to): whether the floor of
+        the others is loaded then is not known."""
+        area = you and min(self.stands, key=lambda s: math.dist(s['at'], you))['area']
+        there, shops = [n for n, _ in self.at.values()], {}
+        for n, s in enumerate(self.stands):
+            if you and (area is not None and s['area'] not in (None, area) or math.dist(s['at'], you) > Errand.AWAY):
+                continue
+            if s['vendor'] != self.last.get(who):
+                shops.setdefault(s['vendor'], []).append((n, s, there.count(n)))
+        shops = [some for some in shops.values() if any(k < (1 if s['terminal'] else ROOM) for _, s, k in some)]
+        if not shops:
+            return None
+        far = lambda some, p: 1.0 + min(math.dist(s['at'], p) for _, s, _ in some) / 20.0
+        some = self.rng.choices(shops, [1.0 / far(some, me) / far(some, you or me) / (1.0 + sum(k for _, _, k in some) / len(some)) for some in shops])[0]
+        n, s, _ = self.rng.choice([x for x in some if x[2] < (1 if x[1]['terminal'] else ROOM)])
+        busy = [at for _, at in self.at.values()] + list(people) + ([you] if you else [])
+        free = [p for p in s['floor'] if all(math.dist(p, q) >= APART for q in busy)]
+        if not free:
+            return None
+        at = self.rng.choice(free)
+        self.at[who], self.last[who] = (n, at), s['vendor']
+        return s, at
 
 
 class Errand:
@@ -156,6 +228,7 @@ class Ground:
                 if way[0] not in seen:
                     seen.add(way[0])
                     todo.append(way[0])
+        self.on = seen
         self.places = [tuple(float(v) for v in nm.cent[i]) for i in sorted(seen) if self.wide(nm.polys[i])]
 
     @staticmethod
@@ -168,7 +241,7 @@ class Ground:
         return self.rng.choice(got) if got else None
 
     def hubs(self, you, n=4, near=6.0, far=38.0, apart=13.0):
-        """Where people meet: a few places round where you came in, each with room for some. Where the vendors stand is not known here."""
+        """Where people meet when nobody knows of a stand here: a few places round where you came in, each with room for some."""
         room = [p for p in self.places if near < math.dist(p, you) < far and abs(p[2] - you[2]) < 4.0]
         self.rng.shuffle(room)
         out = []
@@ -177,11 +250,39 @@ class Ground:
                 out.append(p)
         return out
 
+    def before(self, stand):
+        """Where people stand who use a stand: on the floor in front of it, or as far round as it can be used from where the front is a table. Not further off
+        than its reach, but when a counter keeps them away, right before that."""
+        (x, y, z), got = stand['at'], []
+        for k in range(-11, 13):
+            off = math.radians(15 * k)
+            if abs(off) > stand['angle'] / 2 + 0.01:
+                continue
+            for step in range(int((stand['reach'] + BEYOND - LEAST) / 0.3 + 0.01) + 1):
+                d = LEAST + 0.3 * step
+                on = self.nm.locate_all(x + d * math.cos(stand['yaw'] + off), y + d * math.sin(stand['yaw'] + off), z, 0.0, 4)
+                got += [(abs(off), d, at) for i, at in on if i in self.on][:1]
+        for wide in (60, 110, 180):
+            here = [(d, at) for off, d, at in got if off <= math.radians(wide) + 0.01]
+            if here:
+                most = max(stand['reach'], min(d for d, _ in here) + 0.6)
+                return [at for d, at in here if d <= most]
+        return []
+
     def route(self, a, b):
         try:
             return [tuple(float(v) for v in p) for p in self.nm.route(a, b).points[1:]]
         except Exception:  # noqa: BLE001 (navmesh.NoRoute, or somebody in the air)
             return None
+
+
+def known(key):
+    """The stands of a world as stands.py wrote them; [] without them."""
+    try:
+        with open(os.path.join(HERE, f'stands-{key}.json'), encoding='utf-8') as f:
+            return [s for s in json.load(f)['stands'] if len(s['at']) == 3 and s['reach'] > 0]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def press(b, hop=JUMP):
@@ -209,8 +310,12 @@ def main(secs, n):
         return 1
     ground = Ground(nm, tuple(here[0][0][:3]), rng)
     say(f'strollers: {len(ground.places)} places to go to; ' + ', '.join(f'{who[i].p.name} ({who[i].p.kind})' for i in bots))
-    hubs = ground.hubs(tuple(here[0][0][:3]))
-    say('strollers: they meet at ' + ', '.join('(%.0f, %.0f)' % p[:2] for p in hubs))
+    stands, hubs = Stands(known(os.environ['CB_MAP_KEY']), ground.before, rng), []
+    if stands:
+        say('strollers: they go to ' + ', '.join(sorted({s['name'] for s in stands.stands})))
+    else:
+        hubs = ground.hubs(tuple(here[0][0][:3]))
+        say('strollers: no vendors are known here; they meet at ' + ', '.join('(%.0f, %.0f)' % p[:2] for p in hubs))
     act = actions.Actions(game, bots)
     for i in bots:
         act.set(i, [(0x70, 0.0)])
@@ -218,7 +323,7 @@ def main(secs, n):
     act.p.write(act.data, b'\x01')
     start = last = checked = told = time.time()
     came = brain._game_log()[2]
-    them, gone = {i: Stroller(who[i], rng, start, ground.spot, hubs) for i in bots}, None
+    them, gone = {i: Stroller(who[i], rng, start, ground.spot, hubs, stands) for i in bots}, None
     try:
         while time.time() - start < secs:
             now = time.time()
@@ -243,7 +348,8 @@ def main(secs, n):
                     gone = None
             if now - told > 30.0:
                 told = now
-                say('strollers: ' + '; '.join(f'{who[i].p.name} {"walks" if them[i].path else "stands"}, {them[i].walked:.0f} m so far' for i in bots))
+                say('strollers: ' + '; '.join(f'{who[i].p.name} {"walks" if them[i].path else "stands"}' + (f' ({them[i].stand["name"]})' if them[i].stand else '')
+                                              + f', {them[i].walked:.0f} m so far' for i in bots))
             time.sleep(max(0.0, 1.0 / HZ - (time.time() - now)))
     except OSError as e:
         say(f'strollers: the game does not answer ({e})')

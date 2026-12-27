@@ -12,6 +12,7 @@ where Guardians are known to stand: yours now, and the spawn points the bots hav
 
 It needs what a session has: d1-oracle and d1-world-geometry (D1_SERVER_BIN, else the running session's), the game (d1paths), and for a level
 Node and unpack.mjs (D1_NODE, D1_UNPACKER; d1-native-run.py names its release's). GAME DATA: what it writes stays on your PC (.gitignore)."""
+import contextlib
 import importlib.util
 import json
 import os
@@ -25,6 +26,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
 SETUP = os.path.join(REPO, 'tools', 'ps4_setup')
+TOOLS = os.path.join(REPO, 'lab', 'script-runner', 'tools')
 WORLDS = os.path.join(REPO, 'ps4', 'fixtures', '56578', 'worlds', 'worlds.tsv')
 GUESS = 25.0             # m. (The Devils' Lair, 27 Dec: 14 m round a wall that a guess led into; 570 m round a doorway the level has a surface in)
 MIN_PIECES = 50          # fewer polygons than this are a leftover, not a map (Crucible maps with 9 and 19)
@@ -72,16 +74,21 @@ def package_folders():
     return [p for p in (os.path.join(d, 'packages') for d in (game, game + '-UPDATE', game + '-patch')) if os.path.isdir(p)][:2]
 
 
-def pieces(folders, dest, wanted_class):
-    """The tags of that class in a destination's newest packages."""
-    newest = {}
+def newest(folders, dest):
+    """A destination's own packages, the newest file of each: [(package id, path)]."""
+    found = {}
     for folder in folders:
         for name in os.listdir(folder):
             got = of_destination(name, dest)
-            if got and got[1] >= newest.get(got[0], (-1,))[0]:
-                newest[got[0]] = (got[1], os.path.join(folder, name))
+            if got and got[1] >= found.get(got[0], (-1,))[0]:
+                found[got[0]] = (got[1], os.path.join(folder, name))
+    return [(pid, path) for pid, (_, path) in sorted(found.items())]
+
+
+def pieces(folders, dest, wanted_class):
+    """The tags of that class in a destination's newest packages."""
     out = []
-    for pid, (_, path) in sorted(newest.items()):
+    for pid, path in newest(folders, dest):
         with open(path, 'rb') as f:
             count, at = struct.unpack_from('<II', f.read(0x110), 0xB4)
             f.seek(at)
@@ -107,29 +114,38 @@ def program(name):
     return str(d1paths.server_bin() / exe)
 
 
+@contextlib.contextmanager
+def reader(folders):
+    """The game's packages, to read tags from (bundlexport.py's Oracle) while the block runs."""
+    for folder in (SETUP, TOOLS):
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
+    from bundlexport import Oracle
+    import d1paths
+    with tempfile.TemporaryDirectory() as tmp:
+        oracle = Oracle(program('d1-oracle'), os.pathsep.join(folders), str(d1paths.eboot()), tmp)
+        try:
+            yield oracle
+        finally:
+            oracle.p.kill()
+            oracle.p.wait()
+
+
 def games_own(dest, folders):
     """The game's own map of a destination, or None when there is none worth the name."""
     nav = _module('d1nav', 'd1-navmesh.py')
-    sys.path.insert(0, os.path.join(REPO, 'lab', 'script-runner', 'tools'))
-    from bundlexport import Oracle
-    import d1paths
     tags = pieces(folders, dest, nav.NAV_CLASS)
     if not tags:
         return None
     tiles = []
-    with tempfile.TemporaryDirectory() as tmp:
-        oracle = Oracle(program('d1-oracle'), os.pathsep.join(folders), str(d1paths.eboot()), tmp)
-        try:
-            for tag in tags:
-                body = oracle.tag(tag)
-                layers = nav.decode_tag(body) if body else []
-                if layers and layers[0]['polys']:
-                    first = layers[0]
-                    tiles.append({'tag': f'{tag:08x}', 'layers': [{'origin': first['origin'], 'max': first['max'], 'verts': first['verts'], 'polys': first['polys'],
-                                  'links': [{k: lk[k] for k in ('src', 'dst', 'a', 'b')} for lk in first.get('links') or ()]}]})
-        finally:
-            oracle.p.kill()
-            oracle.p.wait()
+    with reader(folders) as oracle:
+        for tag in tags:
+            body = oracle.tag(tag)
+            layers = nav.decode_tag(body) if body else []
+            if layers and layers[0]['polys']:
+                first = layers[0]
+                tiles.append({'tag': f'{tag:08x}', 'layers': [{'origin': first['origin'], 'max': first['max'], 'verts': first['verts'], 'polys': first['polys'],
+                              'links': [{k: lk[k] for k in ('src', 'dst', 'a', 'b')} for lk in first.get('links') or ()]}]})
     if sum(len(t['layers'][0]['polys']) for t in tiles) < MIN_PIECES:
         return None
     return {'tiles': tiles, 'complete': True, 'made': 'the game'}
