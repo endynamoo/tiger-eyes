@@ -5,10 +5,12 @@ import random
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BODYLAB = Path(__file__).resolve().parents[1] / 'lab' / 'crucible-bots' / 'bodylab'
 sys.path.insert(0, str(BODYLAB))
 try:
+    import brain
     import gaze
 finally:
     sys.path.remove(str(BODYLAB))
@@ -102,6 +104,77 @@ class Eyes(unittest.TestCase):
             now += 0.15
         self.assertLess(max(views), 126)
         self.assertGreater(views[6], 110)
+
+
+class InTheBrain(unittest.TestCase):
+    """brain.Brain.look_about: the view turns, the walk goes on as it was."""
+
+    def setUp(self):
+        for name, value in (('POSES', {}), ('ENEMIES', {}), ('RAID', None), ('SC', {})):
+            p = mock.patch.object(brain, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.b = brain.Brain(None, 1, None, {})
+        self.b.yaw, self.b._aims, self.b.eyes = 0.0, (False, False), gaze.Gaze(random.Random(1), 0.0)
+        self.now = 100.0
+
+    def walk(self, secs, yaw=0.0, push=1.0, side=0.0):
+        """Steps with the same order to walk: [(view, direction it really walks, how fast, sprint)], in degrees."""
+        out = []
+        for _ in range(int(secs * 30)):
+            mv = {0x08: yaw, 0x20: push, 0x24: side * self.b.strafe_sign, 0x38: 1}
+            self.b.look_about(ME, mv, 0, self.now)
+            f, s = mv[0x20], mv[0x24] * self.b.strafe_sign
+            out.append((math.degrees(mv[0x08]), math.degrees(gaze.wrap(mv[0x08] + math.atan2(s, f))), math.hypot(f, s), mv[0x38]))
+            self.now += 1 / 30
+        return out
+
+    def test_a_hit_from_behind_is_looked_at_while_it_walks_on(self):
+        self.walk(1.0)
+        self.b.hit_from(self.now, ME, place(160, 25))
+        out = self.walk(1.5)
+        self.assertGreater(max(v for v, *_ in out), 150)
+        for _, way, fast, _ in out:
+            self.assertAlmostEqual(way, 0.0, delta=0.01)
+            self.assertAlmostEqual(fast, 1.0, places=6)
+        self.assertEqual({sprint for v, *_, sprint in out if v > 60}, {0}, 'nobody sprints backwards')
+
+    def test_without_anything_it_looks_where_it_goes(self):
+        out = self.walk(30.0)
+        self.assertLess(max(abs(v) for v, *_ in out), 6.0)
+
+    def test_who_aims_is_left_alone(self):
+        self.walk(1.0)
+        self.b.hit_from(self.now, ME, place(160, 25))
+        self.b._aims = (True, True)
+        self.assertEqual({v for v, *_ in self.walk(1.0, yaw=math.radians(20))}, {math.degrees(math.radians(20))})
+        self.assertFalse(self.b.eyes_on)
+
+    def test_in_a_raid_and_switched_off_too(self):
+        for name, value in (('RAID', mock.Mock(on=True)), ('EYES', False)):
+            with mock.patch.object(brain, name, value):
+                self.b.hit_from(self.now, ME, place(160, 25))
+                self.assertEqual({v for v, *_ in self.walk(1.0)}, {0.0}, name)
+
+    def test_an_enemy_it_sees_is_looked_at_and_one_behind_a_wall_is_not(self):
+        brain.ENEMIES['e'] = {'pos': place(60, 20)}
+        for seen, least, most in ((1, 50, 70), (0, -6, 6)):
+            self.b.eyes = gaze.Gaze(random.Random(1), 0.0)
+            out = []
+            for _ in range(60):
+                self.b.los_seen['e'] = (seen, self.now)
+                out += self.walk(1 / 30)
+            self.assertTrue(least < max(out)[0] < most, (seen, max(out)))
+
+    def test_a_hit_says_where_from(self):
+        """By where the enemy is, or, not knowing that, by the side of the body it lies on."""
+        self.b.hit_from = mock.Mock()
+        with mock.patch.object(self.b, 'careful', return_value=True):
+            brain.hit_taken(self.b, (1, 10.0, None, 'place'), 7, self.now, (0.0, 0.3, 1.0), ME)
+            self.assertAlmostEqual(math.degrees(math.atan2(*self.b.hit_from.call_args[0][2][1::-1])), 90)
+            brain.ENEMIES['e'] = {'pos': (-9.0, 0.0, 0.0), 'th': 7}
+            brain.hit_taken(self.b, (1, 10.0, None, 'place'), 7, self.now, (0.0, 0.3, 1.0), ME)
+            self.assertEqual(self.b.hit_from.call_args[0][2], (-9.0, 0.0, 0.0))
 
 
 if __name__ == '__main__':
