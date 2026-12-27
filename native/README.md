@@ -417,6 +417,7 @@ What to know:
 | variable | default | |
 |---|---|---|
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
+| `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. Menus have the same shape then |
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |

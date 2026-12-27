@@ -299,8 +299,26 @@ static void test_off(void) {
     assert(!d1_vr_look(0, &ref, 0, 0.01f, 1, &l) && !d1_vr_flip(1));
 }
 
+static void test_eye_size(void) {
+    static const struct { const char *vr, *eye; u32 w, h; } t[] = {
+        {"2", "2688x2880", 2688, 2880}, {"2", "2700x2890", 2688, 2880}, {"2", "", 0, 0}, {"2", "0", 0, 0}, {"2", "2880", 0, 0}, {"2", "2688x2880p", 0, 0},
+        {"2", "4096x4096", 0, 0}, {"2", "640x480", 0, 0}, {"1", "2688x2880", 0, 0}, {"0", "2688x2880", 0, 0}};
+    const char* was = getenv("D1_VR");
+    char keep[8] = "";
+    if (was) snprintf(keep, sizeof keep, "%s", was);
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+        u32 w = 0, h = 0;
+        env("D1_VR", t[i].vr);
+        env("D1_VR_EYE", t[i].eye);
+        assert(d1_vr_eye_size(&w, &h) == (t[i].w != 0) && w == t[i].w && h == t[i].h);
+    }
+    env("D1_VR_EYE", "");
+    env("D1_VR", keep);
+}
+
 int main(void) {
     d1_vr_source(headset_eyes);
+    test_eye_size();
     test_off();
     test_geometry();
     test_pairs();

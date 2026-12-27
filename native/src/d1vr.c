@@ -100,6 +100,20 @@ int d1_vr_wanted(void) {
     const char* e = getenv("D1_VR");
     return e && !strcmp(e, "2");
 }
+// D1_VR_EYE=<width>x<height>: the size of an eye's picture, in the sixteens the game's tiled targets come in.
+int d1_vr_eye_size(u32* w, u32* h) {
+    const char* e = getenv("D1_VR_EYE");
+    if (!d1_vr_wanted() || !e || !*e || !strcmp(e, "0")) return 0;
+    unsigned x = 0, y = 0;
+    char rest = 0;
+    if (sscanf(e, "%ux%u%c", &x, &y, &rest) != 2 || x < 1280 || x > 4096 || y < 1080 || y > 4096 || (u64)x * y > 3840u * 2400u) {
+        d1_log("[vr] D1_VR_EYE=%s: a size such as 2688x2880 is needed, with no more in it than 3840x2400", e);
+        return 0;
+    }
+    *w = x & ~15u;
+    *h = y & ~15u;
+    return 1;
+}
 void d1_vr_ready(int clock) {
     if (!d1_vr_wanted()) return;
     atomic_store(&g_clock_ok, clock);

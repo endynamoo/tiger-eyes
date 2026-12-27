@@ -15,6 +15,7 @@ typedef int (*D1VrSource)(D1VrHead* out);
 void d1_vr_source(D1VrSource head);
 
 int d1_vr_wanted(void);        // D1_VR=2
+int d1_vr_eye_size(u32* w, u32* h);  // D1_VR_EYE: the size of an eye's picture, for the game to draw at. 0: none asked for
 void d1_vr_ready(int clock);   // the hooks are in; clock: time can be held between the eyes
 int d1_vr_on(void);            // wanted, and the hooks are in
 
