@@ -387,6 +387,8 @@ def add_bot(game, say, index=None, at=None):
         index = next((i for i in range(1, SEATS) if not used >> i & 1), None)
     if index is None or not 0 < index <= MOST:
         raise OSError(f'no more than {MOST} bots: the game does not stand more players')
+    import yourprompts
+    yourprompts.install(game, say)
     rec, src, _ = build_record(game, salt=index)
     if add_live(game, index, rec, say) == 0xFFFFFFFF:      # (and nobody to dress: that would write past the players' table)
         raise OSError('the game has no room for another player')
