@@ -17,6 +17,8 @@ kept the target in front) and prefers what worked (epsilon-greedy), saved to bod
 """
 import json, math, os, random, re, struct, time
 import actions
+import edges
+import footsteps
 import gamelog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -521,6 +523,51 @@ class Brain:
         f_ = ROUTE_PROG[0]
         lo_, hi_ = max(0, f_ - 15), min(len(STRIKE_ROUTE), f_ + 16)
         return min(range(lo_, hi_), key=lambda k_: math.dist(pos[:3], STRIKE_ROUTE[k_][:3]))
+
+    def on_way(self, me, now):
+        """Is it on a way over the map (or your footsteps), which may lead down, or across a gap?"""
+        pu_ = getattr(self, 'path_used', None)
+        rp_ = getattr(self, 'nav_path' if pu_ and pu_[0] == 'nav' else 'navt_path', None)
+        return bool(rp_) and pu_ is not None and now - pu_[1] < 1.0 and math.dist(rp_[0][:2], me[:2]) < 6.0
+
+    def edge_guard(self, me, over, flags, now):
+        """Nobody runs, slides or hops off a cliff: what the game's rays say of the ground where this move leads, sideways and backwards too, and
+        where somebody fell to their death before (edges.py). A way over the map that leads down is left alone. Gives the buttons back."""
+        if not RAY_CLIFF or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
+            return flags
+        mv_ = dict(over)
+        sg_ = getattr(self, 'strafe_sign', 1.0) or 1.0
+        f_, s_ = mv_.get(0x20, 0.0), mv_.get(0x24, 0.0) * sg_
+        mag_ = math.hypot(f_, s_)
+        if mag_ < 0.05:
+            return flags
+        yaw_ = mv_.get(0x08, self.yaw)
+        way_ = wrap(yaw_ + math.atan2(s_, f_))
+        self.edge_dir = (math.cos(way_), math.sin(way_), now)          # (ray_tick asks about the ground there)
+        if self.on_way(me, now):
+            self.edge_since = None
+            return flags
+        seen_ = getattr(self, 'ground_ahead', None)
+        drops_ = seen_[1] if seen_ and now - seen_[0] < 0.4 and abs(wrap(seen_[2] - way_)) < 0.7 else (0.0, 0.0)
+        v_ = 0.0
+        if len(self.trail) > 3:
+            t0_, p0_ = self.trail[max(0, len(self.trail) - 10)]
+            v_ = math.dist(p0_, me[:2]) / max(0.05, now - t0_)
+        what_ = edges.look(drops_, v_, FALLS[0] is not None and FALLS[0].ahead(me, self.edge_dir))
+        if what_ == 'go':
+            self.edge_since = None
+            return flags
+        SC['edge_' + what_] = SC.get('edge_' + what_, 0) + 1
+        push_ = {'slow': min(1.0, 0.45 / mag_), 'stop': 0.0, 'back': -0.7 / mag_}[what_]
+        over += [(0x20, f_ * push_), (0x24, s_ * push_ / sg_), (0x38, int(mv_.get(0x38, 0)) & ~1)]
+        if what_ != 'slow':
+            if getattr(self, 'edge_since', None) is None:
+                self.edge_since = now
+            elif now - self.edge_since > 0.8 and now >= self.unstick_until:        # not to stand there: another way, or the open side
+                self.unstick_until, self.unstick_yaw, self.want_ring = now + 1.0, wrap(way_ + math.pi), now
+                self.route_forced_until, self.navt_at, self.nav_at = now + 6.0, 0.0, 0.0
+                self.edge_since = None
+        return flags & ~(JUMP | JUMP2)
 
     def pit_guard(self, me, over, flags, now):
         """In a raid nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only stops who runs
@@ -2983,6 +3030,12 @@ class Brain:
             SC['pit_guard_err'] = SC.get('pit_guard_err', 0) + 1
             if SC['pit_guard_err'] == 1:
                 SAY(f'brains: the guard against pits failed: {e_!r}')
+        try:
+            flags = self.edge_guard(me, over, flags, now)
+        except Exception as e_:  # noqa: BLE001
+            SC['edge_guard_err'] = SC.get('edge_guard_err', 0) + 1
+            if SC['edge_guard_err'] == 1:
+                SAY(f'brains: the guard against edges failed: {e_!r}')
         over.append((0x04, base_flags | flags))
         mv_ = dict(over)
         self._last_move = (mv_.get(0x20, 0.0), mv_.get(0x24, 0.0))
@@ -4762,16 +4815,43 @@ class GameNav:
     def path(self, a, b, limit=None):
         # the no-go circles in force (the laser mesh) are blockers for the planner (navmesh BLOCKER_COST)
         av_ = [(hx_, hy_, r_ + HAZARD_PAD + 0.5) for hx_, hy_, r_ in hazard_active()]
+        if FALLS[0] is not None:
+            av_ += FALLS[0].avoid(a)
         for _ in range(2):
             try:
-                return self.straightened([list(q) for q in self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_).points])
+                r_ = self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_)
+                walked_ = self.walked(a, b, av_) if r_.length > 1.5 * math.dist(a[:2], b[:2]) + 10.0 else None
+                if walked_ and r_.length > 1.5 * (footsteps.length(walked_) + math.dist(walked_[-1][:2], b[:2])) + 10.0:
+                    return walked_
+                return self.straightened([list(q) for q in r_.points])
             except self.NoRoute:
+                walked_ = self.walked(a, b, av_)
+                if walked_:
+                    return walked_
                 try:
                     if not self.let_down(a):
                         return None
                 except (TypeError, ValueError, IndexError):
                     return None
         return None
+
+    def walked(self, a, b, avoid=()):
+        """Where you went yourself, for when the map knows no way or only a long one: to b, or as far toward it as you are; from beside your
+        steps too, over the map to them first. None: that is no help."""
+        s_ = STEPS[0]
+        if s_ is None:
+            return None
+        got_ = s_.way(a, b) or s_.toward(a, b)
+        for p_ in () if got_ else s_.beside(a):
+            on_ = s_.way(p_, b) or s_.toward(p_, b)
+            try:
+                r_ = on_ and self.nm.route(tuple(a[:3]), p_, avoid=avoid)
+            except self.NoRoute:
+                continue
+            if on_ and r_.length < 2.0 * math.dist(a[:2], p_[:2]) + 5.0:
+                got_ = [*r_.points, *on_[1:]]
+                break
+        return [list(q) for q in got_] if got_ else None
 
     def straightened(self, pts):
         """The way goes through the middles of
@@ -4848,6 +4928,28 @@ NAV = None
 NAV_WATCH = {'proc': None, 'last': 0.0, 'far_since': None, 'scans': 0, 'polys': None, 'nogain_at': None, 'scan_at': None}
 
 
+FALLS = [None]          # edges.Falls of this world
+STEPS = [None]          # footsteps.Footsteps of this world, where the bots follow you
+
+
+def steps_watch(now):
+    if not FOLLOW:
+        return
+    if STEPS[0] is None:
+        STEPS[0], STEPS_AT[0] = footsteps.Footsteps(os.path.join(HERE, f'walked-{MAP_KEY}.json')), now
+    you_ = POSES.get(0)
+    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None)
+    if now - STEPS_AT[0] > 5.0:
+        STEPS_AT[0] = now
+        try:
+            STEPS[0].save()
+        except OSError:
+            pass
+
+
+STEPS_AT = [0.0]
+
+
 def nav_mended(now, say):
     """Take the map again when it was mended while you play (navmaps.py --mend, which leaves it built)."""
     global NAV
@@ -4870,6 +4972,7 @@ def nav_mended(now, say):
 
 def nav_watch(now, say):
     global NAV
+    steps_watch(now)
     nav_mended(now, say)
     if not isinstance(NAV, GameNav) or MAP_KEY == 'default' or NAV.complete:
         return
@@ -5280,6 +5383,10 @@ def register_down(i, now, last_pose, poses, bots, say):
     """A bot went down: remember where, and send the nearest living teammate (within REVIVE_REACH) to revive it."""
     if COACH is not None and now - RUN_T0[0] >= 20.0:      # the coach counts every death (called once per death)
         COACH.on_death(i, now, last_pose.get(i))
+    if FALLS[0] is not None:
+        edge_ = FALLS[0].died(i)
+        if edge_:
+            say(f'brains: bot {i} fell to its death from {edge_}: everybody keeps away from there now ({len(FALLS[0].edges)} such places)')
     if not REVIVE_MODE or i in BOT_DOWN or FOLLOW or now - RUN_T0[0] < 20.0:     # not the start-of-run spread (each bot is dropped once)
         return
     p_ = last_pose.get(i)
@@ -5333,6 +5440,8 @@ def ray_tick(act, brains, poses, now):
                 ds_ = [round(r_[3] * 1.2, 2) if r_[0] else None for r_ in rr_[:3]]
                 ds_.append(round(rr_[3][3] * 5.0 - 1.0, 2) if rr_[3][0] else None)    # floor 1.5 m ahead: m below feet
                 b_.ray_ahead = (now, ds_)
+            elif kind_ == 'ground':
+                b_.ground_ahead = (now, tuple(round(r_[3] * 8.0 - 1.0, 2) if r_[0] else None for r_ in rr_), b_.edge_asked)
             elif kind_ == 'shot':
                 r_ = rr_[0]
                 b_.shot_ray = (now, bool(r_[0]), r_[4] if r_[0] else None, round(r_[3], 2) if r_[0] else None)
@@ -5381,6 +5490,15 @@ def ray_tick(act, brains, poses, now):
     if usual_:
         RAYQ['usual'] = now
     rays, items_ = [], []
+    for b_ in (brains if usual_ else ()):                 # the ground first, for everybody: with many bots there is not room for all they ask
+        me_, ed_ = poses.get(b_.i), getattr(b_, 'edge_dir', None)
+        if me_ is None or ed_ is None or now - ed_[2] > 0.3:
+            continue
+        for far_ in edges.PROBES:
+            x_, y_ = me_[0] + far_ * ed_[0], me_[1] + far_ * ed_[1]
+            rays.append(((x_, y_, me_[2] + 1.0), (x_, y_, me_[2] - 7.0)))
+        b_.edge_asked = math.atan2(ed_[1], ed_[0])
+        items_.append((b_, 'ground', len(edges.PROBES)))
     for b_ in (brains if usual_ else ()):
         me_ = poses.get(b_.i)
         if me_ is None:
@@ -6024,6 +6142,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 f'{" (your place)" if k0_ is not None else ""}')
         except OSError:
             pass
+    FALLS[0] = edges.Falls(os.path.join(HERE, f'falls-{MAP_KEY}.json'))
     BRAINS[:] = brains                      # 16 Dec 10:30: teammates' state for target choice (cover a revive)
     # (BOT-DESIGN.md layer 2): the teacher watches every bot on a strike route (teacher.py)
     global TEACHER
@@ -7183,6 +7302,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     dead_since.setdefault(b.i, now)
                     continue
                 if alive:
+                    if FALLS[0] is not None:
+                        FALLS[0].see(b.i, now, alive[0])
                     if b.i in dead_since:
                         say(f'brains: bot {b.i} has a body again after {now - dead_since[b.i]:.1f} s')
                     if b.i in BOT_DOWN and not BOT_DOWN[b.i].get('done'):

@@ -99,13 +99,17 @@ and the `crucible-bot-join` / `crucible-bot-report` control lines only do someth
 This is a lab tool: every bot lives inside your one client, so a match simulates a 6v6 rather than exercising
 Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would test that, later.
 
-## In strikes and missions: the walking map
+## In strikes and missions: the walking map and your footsteps
 
 - **The game's own map.** `navmaps.py` reads it from your packages for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps.
 - **The ways between its parts.** The game's enemies stay in their areas, so its map ends at doorways. `navmaps.py --mend` finds the ways there from the level's
   geometry (`walkmap.py`): once for each world, about two minutes, behind the game while you play. The bots take the better map when it is done. A guess over a gap
   is left for where a known way is 25 m longer.
 - **A map from the level**, where the game has none (most Crucible maps): `walkmap.py` makes one from the places you and the bots are known to stand.
+- **Your footsteps** (`footsteps.py`). Where the map has no way, or only a long detour, bots who follow you go where you went. Kept in `bodylab/walked-<world>.json`.
+- **Edges** (`edges.py`). Before each move the bots ask the game for the ground one step and a sprint's length ahead, whichever way they move. With none there they slow
+  down, stop, or push back, and don't hop. A way over the map that leads down is left alone. Whoever falls to their death anyway has shown the others the place: it is kept in
+  `bodylab/falls-<world>.json`, nobody walks toward it again, and ways are found round it.
 
 Known gap: some levels hold surfaces the game does not show and one walks through (in The Devils' Lair one closes a door and a staircase). What marks them is not
 found; a part without a texture is left out, that one has one.
@@ -414,6 +418,7 @@ a row says otherwise.
 | `bodylab/brainsrun.py` | Runs a match on an open game |
 | `bodylab/goto.py`, `bodylab/shot.py`, `bodylab/noafk.py` | Positions, window screenshots, the inactivity kick |
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
+| `bodylab/footsteps.py`, `bodylab/edges.py` | Where you walked; not walking off cliffs |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
 | `bodylab/navmaps.py`, `bodylab/walkmap.py`, `bodylab/navmesh.py` | Walking maps from your packages, from the level, and routes on them |
 | `bodylab/navscan.py` | The nav-data memory scan, where the packages give nothing |
