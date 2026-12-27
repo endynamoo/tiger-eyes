@@ -574,13 +574,15 @@ class Brain:
         return flags & ~(JUMP | JUMP2)
 
     def pit_guard(self, me, over, flags, now):
-        """In a raid nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only stops who runs
-        forward). The move turns along the edge, or stops; a way that leads down
-        or across, and a jump, are left alone."""
+        """In a raid, a strike or on patrol nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only
+        stops who runs forward). The move turns along the edge, or stops; a way that leads down or across, or where you have walked beside the map,
+        and a jump, are left alone. (Patrol, 27 Dec: you stand on a ledge off the map; who wanted to you, or to an enemy, and had no way went straight
+        ahead, into the ravine between.)"""
         nm_ = getattr(NAV, 'nm', None)
-        if nm_ is None or not PIT_GUARD or RAID is None or not RAID.on or flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
+        raid_ = RAID is not None and RAID.on
+        if nm_ is None or not PIT_GUARD or not (raid_ or PVE and PVE_ONLY) or raid_ and flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
             return
-        if (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
+        if raid_ and (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
             return
         mv_ = dict(over)
         sg_ = getattr(self, 'strafe_sign', 1.0)
@@ -635,7 +637,7 @@ class Brain:
                 if gap_ > 2.4:
                     return False
             return True
-        if floor_(way_) or to_ is not None and crack_():
+        if to_ is not None and beside_(to_[0], to_[1]) > 0.5 or floor_(way_) or to_ is not None and crack_():       # (the first: over your footsteps)
             self._pit_ok = (now, way_)
             return
         SC['pit_guard'] = SC.get('pit_guard', 0) + 1
