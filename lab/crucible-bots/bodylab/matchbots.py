@@ -774,9 +774,10 @@ def main():
     team_gap = cfg.get('team_gap', False) and not solo_on and os.environ.get('CB_NO_TEAM_GAP') != '1'
     team_gap_after = float(cfg.get('team_gap_after_s', 20))     # only if the refusal line is not seen first
     say('matchbots: watching for Crucible matches' + (f' and {", ".join(sorted(pve_kinds))} activities' if pve_on else ''))
-    if PEOPLE and cfg.get('friends') and not once and FRIENDS[0] is None:
+    wish = lambda what: cfg.get(what) if os.environ.get('CB_' + what.upper()) is None else os.environ['CB_' + what.upper()] == '1'      # CB_FRIENDS=1, for one run
+    if PEOPLE and wish('friends') and not once and FRIENDS[0] is None:
         import friends
-        orbit = friends.in_the_game(say, shad_log, lambda: GAME['client']) if cfg.get('friends_in_orbit') else None
+        orbit = friends.in_the_game(say, shad_log, lambda: GAME['client']) if wish('friends_in_orbit') else None
         FRIENDS[0] = friends.run(say, orbit=orbit)
     last = None
     follow = {}
