@@ -5,7 +5,7 @@ game is not running. NOT a model of Destiny. Every number of the fight below (he
 back) is ours, picked so that a bot that stands among a pack dies in several seconds. What it leaves out:
   heights, jumps, edges and falls; armour (--health: how much a bot has); cover lower than a wall; enemies that walk, charge, throw grenades or call for more;
   grenades, supers, melee and heavy weapons of the bots; you, who stands at the start and does nothing; revives;
-  and above all: here every hit on a bot is reported. Whether the game reports an enemy's hit on a bot is not known from any log yet.
+  and above all: here every hit on a bot is reported. The game reports an enemy's hits on a bot too (patrol, 27 Dec); whether all of them, nobody has counted.
 So: fewer deaths here says that the choices do what they are meant to do, not how many fewer there will be in the game.
 
   python3 fightsim.py [--careful 0|1] [--brain PATH] [--runs 6] [--secs 60] [--bots 6] [--seed 1]

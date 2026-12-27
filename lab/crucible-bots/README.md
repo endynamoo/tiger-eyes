@@ -404,7 +404,8 @@ replans; one more than 40 points behind the front with no enemy seen for 10 s is
 `teacher.py`). They sprint when travelling, jump only where the path rises, and deploy their Ghost at an armed console.
 `routesim.py` runs `Brain.step()` offline against a mock wall, to compare changes without the game.
 
-How they fight the game's own enemies outside the raids (`brain.py`, `Brain.careful`; offline only so far, not seen in the game):
+How they fight the game's own enemies outside the raids (`brain.py`, `Brain.careful`). Seen in the game: that it reports an enemy's hits on a bot (36 read in two
+minutes on patrol, most by where they lie; 56578, d1native on Windows, 27 Dec). What the bots make of them has only been compared offline:
 
 - A hit by an enemy counts. Before, `run_team` dropped every damage event whose attacker is no player, so no bot knew that it was being shot.
 - With half its health gone since it was last left alone for 5 s a bot breaks off, whether it sees its target or not: away from who hit it
