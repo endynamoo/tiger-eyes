@@ -70,6 +70,13 @@ class Setting(unittest.TestCase):
         return self.bot.state, (c * fwd - s * side, s * fwd + c * side)
 
 
+class OwnSide(Setting):
+    def test_their_blasts_spare_their_own_where_no_players_are_fought(self):
+        for wish, only_enemies, raid, spared in (('', True, None, True), ('', False, None, False), ('', False, object(), True), ('0', True, None, False), ('1', False, None, True)):
+            with mock.patch.multiple(brain, DAMAGE_TEAMS=wish, PVE_ONLY=only_enemies, RAID=raid):
+                self.assertIs(brain.damage_teams(), spared, (wish, only_enemies, raid))
+
+
 class HitsFromEnemies(Setting):
     def read(self, ev, pending=None, damage=0.0):
         return brain.enemy_hit_on(*ev, pending, damage, {h: i for i, h in HANDLE.items()}, {0: (50.0, 0.0, 0.0), 1: (4.0, 0.0, 2.0), 2: None})
