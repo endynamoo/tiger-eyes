@@ -175,6 +175,29 @@ their own), not in arenas, not in the Crucible. Offline only so far, not seen in
 `mindsim.py` plays it offline: you walk through rooms by a script, stop, fight, go down, and one spot kills without being seen; with and without, the same dice each time. Its
 numbers compare two ways to behave and are no forecast. They stay with you, so they kill less far ahead of you, and you take more of the hits.
 
+## Your friends list (`friends.py`)
+
+Twelve of them are in the game's own roster, as friends: on or off, doing something, and you invite them with the game's own "Invite to Fireteam". **Not seen in the
+game yet**: the servers' and the tools' tests are offline.
+
+1. **Turn it on** in two places, both off by default: `"friends": true` in `mod.json` (with `people`), and `D1_BOT_FRIENDS=<a file, for example friends.json in
+   %LOCALAPPDATA%\matchmaking-bots>` for the responder, which needs `D1_MP=1`. `D1_ROSTER_ACTIVITY=1` lets their Player Details page name what they do.
+2. **Who.** Your crew, up to five people you have played with, and new ones for the rest; kept in `friend-list.json` beside `people.json`. Your crew is on when you are, the others by
+   their own hours. In between they are in orbit, in the Tower, on patrol, in a strike, in a raid or in the Crucible, by what their kind likes.
+3. **Asked.** They answer after some seconds, later when they have a match to finish. Whether they come depends on their kind, on how often you have played together, on what they
+   are doing, and on how long they are still on. Your crew nearly always comes. `bodylab/matchbots.txt` says what they said; the game shows nothing of a no, as it does with
+   people.
+4. **With you.** They are in the platform's session of your fireteam, and their roster card has your fireteam's number, by which the game tells who belongs to you (how the roster
+   shows that is not known). In the next activity they are the first bots beside you, ahead of
+   your crew. They stay until their evening is over, and never go in the middle of something. `python bodylab/friends.py leave NAME` (or `all`) sends them home, `... come NAME`
+   brings them without an invitation, and without words it lists everybody.
+5. **In the orbit's roster.** The game fills "Fireteam" there from its own session, which no server can write to. `"friends_in_orbit": true` puts them on that list
+   in the game's memory (`together.py orbit`) and takes them off as soon as you leave orbit. Off, and not tried in a running game: the list and what the roster reads of it
+   were run offline with the game's own code (`tests/test_crucible_bots_together.py`), a launch was not.
+
+They exist on your PC only. The responder refuses the setting unless every address it listens on is this machine's loopback and nothing about it is a hosted set's, and it drops
+them for good before it answers a second player. The tool does nothing unless the live session's `server.env` names the file.
+
 ## In strikes and missions: the walking map and your footsteps
 
 - **The game's own map.** `navmaps.py` reads it from your packages for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps.
@@ -546,6 +569,7 @@ a row says otherwise.
 | `bodylab/footsteps.py`, `bodylab/edges.py` | Where you walked; not walking off cliffs |
 | `bodylab/strollers.py` | The people in the Tower and the strangers on patrol |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
+| `bodylab/friends.py` | Your friends list: who is on, what they do, whether they come |
 | `bodylab/navmaps.py`, `bodylab/walkmap.py`, `bodylab/navmesh.py` | Walking maps from your packages, from the level, and routes on them |
 | `bodylab/navscan.py` | The nav-data memory scan, where the packages give nothing |
 | `bodylab/guard*.py` | Crash guards (code caves) for client crashes seen in bot sessions |
