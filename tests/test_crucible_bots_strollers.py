@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -215,6 +216,63 @@ class Floors(unittest.TestCase):
         self.assertFalse(ground.floor((-3, -3, 0)))
         self.assertEqual([p[0] for p in ground.places], [2.5, 7.5])
         self.assertIsNone(ground.spot((100, 100, 0), 10))
+
+
+class TheRun(unittest.TestCase):
+    """strollers.main in a made-up game, on a clock that does not wait."""
+
+    def run_it(self, secs, gone, state=lambda now: 'activity:in_world'):
+        """{who: when they were last told to walk}, and what was said. gone(i, now): has that one just died?"""
+        import actions
+        now, last = [1000.0], {}
+
+        def pose(game, i):
+            if gone(i, now[0] - 1000.0):
+                raise OSError('stale object handle')
+            return [2.0 + 3 * i, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]
+
+        class Hook:
+            data, p, hand = 0, mock.Mock(), None
+
+            def __init__(self, game, index):
+                pass
+
+            def set(self, i, words):
+                last[i] = now[0] - 1000.0
+
+            def install(self):
+                pass
+            off = uninstall = install
+        verts, polys = [], []
+        for x in range(0, 60, 4):
+            for y in range(0, 12, 4):
+                polys.append(tuple(range(len(verts), len(verts) + 4)))
+                verts += [(x, y, 0.0), (x + 4, y, 0.0), (x + 4, y + 4, 0.0), (x, y + 4, 0.0)]
+        nm = navmesh.NavMesh([navmesh.Tile('t', verts, polys)])
+        clock = types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + max(s, 0.001)), strftime=lambda form: '')
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as said, mock.patch.object(strollers, 'time', clock), \
+                mock.patch.dict(sys.modules, lab=types.SimpleNamespace(Game=lambda: None)), mock.patch.object(sys, 'path', list(sys.path)), \
+                mock.patch.dict(os.environ, CB_MAP_KEY='x'), mock.patch.object(people, 'home', return_value=os.path.join(tmp, 'people.json')), \
+                mock.patch.object(actions, 'pose', pose), mock.patch.object(actions, 'Actions', Hook), \
+                mock.patch.object(brain, 'game_nav', return_value=types.SimpleNamespace(nm=nm)), \
+                mock.patch.object(brain, '_game_log', side_effect=lambda: (state(now[0] - 1000.0), 'x', 1)):
+            self.assertEqual(strollers.main(secs, 4), 0)
+        return last, said.getvalue()
+
+    def test_when_one_of_them_dies_the_others_go_on(self):
+        last, _ = self.run_it(20.0, lambda i, now: i == 2 and now > 3.0)
+        self.assertLess(last[2], 3.1)
+        for i in (1, 3, 4):
+            self.assertGreater(last[i], 19.0)
+
+    def test_when_you_die_for_a_moment_too(self):
+        last, _ = self.run_it(20.0, lambda i, now: i == 0 and 3.0 < now < 7.0)
+        self.assertGreater(min(last.values()), 19.0)
+
+    def test_when_the_game_is_closed_they_stop(self):
+        last, said = self.run_it(60.0, lambda i, now: now > 3.0)
+        self.assertLess(max(last.values()), 3.1)
+        self.assertIn('you left', said)
 
 
 class WhereTheyArePut(unittest.TestCase):

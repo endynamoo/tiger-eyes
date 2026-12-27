@@ -229,7 +229,7 @@ class Roster:
             with open(path, encoding='utf-8') as f:
                 return [known[n] for n in dict.fromkeys(json.load(f)['crew']) if n in known][:CREW]
         except (OSError, TypeError, ValueError, KeyError):
-            pass                 # none yet
+            pass                 # none yet; or one that can't be read now (somebody edits it): then these come this once, and it stays as it is
         rng = rng or random.Random()
         out = sorted((p for p in self.people if p.m['with_you']), key=lambda p: (-p.m['with_you'], -p.m['last'], p.name))[:CREW]
         kinds = list(CREW_KINDS)
@@ -238,7 +238,8 @@ class Roster:
                 kinds.remove(p.kind)
         for kind in kinds[:CREW - len(out)]:
             out.append(rng.choice([p for p in self.people if p.kind == kind and p not in out]))
-        self.pick([p.name for p in out])
+        if path and not os.path.exists(path):
+            self.pick([p.name for p in out])
         return out
 
     def pick(self, names):
