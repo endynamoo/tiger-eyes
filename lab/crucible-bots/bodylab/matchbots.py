@@ -341,6 +341,28 @@ def ensure_mesh(world, key):
                 open(none_, 'w').write(time.strftime('%Y-%m-%d %H:%M:%S') + ' navscan found no nav mesh layers\n')
 
 
+def find_stands(world):
+    """Where the vendors and terminals stand (stands.py), read from your packages beside everything else: some 20 seconds, once for each world. Without them
+    people meet at places picked at random."""
+    try:
+        return subprocess.Popen([sys.executable, os.path.join(HERE, 'stands.py'), world], cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors='replace', **NO_WINDOW)
+    except OSError as e:
+        say(f'stands: {e}')
+        return None
+
+
+def found_stands(run, wait_s=60):
+    if run is None:
+        return
+    try:
+        out = run.communicate(timeout=wait_s)[0]
+    except subprocess.TimeoutExpired:
+        run.kill()                         # (the one started here)
+        out = f'not read in {wait_s} s'
+    say('stands: ' + ((out or '').strip().splitlines() or ['nothing said'])[-1][:300])
+
+
 def mend_mesh(world):
     """The ways between the parts of the game's own map (navmaps.py --mend): once for each world, beside the game, for minutes. The brains take it when it
     is done."""
@@ -632,8 +654,10 @@ def one_social(world, name):
     env = dict(os.environ, CB_MAP_KEY=world, CB_SPREAD='1')
     invite(env, n, 'social', lambda i: 0)
     ensure_mesh(world, world)
+    finding = find_stands(world)
     rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
     say(f'{name} on {world}: {n} people about: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
+    found_stands(finding)
     rc, out = py('strollers.py', '10800', str(n), env=env)
     told = [ln for ln in out.splitlines() if 'strollers:' in ln][-2:]
     say('they are gone' + (f' ({rc}): {out.strip()[-600:]}' if rc else ': ' + ' | '.join(ln[:300] for ln in told)))

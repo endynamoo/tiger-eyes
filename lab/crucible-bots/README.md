@@ -148,7 +148,13 @@ found; a part without a texture is left out, that one has one.
 With `people`, 15 of them (`"tower_people"` in `mod.json`) are about in the Tower and the other social places. They walk to somewhere, stop, look round, and turn to you
 when you come up to them; a sweat runs and hops, a casual strolls. Only floor that is connected on foot to where you stand is used.
 Seen in the Tower (56578, d1native on Windows, 27 Dec): 16 with their names, walking about at 60 frames a second. 17 stood there for 12 s; with 18 the game ended itself
-(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they wear what you wear, don't go to the vendors, and don't dance.
+(its own check found a list on its stack overrun), so `phantom.py` adds no more than 16. Not there yet: they wear what you wear, and don't dance.
+
+**At the vendors** (`stands.py`). Most of their errands lead to a vendor, a vault or a kiosk. They stand in front of it, face it for a while (a sweat for seconds, a casual for
+up to a minute), look round and go on: three at one vendor at most, one at a terminal. Where these stand is read from your packages, some 20 seconds once for each world, and kept in
+`bodylab/stands-<world>.json`: whatever opens a vendor's screen says which vendor in its own template, and is placed in the level or by a squad's spawn point. Read so far:
+the Tower, the Reef and the Iron Temple; the Lighthouse has none. Left out: Xur, who is not always there, and one kiosk without a name. Without the file they meet at places picked
+at random. They only shop in the part of the Tower you are in. Checked offline against the Tower's walking map, not seen in the game yet.
 
 ## Strangers on patrol (`strollers.Errand`)
 
