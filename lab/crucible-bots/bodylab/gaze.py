@@ -22,7 +22,7 @@ HIT_S = 2.2                           # so long somebody looks where a hit came 
 BORED_S = 14.0                        # what was looked at is of no interest again for so long
 DRIFT = math.radians(2.5)
 SOFT = {'glance': (3.2, 1.2, 6.0), 'turn': (4.0, 2.3, 9.0), 'hit': (8.0, 4.2, 30.0)}      # how: (1/s, stiffness; rad/s at most; rad/s2 to get going)
-AIM = (7.0, 2.7, 22.0), (12.0, 5.4, 60.0)          # the same for an aim: the worst hand there is, and the best
+AIM = (7.0, 2.4, 18.0), (12.0, 4.5, 45.0)          # the same for an aim: the worst hand there is, and the best
 ON_IT = math.radians(6)               # nearer than this an aim is held on its target, and no longer brought there
 
 
@@ -98,13 +98,22 @@ class Gaze:
 
     def turn(self, now, dt):
         """The view now, on its way to what they want to look at."""
+        want, spring = self.order(now)
+        return self._bring(want, dt, *spring)
+
+    def order(self, now):
+        """(where they want to look, the spring that brings them there), for who turns the view themselves (hand.py)."""
         fire = self.under_fire(now)
-        want, how = (self.want, self.how) if fire is None else (fire, 'hit')
-        return self._bring(want, dt, *SOFT[how])
+        return (self.want, SOFT[self.how]) if fire is None else (fire, SOFT['hit'])
+
+    @staticmethod
+    def aiming(skill):
+        """The spring of an aim. skill: 0 to 1."""
+        return tuple(a + (b - a) * max(0.0, min(1.0, skill)) for a, b in zip(*AIM))
 
     def aim(self, want, dt, skill=0.6):
-        """The view now, on its way to where they aim. skill: 0 to 1."""
-        stiff, most, go = (a + (b - a) * max(0.0, min(1.0, skill)) for a, b in zip(*AIM))
+        """The view now, on its way to where they aim."""
+        stiff, most, go = self.aiming(skill)
         self.focus, left = None, wrap(want - self.yaw)
         if abs(left) > ON_IT:
             self._bring(want, dt, stiff, most, go)

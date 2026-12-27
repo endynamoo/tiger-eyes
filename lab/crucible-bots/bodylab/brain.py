@@ -688,17 +688,30 @@ class Brain:
         mag_ = math.hypot(f_, s_)
         way_ = wrap(yaw_ + math.atan2(s_, f_)) if mag_ > 0.05 else None
         aims_, sees_ = getattr(self, '_aims', (False, False))
-        if not LOOK_ABOUT or RAID is not None and RAID.on:
+        hand_ = getattr(self.act, 'hand', None)                    # the game turns the view itself, once per tick; without it, here, once per step
+        if not LOOK_ABOUT or RAID is not None and RAID.on or hand_ is not None and not hand_.take(self.i):
             eyes_.yaw, eyes_.rest, eyes_.speed, eyes_.focus = yaw_, yaw_, 0.0, None
+            if hand_ is not None:
+                hand_.leave(self.i)
             return
+        if hand_ is not None:
+            now_ = hand_.view(self.i)
+            eyes_.yaw = eyes_.yaw if now_ is None else now_
         if sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) or getattr(self, 'jump_plan', None) \
                 or now < self.unstick_until:
-            view_ = eyes_.aim(yaw_, dt_, self.who.skill(now) if self.who is not None else 0.7)
+            skill_ = self.who.skill(now) if self.who is not None else 0.7
+            if hand_ is None:
+                view_ = eyes_.aim(yaw_, dt_, skill_)
+            else:
+                view_, spring_ = yaw_, eyes_.aiming(skill_)
+                eyes_.focus, eyes_.rest, eyes_.want = None, eyes_.yaw, eyes_.yaw
         else:
             if way_ is not None:
                 eyes_.rest = way_
             eyes_.around(now, me, self.things_to_see(me, now))
-            view_ = eyes_.turn(now, dt_)
+            view_, spring_ = (eyes_.turn(now, dt_), None) if hand_ is None else eyes_.order(now)
+        if hand_ is not None:
+            hand_.spring(self.i, spring_, sg_)
         mv[0x08] = view_
         if way_ is not None:
             off_ = wrap(way_ - view_)
@@ -7165,6 +7178,9 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     snap = game.snapshot()
                 except Exception:  # noqa: BLE001
                     snap = {'unavailable': 'error'}
+                if act.hand is not None and now - getattr(run_team, '_tuned', 0) > 2.0:
+                    run_team._tuned = now
+                    act.hand.tune(now)
                 if now - getattr(run_team, '_pve_diag', 0) > 20:
                     run_team._pve_diag = now
                     say(f"brains: PVE squad reader: {snap.get('unavailable') or str(len(snap.get('targets', []))) + ' targets'}; "
