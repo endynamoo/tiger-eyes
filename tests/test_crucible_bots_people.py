@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Who the bots are (lab/crucible-bots/bodylab/people.py), and that the brain waits for a person's reaction. Offline: no game, no private input."""
+import ctypes
 import json
 import math
+import mmap
+import platform
 import random
 import statistics
 import struct
@@ -291,6 +294,41 @@ class Dressing(unittest.TestCase):
         for gun in range(3):
             got = {bot[phantom.STATS_AT + 128 * gun + 8 * k]: struct.unpack_from('<I', bot, phantom.STATS_AT + 128 * gun + 8 * k + 4)[0] for k in range(16)}
             self.assertEqual(got[phantom.ATTACK], 200, 'a gun of their own, as strong as yours')
+
+
+def run(code, second):
+    """Machine code of ours run here, in this process, as f(0, second) with the game's (System V) calling convention: what it returns."""
+    if sys.platform == 'win32':
+        k = ctypes.WinDLL('kernel32')
+        k.VirtualAlloc.restype, k.VirtualAlloc.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+        at = k.VirtualAlloc(None, 0x1000, 0x3000, 0x40)
+        # push rdi; push rsi; sub rsp, 0x28; mov rsi, rdx; xor edi, edi; call +7 (the code); add rsp, 0x28; pop rsi; pop rdi; ret
+        code = bytes.fromhex('5756' '4883ec28' '4889d6' '31ff' 'e807000000' '4883c428' '5e5f' 'c3') + code
+    else:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mmap.restype, libc.mmap.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+        at = libc.mmap(None, 0x1000, 7, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0)
+    ctypes.memmove(at, code, len(code))
+    return ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64)(at)(0, second)
+
+
+@unittest.skipUnless(platform.machine().lower() in ('amd64', 'x86_64') and sys.platform in ('win32', 'linux'), 'the code is for x86-64 (Windows, Linux)')
+class WithACharacter(unittest.TestCase):
+    """The bit that says "has a character" stands only while the game's function runs."""
+
+    def test_only_while_it_runs(self):
+        phantom = Seats.phantom(self)
+        for flags in (0x00, 0x04, 0x06):
+            memory = ctypes.create_string_buffer(0x100)
+            base = ctypes.addressof(memory)
+            memory[0x80] = bytes([flags])
+            # first a word of code that puts the function's address into the arguments: lea rax, [rip+0x39]; mov [rsi+0x20], rax
+            code = b'\x48\x8D\x05\x39\0\0\0' b'\x48\x89\x46\x20' + phantom.WITH_CHARACTER.ljust(0x35, b'\xCC')
+            see = b'\x8A\x06\xC1\xE7\x04\x01\xF8\xC3'                          # mov al, [rsi]; shl edi, 4; add eax, edi; ret
+            memory[0:0x28] = struct.pack('<5Q', 0x3, base + 0x80, 0, base + 0x80, 0)
+            self.assertEqual(run(code + see, base), 0x30 + (flags | 2), 'set while it runs, and both arguments arrive')
+            self.assertEqual(memory[0x80], bytes([flags]), 'as before when it is done')
+            self.assertEqual(memory[0x28], bytes([0x30 + (flags | 2)]))
 
 
 class InTheBrain(unittest.TestCase):
