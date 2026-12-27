@@ -118,7 +118,8 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
 - **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
 - **Eyes.** They look at something (`gaze.py`): whoever stands with them, you when you come up, somebody who walks by, an enemy the game says they see. After a hit they look
-  where it came from, once they have reacted, and walk on meanwhile. A glance goes back to where the body rests, a large turn is walked. Before, they drew a new direction
+  where it came from, once they have reacted, and walk on meanwhile. A glance goes back to where the body rests, a large turn is walked. Every view has a hand's speed, an aim too: half round to an enemy takes
+  a sweat three quarters of a second and a casual more than one, and whom they have just chosen they stay on for a moment. Before, they drew a new direction
   every moment and swung round to it, like a radar. `CB_EYES=0`: in fights and on patrol as before. Not in raids.
 - **Your crew.** A few of them come along wherever you go: beside you in strikes, missions, patrols and raids, on your side in the Crucible, and in the Tower they stay where
   you are and come after you when you go on. `python bodylab/people.py crew` says who they are, `... crew NAME NAME` picks them (up to five), `crew none` leaves you alone and
@@ -474,6 +475,7 @@ a row says otherwise.
 | `raid/sidecar.mjs`, `raid/raid_state.mjs`, `raid/raid_people.mjs`, `raid/raid_hands.mjs` | The raid's way in: the project's script sidecar with the bots' view of the raid, the volumes' counts, who carries what and the party's death |
 | `raid/bundletags.py`, `raid/raid_places.py`, `raid/point_sets.py`, `raid/nav_from_packages.py`, `raid/bundle_volumes.py` | Your own places, patrol ways and walking map out of your packages |
 | `bodylab/bodyops.c`, `bodylab/bodyops.py` | Writes into bodies, made by the game's own thread between two frames. The second carries the first compiled; `tests/test_crucible_bots_bodyops.py` runs both on a made-up world and compares |
+| `bodylab/gaze.py`, `bodylab/hand.c`, `bodylab/hand.py` | Where the bots look; and the last thing in each tick, which brings every view there at a person's speed, the lock-on's too |
 | `bodylab/yourprompts.py` | Only what you can use puts a prompt on your screen, not what a bot stands at. Put in with the first bot |
 | `bodylab/guardcac.py`, `bodylab/crashcatch.py` | A guard for a crash at an area change; who called whom when the game ends (`CB_CRASHCATCH=1`) |
 | `bodylab/floorspot.py` | Where the bots are put beside you: only where there is floor |

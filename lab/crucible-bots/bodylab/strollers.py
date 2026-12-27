@@ -29,6 +29,7 @@ WAYS = {
     'sherpa': (0.8, 12.0, 45.0, 1.0, 0.7),
     'casual': (0.55, 15.0, 70.0, 2.0, 0.4),
 }
+SMOOTH = 11.0, 3.2, 30.0                   # what the game's own loop makes of the views given here (hand.py)
 WALKS_BY = 14.0                            # m: who walks by nearer than this may catch their eye
 CLOSE, MEET = 1.2, 4.5                     # m: a corner is passed; you have come up to somebody
 STUCK_S = 1.5
@@ -43,6 +44,11 @@ MET_M, MET_S = 12.0, 60.0                  # who was so near to you for so long 
 
 def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def gait(aside):
+    """How much of their pace they walk with, so far off their way: a turn is walked, slowly, and nobody stops and spins first."""
+    return max(0.22, min(1.0, 1.35 - abs(aside) / 1.1))
 
 
 class Stroller:
@@ -125,7 +131,7 @@ class Stroller:
             last = left < 2.5                                     # (no running or hopping up to a counter)
             eyes.ahead(math.atan2(to[1] - me[1], to[0] - me[0]))
             pace = 1.0 if you and self.who.crew and math.dist(me, you) > CREW_FAR else self.push      # (your crew runs to catch up)
-            push = (min(pace, 0.5) if last else pace) if abs(wrap(eyes.want - eyes.yaw)) < 0.9 else 0.0
+            push = (min(pace, 0.5) if last else pace) * gait(wrap(eyes.want - eyes.yaw))
             if now >= self.hop_t and not last:
                 self.jump_until, self.hop_t = now + 0.15, now + self.rng.expovariate(1.0 / self.hop_every)
             if self.moved is None or math.dist(me[:2], self.moved[1][:2]) > 0.5:
@@ -357,9 +363,13 @@ def main(secs, n):
                 if at[i]:
                     others = [at[j] for j in bots if j != i]
                     act.set(i, press(them[i].step(now, now - last, at[i], at[0], others, ground.route)))
+                    if act.hand and act.hand.take(i):            # (this loop says 20 times a second where to, the game brings it there)
+                        act.hand.spring(i, SMOOTH)
             last = now
             if now - checked > 2.0:                   # you left: nobody is moved any more
                 checked = now
+                if act.hand:
+                    act.hand.tune()
                 state, _, loads = brain._game_log()
                 if loads != came:
                     say('strollers: you left, and are in another world (or back)')
