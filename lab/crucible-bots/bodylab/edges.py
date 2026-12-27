@@ -3,7 +3,8 @@
 
   look(...)   from what the rays say of the ground ahead: go, slow down, or stop
   Falls       where somebody went over an edge and died: kept for each world (falls-<world>.json, yours, never in the repository). Nobody walks
-              toward such a place again without a way over the map that leads there, and ways are found round it
+              toward such a place again without a way over the map that leads there, and ways are found round it. The same for places that kill without
+              anybody or anything to be seen: the game has such zones, and on patrol two bots died in one in the same second
 
 The numbers are ours. Nothing here reads or writes the game: it is told where everybody is."""
 import json
@@ -31,14 +32,51 @@ class Falls:
     AIR = -4.0                # m/s: faster down than any stairs
     WIDE = 3.5                # m from such a place
     KEPT = 200
+    ZONE = 7.0                # m round a place that killed
+    SURE = 2                  # deaths there: from then on nobody steps in, before that ways only go round it
 
     def __init__(self, path=None):
-        self.path, self.edges, self.seen, self.foot = path, [], {}, {}
+        self.path, self.edges, self.zones, self.seen, self.foot = path, [], [], {}, {}      # zones: [x, y, z, how many died]
+        self.you = None                                  # since when you stand in one
         try:
             with open(path, encoding='utf-8') as f:
-                self.edges = [tuple(map(float, p[:3])) for p in json.load(f)['edges']]
-        except (OSError, TypeError, ValueError, KeyError):
+                kept = json.load(f)
+            self.edges = [tuple(map(float, p[:3])) for p in kept['edges']]
+            self.zones = [[*map(float, z[:3]), int(z[3])] for z in kept.get('zones', ())]
+        except (OSError, TypeError, ValueError, KeyError, IndexError, AttributeError):
             pass
+
+    def _keep(self):
+        if self.path:
+            try:
+                with open(self.path + '.new', 'w', encoding='utf-8') as f:
+                    json.dump({'edges': self.edges, 'zones': self.zones}, f, separators=(',', ':'))
+                os.replace(self.path + '.new', self.path)
+            except OSError:                      # (somebody else has it open: it is known for now, and written with the next one)
+                pass
+
+    def of_nothing(self, at):
+        """Somebody died there, and nobody hit them and they did not fall. How many have, there."""
+        for z in self.zones:
+            if math.dist(z[:2], at[:2]) < self.ZONE and abs(z[2] - at[2]) < 4.0:
+                z[:] = [*(round((v * z[3] + a) / (z[3] + 1), 1) for v, a in zip(z, at)), z[3] + 1]
+                break
+        else:
+            z = [*(round(float(v), 1) for v in at[:3]), 1]
+            self.zones = [*self.zones, z][-self.KEPT:]
+        self._keep()
+        return z[3]
+
+    def harmless(self, at, now):
+        """You stand there. After a few seconds, alive: it was something else that killed them."""
+        left = [z for z in self.zones if at is None or math.dist(z[:2], at[:2]) > 0.6 * self.ZONE or abs(z[2] - at[2]) > 3.0]
+        if len(left) == len(self.zones):
+            self.you = None
+        elif self.you is None:
+            self.you = now
+        elif now - self.you > 3.0:
+            self.zones, self.you = left, None
+            self._keep()
 
     def see(self, i, now, at):
         """Somebody is there now."""
@@ -59,13 +97,7 @@ class Falls:
         edge = tuple(round(v, 1) for v in foot)
         if not any(math.dist(edge, p) < 1.5 for p in self.edges):
             self.edges = [*self.edges, edge][-self.KEPT:]
-            if self.path:
-                try:
-                    with open(self.path + '.new', 'w', encoding='utf-8') as f:
-                        json.dump({'edges': self.edges}, f, separators=(',', ':'))
-                    os.replace(self.path + '.new', self.path)
-                except OSError:                      # (somebody else has it open: it is known for now, and written with the next one)
-                    pass
+            self._keep()
         return edge
 
     def ahead(self, at, way):
@@ -74,8 +106,13 @@ class Falls:
             dx, dy = p[0] - at[0], p[1] - at[1]
             if abs(p[2] - at[2]) < 3.0 and math.hypot(dx, dy) < self.WIDE and dx * way[0] + dy * way[1] > -0.5:
                 return True
+        for x, y, z, n in self.zones:
+            dx, dy = x - at[0], y - at[1]
+            if n >= self.SURE and abs(z - at[2]) < 4.0 and math.hypot(dx, dy) < self.ZONE + 2.0 and dx * way[0] + dy * way[1] > 0.0:
+                return True                      # (out of it, and past it, one may go)
         return False
 
     def avoid(self, a, reach=80.0):
         """Those round a place, as the planner takes them."""
-        return [(p[0], p[1], 2.0) for p in self.edges if math.dist(p[:2], a[:2]) < reach]
+        return [(p[0], p[1], 2.0) for p in self.edges if math.dist(p[:2], a[:2]) < reach] \
+            + [(x, y, 0.7 * self.ZONE) for x, y, _, _ in self.zones if self.ZONE < math.dist((x, y), a[:2]) < reach]      # (who is in one has to get out)

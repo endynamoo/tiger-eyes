@@ -62,18 +62,20 @@ class LockOn(unittest.TestCase):
             at = struct.unpack_from('<Q', code, ends[-1] + 2)[0]
         return way, at
 
-    def test_it_runs_last_and_every_other_cave_still_runs(self):
+    def test_only_the_hand_comes_after_it_and_every_other_cave_still_runs(self):
+        """The hand (hand.py) is behind the lock-on: what puts a view on its target at once has to go through it."""
         act = self.actions.Actions(self.game, [1, 2, 3])
+        hand, last = act.hand.cave, BASE + self.actions.TARGET
         self.assertGreaterEqual(len(act.chain), 3, 'the action, line-of-sight and ray caves at least')
-        way, end = self.follow(act.code, set(act.chain))
-        self.assertEqual((way, end), (act.chain, BASE + self.actions.TARGET), 'chain names the caves in the order they run')
+        way, end = self.follow(act.code, {*act.chain, hand})
+        self.assertEqual((way, end), ([*act.chain, hand], last), 'chain names the caves in the order they run')
         act.install()
         lock = self.godaim.GodAim(self.game, act)
         lock.install()
-        way, end = self.follow(act.code, {*act.chain, lock.code})
-        self.assertEqual((way, end), ([*act.chain, lock.code], BASE + self.actions.TARGET))
+        way, end = self.follow(act.code, {*act.chain, lock.code, hand})
+        self.assertEqual((way, end), ([*act.chain, lock.code, hand], last))
         lock.uninstall()
-        self.assertEqual(self.follow(act.code, {*act.chain, lock.code}), (act.chain, BASE + self.actions.TARGET))
+        self.assertEqual(self.follow(act.code, {*act.chain, lock.code, hand}), ([*act.chain, hand], last))
 
 
 if __name__ == '__main__':

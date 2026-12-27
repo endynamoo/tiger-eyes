@@ -85,7 +85,8 @@ class GodAim:
         """Chain after the action cave's line-of-sight cave (or the action cave itself): its final jump to the players
         update 0x914A80 now goes through this cave, which jumps there."""
         a, base = self.act, self.g.base
-        target = struct.pack('<Q', base + actions.TARGET)
+        on = getattr(a, 'goes_on', None) or base + actions.TARGET        # (the bots' hands, hand.py, come after the lock-on)
+        target = struct.pack('<Q', on)
         # The last cave of the chain that holds the jump is the one to chain after. Which caves there are the action cave says itself
         # (Actions.chain): with a list of its own here, each new cave behind the ray cave took the lock-on away without a word, and the
         # bots aimed with the slow Python aim (in sight but not firing 0.74).
@@ -98,7 +99,7 @@ class GodAim:
         if host is None:
             raise OSError('no jump to 0x914A80 in the action caves')  # 56578, unverified
         c = bytearray(CAVE)
-        for tag, v in ((b'\x33' * 8, self.data), (b'\x11' * 8, base + actions.TARGET)):
+        for tag, v in ((b'\x33' * 8, self.data), (b'\x11' * 8, on)):
             j = c.index(tag); c[j:j + 8] = struct.pack('<Q', v)
         self.p.write(self.code, bytes(c))
         self.p.write(host + i, struct.pack('<Q', self.code))

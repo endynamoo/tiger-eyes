@@ -216,8 +216,20 @@ for a_ in sys.argv[2:]:
     if a_.startswith('strangers=') and ROSTER is not None:       # on patrol: these are not with you (strollers.Errand)
         import random
         import strollers
-        brain.ERRANDS.update({i: strollers.Errand(brain.WHO[i], random.Random(), brain.errand_spot) for i in map(int, a_[10:].split(',')) if i in brain.WHO})
-        say('people: strangers about: ' + ', '.join(brain.WHO[i].p.name for i in sorted(brain.ERRANDS)))
+        rng_, here_, teams_ = random.Random(), {}, []
+        out_there = [i for i in map(int, a_[10:].split(',')) if i in brain.WHO]
+        for i in out_there:
+            try:
+                pose_ = brain.actions.pose(g, i)
+                if pose_:
+                    here_[i] = tuple(pose_[0][:2])
+            except OSError:
+                pass
+        for n_, bots_ in enumerate(strollers.fireteams(out_there, rng_, here_), 1):
+            team_ = strollers.Fireteam({i: brain.WHO[i] for i in bots_}, rng_, brain.world_spot, teams_, brain.camps, brain.loaded_floor)
+            for i in bots_:
+                brain.ERRANDS[i], brain.FIRETEAM[i] = strollers.Errand(team_, i), n_
+        say('people: strangers about: ' + '; '.join(' + '.join(brain.WHO[i].p.name for i in sorted(t_.who)) for t_ in teams_))
 try:
     brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)
 finally:
