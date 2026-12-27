@@ -12,11 +12,12 @@ the next run if this one was cut off.
                      game is yours, and the report still says what the run reached. A script that ends with "live" (live, live-title) goes on
                      with the steps d1-pilot.py sends.
   --bots pvp|all     AI players (lab/crucible-bots) for as long as the game runs: they fill Crucible matches, and with "all" strikes, raids,
-                     missions and patrols beside you too. Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
+                     missions and patrols beside you too. Each is somebody (bodylab/people.py). Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
   --vr N             D1_VR: 0 flat (default), 1 the flat screen in a headset, 2 stereo.
   --guardian WHO     own: your own save (default). geared: the servers' stock Guardian, with gear and the Director open (default with --auto).
                      new: no Guardian yet, so the game opens character creation. geared and new are made for this run and saved in
                      its folder: your own save is neither read nor written.
+  --servers FOLDER   servers of your own instead of the release's: a copy of its bin/servers with your builds in it.
   --set KEY=VALUE    any other setting of the game (D1_FPS=60).
 
 Exit code: 0 the run was good, 1 it was not, 2 it could not start. The run's folder, with report.json, the logs and the
@@ -153,7 +154,7 @@ def bots_command(python, kind, staging, log):
     """The bots' watcher and its environment: it finds the game by itself and fills each activity as it loads."""
     env = {"D1_RUN_STAGING": str(staging), "D1_SHAD_LOG": str(log)}
     env["CB_PVE_BOTS" if kind == "all" else "CB_NO_PVE_BOTS"] = "1"
-    return [str(python), str(REPO / "lab" / "crucible-bots" / "bodylab" / "matchbots.py")], env
+    return [str(python), str(REPO / "lab" / "crucible-bots" / "bodylab" / "matchbots.py"), "people"], env
 
 
 def report(log, vr=0, auto=False, receipt=None):
@@ -220,6 +221,7 @@ def main(argv=None):
     p.add_argument("--python", default=sys.executable, help="the Python the bots run with (default: this one)")
     p.add_argument("--vr", type=int, choices=(0, 1, 2), default=0)
     p.add_argument("--session", choices=("orbit", "tower"), default="orbit")
+    p.add_argument("--servers", type=Path)
     p.add_argument("--guardian", choices=("own", "geared", "new"), help="default: geared with --auto, else own")
     p.add_argument("--minutes", type=int, default=0, help="the longest the run may take (default: 30 with --auto, else no limit)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
@@ -238,6 +240,10 @@ def main(argv=None):
         loader = a.loader or (a.exe.parent / "openxr_loader.dll")
         if a.vr and not loader.is_file():
             raise ValueError(f"--vr needs the OpenXR loader: {loader}")
+        if a.servers:
+            for own in ("d1-responder.exe", "d1-activity-host.exe", "shadnet-server.exe", "d1-oracle.exe"):
+                if not (a.servers / own).is_file():
+                    raise ValueError(f"--servers needs all the servers, and there is no {own} in {a.servers}")
         if a.bots and subprocess.run([a.python, "-c", "import numpy"], capture_output=True).returncode:
             raise ValueError(f"--bots needs numpy, which {a.python} doesn't have (pip install numpy, or name another with --python)")
     except ValueError as e:
@@ -250,6 +256,8 @@ def main(argv=None):
     env.update(D1_LAUNCHER_NATIVE="1", D1_SHADPS4=str(release / "bin" / "native"), D1_LAUNCHER_SERVERS="this-pc", D1_NO_ERROR_BOX="1")
     if script:
         env["D1_AUTO"] = str(script)
+    if a.servers:
+        env["D1_SERVER_BIN"] = str(a.servers.resolve())
     staging = subprocess.run([str(pwsh), "-NoProfile", "-File", str(release / "tools" / "ps4_setup" / "D1Paths.ps1"), "Staging"],
                              env=env, capture_output=True, text=True)
     if not a.dry_run and staging.returncode:

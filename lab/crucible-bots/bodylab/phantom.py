@@ -12,7 +12,7 @@ definition, +0x644 biped handle, and the biped's position.
 """
 import os
 import struct, time
-import goto
+import goto, people
 
 FLAG, COUNTER = 0x2F6AF40, 0x2F6AF44  # 56578 eboot address, unverified
 PLAYERS = 0x273EA80          # "players" block pointer in OUR eboot (01.33: registered by 0x90C710 -> 0x23F290("players", 0x14, 0x2AF0)). | 56578, unverified
@@ -127,7 +127,23 @@ def build_record(game, salt=0):
     # Set at the add only: changing the key of a live entry crashed the game (divide by zero at 0x810253, 11:08).
     if salt and own_names():
         out[0x98:0xA8] = struct.pack('<Q', 0xCB0B000000000000 | (salt & 0xFF)) * 2
+    name = people.seated().get(salt)
+    if name:
+        write_name(out, name)
     return bytes(out), src, {'rebuilt': built.hex(), 'replicated': repl.hex() if repl else None}
+
+
+# The record's +0x30..+0xE8 is what the game keeps at the player's +0x760 (and +0x6A8): the shown name there as UTF-16 at +0 and +0x94, and
+# as the account's name (17 bytes, notes/ps4-56578-wire-catalog-2026-11-05.md) at +0x28. Read in a match on 56578 without the emulator, 27 Dec:
+# the player's own name was at these three places of his record and, copied from it, of every bot's.
+NAME_AT, NAME_ROOM = 0x30, ((0x00, 0x28, 'utf-16le'), (0x28, 0x39, 'ascii'), (0x94, 0xB8, 'utf-16le'))
+
+
+def write_name(record, name):
+    """The name a new player joins with; 16 characters at most."""
+    for lo, hi, code in NAME_ROOM:
+        text = name[:16].encode(code)
+        record[NAME_AT + lo:NAME_AT + hi] = text.ljust(hi - lo, b'\0')
 
 
 def own_names():
@@ -240,6 +256,84 @@ CHAR_DATA = (0x850, 0x1660)  # players[i] character data: +0x850.. class/race/ge
                              # +0xE48 gear (0x912240 builds the +0x1660 definition from this range)
 
 
+# The equipment list in a player's character data: 20 entries of 64 bytes, laid out as in the peer card (tools/item_manager/dress_guardian.py): the item's
+# instance, then content index, weapon object and model (u16 each at +8, +0xA, +0xC), and six dyes at +0x28. Read in a match on 56578
+# without the emulator, 27 Dec: the player's three guns stood in entries 6, 7 and 8 with the numbers of the item table.
+GEAR_AT, GEAR_ENTRY, DYES_AT, DYES = 0xE40, 64, 0x28, 6
+# Beside it, for each of the three guns, its perks (16 u16, 256: none) and its stats (16 of {u8 stat, u32 value at +4}, stat 0xFF: none), as in the peer view
+# (d1-responder, INSPECT_WEAPON_PERKS and INSPECT_WEAPON_STATS, 0xC28 further on here). Read in the same match: all 13 stats of each of the
+# player's three guns were the item table's, but Attack, which is the level's. Without them a gun had three rounds.
+PERKS_AT, STATS_AT, NO_PERK, ATTACK = 0x1400, 0x14E0, 256, 11
+ITEMS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'ps4', 'fixtures', '56578', 'items'))
+_ITEMS = {}
+
+
+def item(hash_):
+    """(entry, content index, weapon object, model, [(channel, dye)], [(stat, value)]) of a gun, from the project's item tables; None when it
+    is not in them."""
+    if not _ITEMS:
+        def pairs(table):
+            with open(os.path.join(ITEMS, table), encoding='utf-8') as lines:
+                rows = [line.split() for line in lines]
+            return {int(f[0]): [tuple(map(int, d.split(':'))) for d in f[1].split(',')] for f in rows if len(f) == 2 and f[0].isdigit() and f[1] != '-'}
+        dyes, stats = pairs('item-default-dyes.tsv'), pairs('weapon-base-stats.tsv')
+        with open(os.path.join(ITEMS, 'item-art-arrangement.tsv'), encoding='utf-8') as lines:
+            for line in lines:
+                f = line.rstrip('\n').split('\t')
+                if len(f) == 9 and f[0].isdigit() and f[3] == '0' and f[5] in ('6', '7', '8') and f[8] != '65535':    # (a gun is the same for every class)
+                    n = int(f[0])
+                    _ITEMS[int(f[1], 16)] = (int(f[5]), n, int(f[8]), int(f[4]), dyes.get(n, []), stats.get(n, []))
+    return _ITEMS.get(hash_)
+
+
+def arm(blob, start, guns):
+    """Put these guns (item hashes) into character data that begins at the record's +start, with their own stats, the Attack of the gun that was
+    there and no perks (those were that gun's). How many went in."""
+    done = 0
+    for hash_ in guns or ():
+        it = item(hash_)
+        if it is None:
+            continue
+        entry, content, weapon, model, dyes, stats = it
+        at = GEAR_AT - start + GEAR_ENTRY * entry
+        struct.pack_into('<HHH', blob, at + 8, content, weapon, model)
+        for k in range(DYES):
+            channel, dye = dyes[k] if k < len(dyes) else (0xFF, 0xFFFF)
+            struct.pack_into('<BBH', blob, at + DYES_AT + 4 * k, channel, 0, dye)
+        struct.pack_into('<16H', blob, PERKS_AT - start + 32 * (entry - 6), *[NO_PERK] * 16)
+        table = STATS_AT - start + 128 * (entry - 6)
+        was = {blob[table + 8 * k]: struct.unpack_from('<I', blob, table + 8 * k + 4)[0] for k in range(16)}
+        for k in range(16):
+            stat, value = stats[k] if k < len(stats) else (0xFF, 0)
+            struct.pack_into('<BxxxI', blob, table + 8 * k, stat, was.get(stat, value) if stat == ATTACK else value)
+        done += 1
+    return done
+
+
+# The game's own way from a gear list to a body's guns (56578, read in the code at 0x9116DB..0x91171D): 0x912240(player handle, &configuration) reads
+# the player's character data and answers 1; what it made then goes into the player's +0x1660, and a body is armed from there. It leaves the gear
+# out when bit 1 of the player's +0x613 is not set, and a bot's is not.
+BUILD_CONFIGURATION, CONFIGURATION, HAS_CHARACTER = 0x912240, 0x1098, 0x613
+
+
+def build_own(game, index, say):
+    """A configuration made from the bot's own character data. Its address in the game, or None: the game would not make one."""
+    p = game.p
+    r0 = player0(game)
+    r1 = r0 + index * STRIDE
+    at = p.alloc(0x2000)
+    if not at:
+        return None
+    p.write(at, p.read(r0 + 0x1660, CONFIGURATION))          # (a whole one to begin with: the game resets it before it fills it)
+    flags = p.read(r1 + HAS_CHARACTER, 1)
+    p.write(r1 + HAS_CHARACTER, bytes([flags[0] | 2]))
+    try:
+        made = call_live(game, BUILD_CONFIGURATION, p.u(r1, 'H') << 16 | index, say, rsi=at) & 0xFF
+    finally:
+        p.write(r1 + HAS_CHARACTER, flags)
+    return at if made == 1 and p.u(at, 'I') == p.u(r0 + 0x1660, 'I') else None
+
+
 def dress(game, index, say):
     """Give players[index] player 0's character: copy the character data range (process paused while copying),
     then the game's own set-definition call on the main thread."""
@@ -255,10 +349,15 @@ def dress(game, index, say):
         if 0x10000 <= v < 0x800000000000 and v >> 32:
             blob[o:o + 8] = mine[o:o + 8]
             kept += 1
+    name = people.seated().get(index)
+    guns = arm(blob, lo, people.loadout(name)) if name and os.environ.get('CB_PEOPLE_GUNS', '1') == '1' else 0
     with p.frozen():
         p.write(r1 + lo, bytes(blob))
     say(f'  copied player 0 character data (+{lo:#x}..+{hi:#x}) to player {index} ({kept} pointer-like words left alone)')
-    res = call_live(game, SET_DEFINITION, index, say, rsi=r0 + 0x1660)
+    own = build_own(game, index, say) if guns else None
+    if guns:
+        say(f'  {name}: ' + (f'{guns} guns of their own' if own else 'the game made no configuration of their own: they carry yours'))
+    res = call_live(game, SET_DEFINITION, index, say, rsi=own or r0 + 0x1660)
     say(f'  set-definition ran; player {index} definition now {p.u(r1 + 0x1660, "Q"):#018x}')
     return res
 
