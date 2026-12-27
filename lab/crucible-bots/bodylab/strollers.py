@@ -9,6 +9,9 @@ stands about, a sherpa stops where others are, and whoever knows you stays neare
 walked to, most of them in front of a vendor, a vault or a kiosk (stands-<CB_MAP_KEY>.json, which stands.py reads from your packages): they face it
 for a while, and look round before they go. Without that file they meet at a few places with enough room.
 
+With CB_MIND=1 your crew decides by the same goals as in a strike (mind.py): with you while you walk, round you while you stand, to a counter nearby when you are
+at one for long. The others have nothing to weigh up, only errands, and go on as before.
+
 The numbers are ours, not measurements of players. Stroller itself reads and writes no game: it is told where everybody is and says what to press."""
 import json
 import math
@@ -68,6 +71,7 @@ class Stroller:
         self.jump_until, self.moved, self.tries, self.walked = 0.0, None, 0, 0.0
         self.met, self.greet = False, None                       # greet: (from, to), when they look at you
         self.called, self.beside = now, 0.0                      # your crew: when they last looked where you are. How long they were near you, s
+        self.goal, self.done, self.visits = None, lambda: None, False      # what they want (mind.Goal), whom they tell that they have it; are they at a counter for that
 
     def plan(self, now, me, you, others, route):
         """A new errand: near you as often as they care to be, to a stand or where people meet, where somebody stands, or anywhere. Your crew only
@@ -110,13 +114,39 @@ class Stroller:
         if self.stand:
             self.busy = now + stay * self.rng.uniform(0.6, 0.95)
 
+    def as_wanted(self, now, me, you, others, route):
+        """Their goal says where to: its place and no further, or a counter near you, and back when they are done there."""
+        g = self.goal
+        if g.kind == 'visit' and not self.visits:
+            got = self.stands.visit(self, me, you, others, CREW_FAR) if self.stands else None
+            self.path = got and route(me, got[1]) or []
+            if self.path:
+                self.stand, self.visits, self.moved, self.tries = got[0], True, (now, me), 0
+            else:
+                self.go()
+                self.done()
+        elif g.kind == 'visit':
+            if not self.path and now >= self.until:
+                self.visits = False
+                self.go()
+                self.done()
+        else:
+            if self.visits:
+                self.visits, self.path = False, []
+                self.go()
+            if g.at is not None and math.dist(me, g.at) > g.reach and now - self.called > 0.5 and not (self.path and math.dist(self.path[-1], g.at) < 1.5):
+                self.called, self.path = now, route(me, g.at) or []
+                self.moved, self.tries = (now, me), 0
+
     def step(self, now, dt, me, you, others, route):
         """What to press now: {'yaw', 'push', 'jump'}. me, you, others: (x, y, z), None for one who is not there (the others always in the same order)."""
         push, eyes = 0.0, self.gaze
         everybody, others = others, [p for p in others if p]
         if you and math.dist(me, you) < MET_M:
             self.beside += dt
-        if you and self.who.crew and now - self.called > 1.0 and math.dist(me, you) > CREW_FAR and not (self.path and math.dist(self.path[-1], you) < CREW_FAR):
+        if self.goal is not None:
+            self.as_wanted(now, me, you, others, route)
+        elif you and self.who.crew and now - self.called > 1.0 and math.dist(me, you) > CREW_FAR and not (self.path and math.dist(self.path[-1], you) < CREW_FAR):
             self.called = now                                    # you have gone on: so do they
             self.plan(now, me, you, others, route)
         near = you is not None and math.dist(me, you) < MEET
@@ -135,6 +165,8 @@ class Stroller:
             last = left < 2.5                                     # (no running or hopping up to a counter)
             eyes.ahead(math.atan2(to[1] - me[1], to[0] - me[0]))
             pace = 1.0 if you and self.who.crew and math.dist(me, you) > CREW_FAR else self.push      # (your crew runs to catch up)
+            if self.goal is not None and self.goal.kind == 'stay':
+                pace = 1.0                                        # (and keeps up with you)
             push = (min(pace, 0.5) if last else pace) * gait(wrap(eyes.want - eyes.yaw))
             if now >= self.hop_t and not last:
                 self.jump_until, self.hop_t = now + 0.15, now + self.rng.expovariate(1.0 / self.hop_every)
@@ -159,7 +191,7 @@ class Stroller:
             if greets and self.greet[2]:
                 self.jump_until, self.greet = now + 0.15, (*self.greet[:2], False)      # hello
             push = eyes.steps(now) if not self.stand else 0.0
-            if now >= self.until:
+            if now >= self.until and self.goal is None:
                 self.plan(now, me, you, others, route)
         yaw = eyes.turn(now, dt)
         if push and not (self.path and abs(wrap(eyes.want - yaw)) < ON_WAY) and self.floor(me) \
@@ -474,10 +506,24 @@ def main(secs, n):
     start = last = checked = told = time.time()
     came = brain._game_log()[2]
     them, gone = {i: Stroller(who[i], rng, start, ground.spot, hubs, stands, ground.floor) for i in bots}, None
+    crew, thinks = [i for i in bots if who[i].crew], None
+    if brain.MIND_ON and crew:
+        import mind
+        import scene
+        thinks, thought = mind.of(scene.Where('social', '', os.environ['CB_MAP_KEY']), scene.Floor(nm), {i: who[i] for i in crew}, say), 0.0
+        for i in crew:
+            them[i].done = lambda i=i: thinks.finish(i)
+        say('mind: on for your crew')
     try:
         while time.time() - start < secs:
             now = time.time()
             at = {i: p and tuple(p[0][:3]) for i, p in ((i, body(game, i)) for i in [0] + bots)}
+            if thinks and now - thought > scene.EVERY:
+                thought = now
+                thinks.scene.renew(now, scene.Look({i: at[i] for i in [0] + crew}, shops=[s['at'] for s in stands.stands]))
+                wanted = thinks.tick(now)
+                for i in crew:
+                    them[i].goal = wanted.get(i)
             for i in bots:
                 if at[i]:
                     others = [at[j] for j in bots if j != i]

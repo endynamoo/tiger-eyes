@@ -9,6 +9,7 @@ update that changes one of them turns a feature off with a message instead of br
                     stock responder writes it: D1_ACTIVITY_FOLLOW_FILE in the app's lab-base profile), else the
                     activity host's own log line 'the client launched activity hash 0x... = index N'
   status(folder)    the servers' Discord status file (details = the activity's name), or {}
+  Area().read(now)  the number of the area you are in, by the activity host's log
   kind_of(world, launched_hash)
                     'crucible', 'strike', 'raid', 'arena' (Prison of Elders), 'story', 'patrol', 'racing', 'social' or None:
                     from the app's own world table (the game's activity types), then the launcher's list, then the
@@ -112,6 +113,45 @@ def launched(folder=None):
         if m_:
             return int(m_.group(1), 16), int(m_.group(2)), 'the activity host log'
     return None, None, 'neither launched-activity.txt nor an activity-host launch line in the session folder'
+
+
+class Area:
+    """Which part of the world you are in, by the activity host's log: the client tells it which slice set it is in, and which one it is about to enter.
+    Eight of those make an area (`8 * bubble + state`, ps4/fixtures/56578/README.md). The log has numbers for them and no names."""
+    SET = re.compile(rb'client (?:is now in|targets) slice set (\d+)')
+    FIRST = 4_000_000                      # bytes from the end, to begin with
+
+    def __init__(self, log=None):
+        self.log, self.fixed, self.area = log, log is not None, None
+        self.at, self.rest, self.looked, self.asked = None, b'', -99.0, -99.0
+
+    def read(self, now):
+        """The number, or None as long as nobody said one. Looks into the log every two seconds, for a newer one every ten."""
+        if not self.fixed and now - self.asked >= 10.0:
+            self.asked, folder = now, run_folder()[0]
+            log = folder and os.path.join(folder, 'boot', 'activity-host.log')
+            if log != self.log:
+                self.log, self.at, self.rest, self.area = log, None, b'', None
+        if not self.log or now - self.looked < 2.0:
+            return self.area
+        self.looked = now
+        try:
+            with open(self.log, 'rb') as f:
+                size = f.seek(0, 2)
+                if self.at is None or size < self.at:         # (a new session writes a new one)
+                    self.at, self.rest = max(0, size - self.FIRST), b''
+                f.seek(self.at)
+                new = f.read(size - self.at)
+        except OSError:
+            return self.area
+        self.at = size
+        lines = (self.rest + new).split(b'\n')
+        self.rest = lines.pop()[-4000:]
+        for line in lines:
+            m = self.SET.search(line)
+            if m:
+                self.area = int(m.group(1)) // 8
+        return self.area
 
 
 def status(folder=None):
