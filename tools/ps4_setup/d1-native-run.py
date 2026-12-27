@@ -67,7 +67,8 @@ def settings_text(extra):
 def guardian_profile(who, session, name, bots=None):
     """The launch profile for a Guardian made for one run, and for bots, on top of the session's own, in the
     same folder."""
-    lines = ["?D1_MISSION1_SHIP_GRANT=1"]  # whoever has done the first mission and has no ship gets the first one: without, orbit is empty
+    lines = ["?D1_MISSION1_SHIP_GRANT=1",  # whoever has done the first mission and has no ship gets the first one: without, orbit is empty
+             "?D1_MESSAGES_SEEN=1"]  # not the row of welcome windows in orbit, which every new Guardian gets again
     if who != "own":
         create = "1" if who == "new" else ""  # empty: the session's geared Guardian is there from the first sign-on
         lines += [f"?D1_STORE_DIR=${{STAGING}}/player-store-{name}", f"?D1_CREATE_IF_NEW={create}"]
