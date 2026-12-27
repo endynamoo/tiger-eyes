@@ -390,20 +390,37 @@ display-pacer, input-timing and settings checks on made-up records.
 
 Closing the window stops the game and prints the summary.
 
-### The game on a screen in a VR headset (experimental, off by default)
+### VR headsets (experimental, off by default)
 
-`D1_VR=1` shows the window's picture on a large flat screen in a PC VR headset, through OpenXR. The game itself
-does not change: no stereo, no head tracking of the view and no motion controllers. Not yet run with the game or a
-headset; `make check` covers it with a made-up runtime (`tools/xr_screen_test.c`).
+For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
+(`tools/xr_screen_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+head tracking and stereo in a real one.
+
+- `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
+- `D1_VR=2`: stereo and head tracking in first person. The game draws the left and the right eye in turn, from one head pose
+  and at one instant (its clock is held between the two), and the headset only gets whole pairs. The aim follows the head,
+  the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
+  panel are on the flat screen. It switches interpolated rendering on, and needs `D1_FPS=0` (or "Max" in F10) and about twice
+  the headset's rate to be smooth.
+
+What to know:
 
 - Connect the headset and start its program first, and set that program as the PC's OpenXR runtime. Without a headset
   the log says so (`[xr]`) and the game runs in its window as usual.
 - It needs the OpenXR loader: `openxr_loader.dll` beside `d1native.exe`, or `libopenxr_loader.so.1` on Linux.
 - The build needs the OpenXR headers (`openxr/openxr.h`): `build-win.ps1 -OpenXrInclude <folder>` or `$env:OPENXR_INCLUDE`
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
-- The screen shows what the window shows, F10 included, at the window's size: a larger window is a sharper screen, and a
-  minimised one stops the picture.
-- `D1_VR_SCREEN_WIDTH=3` and `D1_VR_SCREEN_DISTANCE=2.5`: the screen's width and distance in metres (0.5 to 20).
+- The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
+  the window flickers between the two eyes.
+- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and there are no motion controllers.
+
+| variable | default | |
+|---|---|---|
+| `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
+| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
+| `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
+| `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160). A 16:9 picture has to be this wide to be high enough |
 
 ## Network (Project Tiger This PC servers)
 
@@ -517,7 +534,8 @@ Not yet tested in the game, or between two PCs.
 - `src/draw.c`: draw execution (targets, pipelines, descriptors, GCN state -> Vulkan)
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
-- `src/d1xr.c`: the screen in a VR headset (`D1_VR=1`), through OpenXR
+- `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

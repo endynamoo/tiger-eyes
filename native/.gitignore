@@ -4,5 +4,6 @@ build/
 *.dll
 /d1native
 /d1native-dev
+/vr_room
 /gcndis
 /gcnxlate

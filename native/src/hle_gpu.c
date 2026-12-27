@@ -585,7 +585,7 @@ static struct {
     FlipStatus st;
     int prev;
     // pending flips, completed at vblank
-    struct { int idx; s64 arg; u64 tv, ftl, gnm_ns, video_ns; } q[32];  // tv: GPU batch value that finishes the frame; ftl: the timeline frame
+    struct { int idx; s64 arg; u64 tv, ftl, gnm_ns, video_ns; u32 tag; } q[32];  // tv: GPU batch value that finishes the frame; ftl: the timeline frame
     int qh, qt;
     int open;
     // registered display buffers
@@ -624,6 +624,7 @@ static void* vblank_thread(void* a) {
         u64 ftl_n = vo.q[vo.qh].ftl;
         u64 gnm_ns = vo.q[vo.qh].gnm_ns;
         u64 video_ns = vo.q[vo.qh].video_ns;
+        u32 tag = vo.q[vo.qh].tag;
         vo.qh = (vo.qh + 1) % 32;
         int backlog = vo.qh != vo.qt;
         u64 shown = idx >= 0 && idx < NUM_LABELS ? vo.buf[idx] : 0;
@@ -632,7 +633,7 @@ static void* vblank_thread(void* a) {
         // the present goes into the GPU queue behind the frame's work, so it needn't wait
         if (d1_vk_ready()) {
             u64 ftl0 = d1_ftl_now();
-            D1PresentTiming timing = {gnm_ns, video_ns, backlog};
+            D1PresentTiming timing = {gnm_ns, video_ns, backlog, tag};
             d1_vk_present(shown, w, h, pitch, &timing);
             ftl_present(ftl0, ftl_n);
         }
@@ -676,7 +677,7 @@ int d1_video_display_index(u64 addr) {
     return -1;
 }
 
-static void queue_flip(int idx, s64 arg, u64 gnm_ns) {
+static void queue_flip(int idx, s64 arg, u64 gnm_ns, u32 tag) {
     d1_split_signal();
     // submit what is left of the frame; the vblank thread completes the flip once it has run
     // (D1_FLIP_EARLY=1: complete it at once, as before)
@@ -693,6 +694,7 @@ static void queue_flip(int idx, s64 arg, u64 gnm_ns) {
     if (nt != vo.qh) {
         vo.q[vo.qt].idx = idx; vo.q[vo.qt].arg = arg; vo.q[vo.qt].tv = tv;
         vo.q[vo.qt].ftl = g_ftl_rec_n; vo.q[vo.qt].gnm_ns = gnm_ns; vo.q[vo.qt].video_ns = video_ns;
+        vo.q[vo.qt].tag = tag;
         vo.qt = nt;
     }
     pthread_cond_signal(&vo.cv);
@@ -821,6 +823,7 @@ typedef struct {
     int q; u32 next;          // W_RING
     u64 seq;  // its number among all submissions queued, from 1
     u64 gnm_ns;
+    u32 tag;  // flips: the eye the picture is for (d1vr.h)
 } Work;
 #define WQ 4096
 static Work g_wq[WQ];
@@ -871,7 +874,7 @@ static void recorder_run(u32 kind, void* body) {
     case DM_FLUSH: d1_render_flush_why(*(int*)body); break;
     case DM_REGION: d1_draw_region(*(u32*)body); break;
     case DM_WORK: atomic_store_explicit(&g_work_running, *(u64*)body, memory_order_relaxed); break;
-    case DM_FLIP: { const Work* w = body; flip_marker(w); queue_flip(w->idx, w->arg, w->gnm_ns); break; }
+    case DM_FLIP: { const Work* w = body; flip_marker(w); queue_flip(w->idx, w->arg, w->gnm_ns, w->tag); break; }
     case DM_RECORDED: {
         static u64 t0, idle0;
         u64 t = d1_ftl_now(), idle = g_dq.idle_ns;
@@ -938,7 +941,7 @@ static void work_run(const Work* w) {
         d1_capture_frame_boundary(w->idx);
         d1_render_frame();
         if (d1_split) *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
-        else queue_flip(w->idx, w->arg, w->gnm_ns);
+        else queue_flip(w->idx, w->arg, w->gnm_ns, w->tag);
         break;
     case W_RING: ring_run(w->q, w->next); break;
     }
@@ -1059,11 +1062,12 @@ s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32*
                                       u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
     ftl_guest_flip();
     u64 gnm_ns = now_mono();
-    d1_flip_submitted((u64)dcb, gnm_ns);
+    u32 tag = d1_flip_submitted((u64)dcb, gnm_ns);
     submit(count, dcb, dsz, ccb, csz, gnm_ns);
     Work w = {W_FLIP};
     w.idx = (int)buf_idx; w.arg = flip_arg;
     w.gnm_ns = gnm_ns;
+    w.tag = tag;
     if (count && dcb && dsz) { w.marker = dcb[count - 1]; w.mn = dsz[count - 1] / 4; }
     work_push(&w);
     return 0;
