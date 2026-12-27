@@ -302,7 +302,9 @@ class Dressing(unittest.TestCase):
 
         def call_live(game, fn, edi, say, rsi=None, absolute=False, **_):
             calls.append(fn)
-            if absolute:
+            if rsi and p.read(rsi + 0x20, 8) == struct.pack('<Q', ph.BUILD_CONFIGURATION):      # (called by phantom.WITH_CHARACTER)
+                calls[-1] = ph.BUILD_CONFIGURATION
+            elif absolute:
                 if not answers:
                     raise OSError('no hook site ran the call')
                 p.write(asked['out'], b''.join(map(model_names, asked['models'])))
