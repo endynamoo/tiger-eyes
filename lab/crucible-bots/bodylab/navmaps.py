@@ -11,7 +11,10 @@ game and finds few. Most Crucible maps have an empty one; for those the map is m
 where Guardians are known to stand: yours now, and the spawn points the bots have learned.
 
 It needs what a session has: d1-oracle and d1-world-geometry (D1_SERVER_BIN, else the running session's), the game (d1paths), and for a level
-Node and unpack.mjs (D1_NODE, D1_UNPACKER; d1-native-run.py names its release's). GAME DATA: what it writes stays on your PC (.gitignore)."""
+Node and unpack.mjs (D1_NODE, D1_UNPACKER). GAME DATA: what it writes stays on your PC (.gitignore).
+
+The watcher asks at the start of every match that has no map. So a try that took long and gave nothing leaves navmesh-KEY.tried, and the next one is
+when twice as many spawn points are known, or when that file is deleted."""
 import contextlib
 import importlib.util
 import json
@@ -30,6 +33,7 @@ TOOLS = os.path.join(REPO, 'lab', 'script-runner', 'tools')
 WORLDS = os.path.join(REPO, 'ps4', 'fixtures', '56578', 'worlds', 'worlds.tsv')
 GUESS = 25.0             # m. (The Devils' Lair, 27 Dec: 14 m round a wall that a guess led into; 570 m round a doorway the level has a surface in)
 MIN_PIECES = 50          # fewer polygons than this are a leftover, not a map (Crucible maps with 9 and 19)
+LONG = 10.0              # s: a try that gave nothing any sooner than this (a program missing, nobody seen standing yet) may be made at every match
 
 
 def _module(name, file):
@@ -151,6 +155,15 @@ def games_own(dest, folders):
     return {'tiles': tiles, 'complete': True, 'made': 'the game'}
 
 
+def learned(key):
+    """The spawn points the bots have learned in a world."""
+    try:
+        with open(os.path.join(HERE, 'spawnmap.json'), encoding='utf-8') as f:
+            return [tuple(s[:3]) for s in json.load(f).get('default' if key == 'factory' else key, {}).get('spawns', ())]     # (Rusted Lands' old key)
+    except (OSError, ValueError):
+        return []
+
+
 def standing(key):
     """Places Guardians are known to stand in the world that is loaded: you, and the spawn points learned."""
     out = []
@@ -164,12 +177,7 @@ def standing(key):
             out.append(tuple(you[0][:3]))
     except Exception as e:  # noqa: BLE001 (no game, or you are down)
         print(f'(where you stand is not known: {e})')
-    try:
-        with open(os.path.join(HERE, 'spawnmap.json'), encoding='utf-8') as f:
-            out += [tuple(s[:3]) for s in json.load(f).get(key, {}).get('spawns', ())]
-    except (OSError, ValueError):
-        pass
-    return out
+    return out + learned(key)
 
 
 def the_level(world, folders, tmp):
@@ -190,7 +198,7 @@ def from_level(world, folders, places):
         print('no place to begin at: nobody stands anywhere yet')
         return None
     import walkmap
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:     # (after an error the level is still open: the error counts)
         level = the_level(world, folders, tmp)
         return level and walkmap.make(walkmap.triangles(level), places)
 
@@ -208,6 +216,21 @@ def mended(made, level):
     return {**made, 'tiles': made['tiles'] + more, 'leaps': leaps, 'bridge_cost': GUESS, 'mended': len(more)}
 
 
+@contextlib.contextmanager
+def alone(path):
+    """One at a time at a map: False when another is at it. (What a run that was cut off left counts for twenty minutes.)"""
+    busy = path[:-5] + '.mending'
+    if os.path.exists(busy) and time.time() - os.path.getmtime(busy) < 1200:
+        yield False
+        return
+    with open(busy, 'w', encoding='utf-8') as f:
+        f.write(str(os.getpid()))
+    try:
+        yield True
+    finally:
+        os.remove(busy)
+
+
 def mend(world, key):
     path = os.path.join(HERE, f'navmesh-{key}.json')
     with open(path, encoding='utf-8') as f:
@@ -215,22 +238,15 @@ def mend(world, key):
     if made.get('made') != 'the game' or 'mended' in made:
         print(f'{world}: nothing to mend')
         return 0
-    busy = path[:-5] + '.mending'
-    if os.path.exists(busy) and time.time() - os.path.getmtime(busy) < 1200:
-        print(f'{world}: is being mended already')
-        return 0
-    with open(busy, 'w', encoding='utf-8') as f:
-        f.write(str(os.getpid()))
-    try:
+    with alone(path) as mine:
+        if not mine:
+            print(f'{world}: is being mended already')
+            return 0
         return _mend(world, path, made)
-    finally:
-        os.remove(busy)
 
 
 def _mend(world, path, made):
-    import guest
-    guest.step_back()
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:     # (after an error the level is still open: the error counts)
         level = the_level(world, package_folders(), tmp)
         if not level:
             return 1
@@ -246,6 +262,32 @@ def write(path, made):
     with open(path + '.new', 'w', encoding='utf-8') as f:
         json.dump(made, f, separators=(',', ':'))
     os.replace(path + '.new', path)
+
+
+def once(world, key):
+    """main(), but one at a time, and not at every match again when it took long and gave nothing."""
+    path = os.path.join(HERE, f'navmesh-{key}.json')
+    tried, known = path[:-5] + '.tried', len(learned(key))
+    try:
+        with open(tried, encoding='utf-8') as f:
+            enough = 2 * max(1, int(f.read()))
+    except (OSError, ValueError):
+        enough = 0
+    if known < enough:
+        print(f'{world}: no map came of it before. Another try when {enough} spawn points are known ({known} now), or without {os.path.basename(tried)}')
+        return 1
+    with alone(path) as mine:
+        if not mine:
+            print(f'{world}: its map is being made already')
+            return 1
+        began, code = time.monotonic(), 1
+        try:
+            code = main(world, key)
+        finally:
+            if code and time.monotonic() - began > LONG:
+                with open(tried, 'w', encoding='utf-8') as f:
+                    f.write(str(known))
+        return code
 
 
 def main(world, key=None):
@@ -269,5 +311,8 @@ def main(world, key=None):
 
 if __name__ == '__main__':
     sys.path.insert(0, SETUP)
+    import guest
+    guest.step_back()
+    os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')      # (before numpy is there: it sets memory aside for every thread, in each of walkmap.py's processes)
     words = [w for w in sys.argv[1:] if w != '--mend']
-    sys.exit(mend(words[0], words[-1]) if '--mend' in sys.argv else main(*words[:2]))
+    sys.exit((mend if '--mend' in sys.argv else once)(words[0], words[-1]))
