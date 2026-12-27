@@ -12,12 +12,8 @@ the next run if this one was cut off.
                      game is yours, and the report still says what the run reached. A script that ends with "live" (live, live-title) goes on
                      with the steps d1-pilot.py sends.
   --bots pvp|all     AI players (lab/crucible-bots) for as long as the game runs: they fill Crucible matches, and with "all" strikes, raids,
-<<<<<<< HEAD
-                     missions and patrols beside you too. Each is somebody (bodylab/people.py). Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
-  --vr N             D1_VR: 0 flat (default), 1 the flat screen in a headset, 2 stereo.
-=======
                      missions and patrols beside you too. Each has a name of its own. Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
->>>>>>> native-pilot
+  --vr N             D1_VR: 0 flat (default), 1 the flat screen in a headset, 2 stereo.
   --guardian WHO     own: your own save (default). geared: the servers' stock Guardian, with gear and the Director open (default with --auto).
                      new: no Guardian yet, so the game opens character creation. geared and new are made for this run and saved in
                      its folder: your own save is neither read nor written.
