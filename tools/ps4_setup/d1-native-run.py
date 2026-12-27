@@ -12,7 +12,7 @@ the next run if this one was cut off.
                      game is yours, and the report still says what the run reached. A script that ends with "live" (live, live-title) goes on
                      with the steps d1-pilot.py sends.
   --bots pvp|all     AI players (lab/crucible-bots) for as long as the game runs: they fill Crucible matches, and with "all" strikes, raids,
-                     missions and patrols beside you too. Each is somebody (bodylab/people.py). Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
+                     missions and patrols beside you too. Each has a name of its own. Only ever against the servers on this PC. Needs numpy (--python names a Python with it).
   --guardian WHO     own: your own save (default). geared: the servers' stock Guardian, with gear and the Director open (default with --auto).
                      new: no Guardian yet, so the game opens character creation. geared and new are made for this run and saved in
                      its folder: your own save is neither read nor written.
@@ -144,10 +144,14 @@ def bots_command(python, kind, staging, log, release=Path(), servers=None):
     """The bots' watcher and its environment: it finds the game by itself and fills each activity as it loads."""
     env = {"D1_RUN_STAGING": str(staging), "D1_SHAD_LOG": str(log)}
     env["CB_PVE_BOTS" if kind == "all" else "CB_NO_PVE_BOTS"] = "1"
-    # what their walking maps are read with (navmaps.py)
+    # what walking maps are made with, from your own packages
     env.update(D1_SERVER_BIN=str(servers or release / "bin" / "servers"), D1_NODE=str(release / "bin" / "node" / "node.exe"),
                D1_UNPACKER=str(release / "tools" / "script-host" / "tools" / "unpack.mjs"))
-    return [str(python), str(REPO / "lab" / "crucible-bots" / "bodylab" / "matchbots.py"), "people"], env
+    bodylab = REPO / "lab" / "crucible-bots" / "bodylab"
+    # keys: each has a name of its own on the score board; without it they share yours, and nothing scores. people: and each is somebody, in a tree
+    # that has them
+    words = ["keys"] + (["people"] if (bodylab / "people.py").is_file() else [])
+    return [str(python), str(bodylab / "matchbots.py"), *words], env
 
 
 def report(log, auto=False, receipt=None):

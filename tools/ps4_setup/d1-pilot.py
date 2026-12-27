@@ -12,7 +12,7 @@ do      sends steps, done one after the other. Each is answered: what it did, or
             click X Y [BUTTONS]   point there and press (cross unless you say otherwise)
         where X and Y, as for point, may be pixels of the last screenshot. A shot is answered with the picture's path. Some pages (the
         Crucible's) slide against the cursor: point, take another shot, and point again where the thing is then.
-go      go X Y [Z]: to a place on the ground, along the walking map of the world you are in (lab/crucible-bots/bodylab/navmaps.py makes it): round
+go      go X Y [Z]: to a place on the ground, along the bots' walking map of the world you are in (bodylab/navmesh-<world>.json, made when they join): round
         walls, over steps; as far as it gets, and it says where that is. go AHEAD RIGHT m: from where you stand and look, in metres.
 orbit   answers whatever popups orbit begins with, until orbit itself is on the screen.
 to      from orbit into an activity, whatever popups are in the way: to match (a Private Match, the lobby's own game and map), to devils-lair, to
@@ -169,11 +169,35 @@ def log_tail(path, size=400_000):
         return []
 
 
-def doing(lines):
+def last_said(path, text, part=4_000_000, longest=4096):
+    """What follows that text where the log has it last, to the end of its line; None when it has it nowhere. It looks from the end back through all
+    of it: the game may write many megabytes between two states. (A line that isn't whole yet doesn't count.)"""
+    text = text.encode()
+    try:
+        with open(path, "rb") as f:
+            end, behind = f.seek(0, os.SEEK_END), None
+            while end > 0:
+                at = max(0, end - part)
+                f.seek(at)
+                piece, end = f.read(end - at), at
+                if behind is None:
+                    if b"\n" not in piece:
+                        continue
+                    piece, behind = piece[:piece.rfind(b"\n") + 1], b""
+                piece += behind
+                if (found := piece.rfind(text)) >= 0:
+                    return piece[found + len(text):].split(b"\n", 1)[0].replace(b"\0", b"").decode("utf-8", "replace").strip()
+                behind = piece[:longest]
+    except OSError:
+        pass
+    return None
+
+
+def doing(path):
     """What the log says the game is doing: its state, and the latest frame rate."""
-    state = next((m[1] for line in reversed(lines) if (m := re.search(r"state_manager: Entering state '([^']+)'", line))), "unknown")
-    rate = next((m[1] for line in reversed(lines) if (m := re.search(r"\[rate\] last \d+ s: ([\d.]+) frames/s", line))), None)
-    return f"state {state}" + (f", {rate} frames a second" if rate else "")
+    state = (last_said(path, "state_manager: Entering state '") or "unknown").split("'")[0]
+    rate = re.match(r"\d+ s: ([\d.]+) frames/s", last_said(path, "[rate] last ") or "")
+    return f"state {state}" + (f", {rate[1]} frames a second" if rate else "")
 
 
 def start(words):
@@ -193,7 +217,7 @@ def start(words):
         print(f"the run ended before it took steps (exit code {runner.returncode}). {out} ends with:", file=sys.stderr)
         print("\n".join(out.read_bytes().replace(b"\0", b"").decode("utf-8", "replace").splitlines()[-15:]), file=sys.stderr)
         return 2
-    print("the game takes steps now: " + doing(log_tail(game.run()["log"])))
+    print("the game takes steps now: " + doing(game.run()["log"]))
     return 0
 
 
@@ -215,7 +239,7 @@ def do(steps):
             game.keep(picture=picture_size(path))
             said = str(path)
         print(f"{'ok' if ok else 'NO'}  {line}" + (f": {said}" if said else ""))
-    print(doing(log_tail(game.run()["log"])))
+    print(doing(game.run()["log"]))
     return 0 if all(ok for _, ok, _ in done) else 1
 
 
@@ -228,8 +252,8 @@ def place(said):
     return ((float(m[1]), float(m[2]), round(float(m[3]) - WAIST, 2)), float(m[4])) if m else None
 
 
-def world_of(lines):
-    return next((m[1] for line in reversed(lines) if (m := re.search(r"successfully changed world to: (\S+)", line))), None)
+def world_of(path):
+    return (last_said(path, "successfully changed world to: ") or "").split(" ")[0] or None
 
 
 def legs(points, jumps=(), longest=25.0):
@@ -262,7 +286,7 @@ def go(words):
         to = (x + ahead * math.cos(turn) + right * math.sin(turn), y + ahead * math.sin(turn) - right * math.cos(turn), None)
     else:
         to = tuple(map(float, words[:3])) if len(words) > 2 else (*map(float, words[:2]), None)
-    world = world_of(log_tail(game.run()["log"], 20_000_000))
+    world = world_of(game.run()["log"])
     kept = HERE.parents[1] / "lab" / "crucible-bots" / "bodylab" / f"navmesh-{world}.json"
     if not kept.is_file():
         print(f"NO  there is no walking map of {world} yet: the bots make it when they join", file=sys.stderr)
@@ -357,7 +381,7 @@ def to(name):
     if failed:
         print("NO  {}: {}".format(*failed[0]), file=sys.stderr)
         return 1
-    print("there: " + doing(log_tail(game.run()["log"])))
+    print("there: " + doing(game.run()["log"]))
     return 0
 
 
@@ -367,9 +391,8 @@ def state():
         print("no game is taking steps: d1-pilot.py start", file=sys.stderr)
         return 2
     print(game.send(["where"])[0][2])
-    lines = log_tail(game.run()["log"])
-    print(doing(lines))
-    print("\n".join("  " + line[:200] for line in lines[-12:]))
+    print(doing(game.run()["log"]))
+    print("\n".join("  " + line[:200] for line in log_tail(game.run()["log"])[-12:]))
     return 0
 
 

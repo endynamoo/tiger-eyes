@@ -104,6 +104,9 @@ class Bots(unittest.TestCase):
         watcher = Path(words[1]).read_text(encoding="utf-8")
         for name in ("CB_PVE_BOTS", "CB_NO_PVE_BOTS"):
             self.assertIn(name, watcher)
+        self.assertIn("keys", words, "without a key of its own no bot scores")
+        for word in words[2:]:
+            self.assertIn(f"'{word}' in sys.argv", watcher, "a word the watcher of this tree knows")
 
 
 class Swap(unittest.TestCase):
