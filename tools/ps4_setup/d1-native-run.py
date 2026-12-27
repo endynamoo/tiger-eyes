@@ -86,7 +86,8 @@ def guardian_profile(who, session, name, bots=None):
         if who == "geared":  # it has done A Guardian Rises and seen its film, and Hangar Stakes (worlds/activities.tsv): the Director's Tower is
             lines.append("?D1_STORE_SEED_COMPLETED=164,165,229")  # shut before the first, and leads to the last until that is seen
     if bots:  # there are people enough, only not where matchmaking looks: it starts with you alone, soon, and they fill what is free
-        lines += ["?D1_MM_MIN_PLAYERS=1", "?D1_MM_START_WAIT_S=5"]
+        lines += ["?D1_MM_MIN_PLAYERS=1", "?D1_MM_START_WAIT_S=5",
+                  "?D1_BOT_FRIENDS=${STAGING}/bot-friends.json"]  # some of them are your friends in the roster, where the servers and matchbots.py know that
         if bots == "all":  # enemies on patrol (full-game.env: off until the shared servers have run it), or nobody out there has anything to do
             lines.append("?D1_AH_PUBLIC_AMBIENT=1")
     base = "session-tower.env" if session == "tower" else "session-base.env"
