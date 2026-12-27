@@ -1381,6 +1381,13 @@ class Brain:
         Not in a raid (raid.py says who hides, and measured that hiding costs lives there), and never against players."""
         return PVE and PVE_ONLY and PVE_CARE and not (RAID is not None and RAID.on)
 
+    def knows_of(self, eid, e, me, dist):
+        """Can it know that this enemy is there? Somebody has seen him a moment ago, he has just hit it, or he is so near on the same floor that one hears
+        him. (It reads where all of them are. On patrol they gathered over a cellar full of enemies whom nobody had seen, a metre away by the map.)"""
+        now_, by_ = time.time(), getattr(self, 'hurt_by', None)
+        return now_ - SPOTTED.get(eid, -99.0) < SPOTTED_S or bool(by_ and by_[0] == eid and now_ - by_[1] < 5.0) \
+            or dist < HEARD_M and abs(e['pos'][2] - me[2]) < FLOOR_M
+
     def stays(self, on, other, me):
         """Does it stay on whom it has just chosen (for STAY_S), though this one looks better now? Not when that one stands at its throat, or is in sight
         and its own is not."""
@@ -1814,6 +1821,9 @@ class Brain:
                 if hid_ and time.time() - max((t_ for t_, _ in self.dmg_taken), default=-99.0) > 5.0:
                     SC['route_hidden_skip'] = SC.get('route_hidden_skip', 0) + 1
                     continue
+            if raid_d_ is None and self.careful() and not e.get('wanted') and not self.knows_of(eid, e, me, d):
+                SC['unknown_skip'] = SC.get('unknown_skip', 0) + 1
+                continue
             # 13 Dec 20:53 gauntlet: 8 live enemies, all beyond 60 m -> the bots roamed 300 s and never fired. With only
             # enemies to fight (PVE_ONLY) the nearest one is the target at any range (hunted along the nav mesh)
             if OBJECTIVE:
@@ -5518,6 +5528,8 @@ GOD_FWD = float(os.environ.get('CB_GOD_FWD', GOD_FWD))   # A/B the eye point ahe
 SELFHIT = []   # self-hit samples (see the damage loop)
 STAY_HIT_M = float(os.environ.get('CB_STAY_HIT_M', '14'))      # and so much more while its shots are hitting him
 STAY_S, THROAT_M = 2.0, 8.0         # s: whom it has just chosen it does not leave so soon (Brain.stays); m: unless another one stands so near
+SPOTTED, SPOTTED_S = {}, 12.0       # enemy -> when one of the bots last saw him; s: so long all know of him (Brain.knows_of)
+HEARD_M, FLOOR_M = 18.0, 3.5        # m: an enemy nobody has seen is known of so near, on the same floor
 HIDDEN_S = 6.0                      # s: so long it counts that an enemy was behind a wall
 WATCH_S = 2.5                       # s: so long it watches where an enemy went out of sight; then it looks where it goes, and not at a wall
 STAY_M = float(os.environ.get('CB_STAY_M', '8'))      # m another AI enemy must be better by than the one a bot is on
@@ -7875,6 +7887,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 res_ = act.los_results(len(los_map))
                 for (bb_, tid_), r_ in zip(los_map, res_):
                     bb_.los_seen[tid_] = (r_, now)
+                    if r_:
+                        SPOTTED[tid_] = now
                     if r_ and bb_.target and bb_.target[0] == tid_:
                         bb_.seen_t = now                # 17:40: when this bot last saw its target
                     los_stat[r_ and 1 or 0] += 1
