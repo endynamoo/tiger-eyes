@@ -336,6 +336,12 @@ class Crew(unittest.TestCase):
         self.assertEqual(sorted(p.kind for p in people.Roster(self.home).crew()), sorted(people.CREW_KINDS))
         self.assertEqual([p.name for p in people.Roster(self.home).crew(random.Random(2))], first)
 
+    def test_a_file_that_cannot_be_read_stays_as_it_is(self):
+        kept = Path(self.home).with_name('crew.json')
+        kept.write_text('{"crew": ["NorthStarNelly", "SnackBreakSue"', encoding='utf-8')         # (half written, or a slip of whoever edits it)
+        self.assertEqual(len(people.Roster(self.home).crew()), people.CREW)
+        self.assertEqual(kept.read_text(encoding='utf-8'), '{"crew": ["NorthStarNelly", "SnackBreakSue"')
+
     def test_then_those_you_played_with_most(self):
         r = people.Roster(self.home)
         for p, times in zip(r.people[::97], (3, 9, 1)):

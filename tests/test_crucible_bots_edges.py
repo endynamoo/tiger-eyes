@@ -67,6 +67,49 @@ class Falling(unittest.TestCase):
         f.see(1, 0.2, (0.0, 0.0, -200.0))                           # (a body cleared away)
         self.assertIsNone(f.died(1))
 
+    def test_a_place_that_kills_is_learnt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp, 'falls-x.json'))
+            f = edges.Falls(path)
+            self.assertEqual(f.of_nothing((10.0, 0.0, 5.0)), 1)
+            self.assertEqual(f.avoid((40.0, 0.0, 5.0))[0][:2], (10.0, 0.0), 'ways go round it from the first on')
+            self.assertFalse(f.ahead((4.0, 0.0, 5.0), (1.0, 0.0)), 'one may have been something else')
+            self.assertEqual(f.of_nothing((13.0, 2.0, 5.5)), 2)
+            f = edges.Falls(path)
+            self.assertEqual(len(f.zones), 1)
+            self.assertTrue(f.ahead((4.0, 0.0, 5.0), (1.0, 0.0)))
+            self.assertFalse(f.ahead((4.0, 0.0, 5.0), (-1.0, 0.0)), 'out of it one may go')
+            self.assertFalse(f.ahead((4.0, 0.0, 12.0), (1.0, 0.0)), 'on another floor it is no matter')
+            self.assertEqual(f.avoid((12.0, 0.0, 5.0)), [], 'who is in it has to find a way out')
+            self.assertEqual(f.of_nothing((60.0, 0.0, 5.0)), 1, 'another place')
+
+    def test_where_you_stand_alive_it_was_something_else(self):
+        f = edges.Falls()
+        f.of_nothing((10.0, 0.0, 5.0)), f.of_nothing((90.0, 0.0, 5.0))
+        for now in (100.0, 101.0, 102.0):
+            f.harmless((11.0, 0.0, 5.0), now)
+        self.assertEqual(len(f.zones), 2, 'not at once')
+        f.harmless((40.0, 0.0, 5.0), 103.0), f.harmless((11.0, 0.0, 5.0), 104.0)
+        self.assertEqual(len(f.zones), 2, 'and not in passing')
+        f.harmless((11.0, 0.0, 5.0), 107.5)
+        self.assertEqual([z[0] for z in f.zones], [90.0])
+
+    def test_an_old_file_without_zones_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'falls-x.json')
+            path.write_text('{"edges": [[1.0, 2.0, 3.0]]}', encoding='utf-8')
+            f = edges.Falls(str(path))
+            self.assertEqual((f.edges, f.zones), ([(1.0, 2.0, 3.0)], []))
+
+    def test_what_kind_of_death_it_was(self):
+        """No hit, no fall and not all at once: the place."""
+        for hits, fell, with_, zones in (([], False, 1, 1), ([(99.0, 30.0, None, 7, None)], False, 1, 0), ([], True, 1, 0), ([], False, 9, 0)):
+            b = types.SimpleNamespace(i=3, died=(100.0, (10.0, 0.0, 5.0)), pve_taken=hits)
+            falls, said = edges.Falls(), []
+            with mock.patch.object(brain, 'FALLS', [falls]), mock.patch.object(brain, 'FELL', {3: 100.2} if fell else {}):
+                brain.place_that_kills(b, with_, 11, said.append)
+            self.assertEqual((len(falls.zones), len(said)), (zones, zones), (hits, fell, with_))
+
     def test_a_file_nobody_can_write_ends_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = edges.Falls(str(Path(tmp, 'no such folder', 'falls.json')))
@@ -170,6 +213,24 @@ class OffTheMap(unittest.TestCase):
     def test_nobody_goes_straight_ahead_where_the_map_ends(self):
         self.assertLess(self.go(), 10.5)                              # (a map ends half a metre before the edge)
         self.assertLess(self.go(flags=brain.JUMP), 10.5, 'nor in a hop')
+
+    def test_nobody_hops_over_the_edge_in_a_fight(self):
+        """With a body that flies: in the air (lab_gate: faster than 1.5 m/s up or down) no guard holds anybody, so the hop itself is taken back."""
+        for name in ('off_map', 'on_way', 'edge_guard'):
+            setattr(self.b, name, types.MethodType(getattr(brain.Brain, name), self.b))
+        self.b.unstick_until = 0.0
+        x = z = up = 0.0
+        with mock.patch.object(brain, 'RAY_CLIFF', True), mock.patch.object(brain, 'FALLS', [None]):
+            for k in range(600):
+                t, out = 100.0 + k / 30, [(0x20, 1.0), (0x24, 0.0), (0x38, 1)]
+                flags = self.guard((x, 0.0, z), out, brain.JUMP if k % 90 < 9 else 0, t)          # (a hop of 0.3 s every three seconds)
+                flags = self.b.edge_guard((x, 0.0, z), out, flags, t)
+                up = 5.0 if flags & brain.JUMP and z <= 0.0 else up - 10.0 / 30
+                x, z = x + dict(out)[0x20] * 6.0 / 30, max(0.0, z + up / 30)
+                up = up if z > 0.0 else 0.0
+                self.b.air_now = abs(up) > 1.5
+                self.b.trail = [*self.b.trail, (t, (x, 0.0))][-60:]
+        self.assertLess(x, 10.6)
 
     def test_after_you_beside_the_map(self):
         self.b.path_used, self.b.nav_path = ('nav', 1e9), [(14.0, 0.0, 0.0), (30.0, 0.0, 0.0)]

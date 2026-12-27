@@ -71,7 +71,10 @@ class Hand:
         if h in (0, 0xFFFFFFFF):
             return False
         if self.bodies.get(i) != h:
-            x, y, z = struct.unpack('<3f', self.p.read(goto._object(self.p, self.base, h) + LOOK, 12))
+            try:
+                x, y, z = struct.unpack('<3f', self.p.read(goto._object(self.p, self.base, h) + LOOK, 12))
+            except OSError:                                      # (it has just died: its old body's handle is still there)
+                return False
             if not all(math.isfinite(v) for v in (x, y, z)) or abs(x) + abs(y) < 1e-3:
                 return False
             begin = self.p.u(self._at(i) + 8, 'I') + 1

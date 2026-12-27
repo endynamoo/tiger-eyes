@@ -265,12 +265,12 @@ class InTheBrain(unittest.TestCase):
                     if eid:
                         self.b.los_seen[eid] = (int(foes[eid[1]][1]), self.now)
                         if foes[eid[1]][1]:
-                            brain.SPOTTED[eid] = self.now
+                            brain.SPOTTED[0, eid] = self.now
                 self.now += 1 / 30
         return out
 
     def test_behind_walls_it_does_not_go_from_one_to_the_next_and_back(self):
-        brain.SPOTTED.update({('e', k): 1e9 for k in 'abcd'})                     # (somebody has just seen them all)
+        brain.SPOTTED.update({(0, ('e', k)): 1e9 for k in 'abcd'})                     # (somebody has just seen them all)
         out = self.whom({'a': (place(0, 60), False), 'b': (place(80, 64), False), 'c': (place(-90, 66), False), 'd': (place(170, 68), False)})
         self.assertLessEqual(sum(a != b for a, b in zip(out, out[1:])), 6)
 
@@ -289,6 +289,18 @@ class InTheBrain(unittest.TestCase):
         self.assertIsNone(self.whom({'a': (far, False)}, 13.0)[-1], 'and after a while it is forgotten')
         self.b.hurt_by = (('e', 'a'), self.now)
         self.assertEqual(self.whom({'a': (far, False)}, 1.0)[-1], 'a', 'unless he shoots')
+
+    def test_what_another_fireteam_has_seen_it_does_not_know(self):
+        brain.ENEMIES[('e', 'a')] = {'pos': list(place(0, 60))}
+        for mine, knows in ((2, True), (1, False)):
+            with mock.patch.object(brain, 'FIRETEAM', {1: mine, 5: 2}), mock.patch.object(brain.time, 'time', lambda: self.now):
+                brain.SPOTTED[2, ('e', 'a')] = self.now
+                self.assertIs(self.b.knows_of(('e', 'a'), brain.ENEMIES[('e', 'a')], ME, 60.0), knows)
+
+    def test_enemies_make_camps(self):
+        for k, at in enumerate(((0, 0), (3, 4), (80, 0), (84, 2), (-60, 5))):
+            brain.ENEMIES[k] = {'pos': [*at, 0.0]}
+        self.assertEqual(len(brain.camps()), 3)
 
     def test_a_hit_says_where_from(self):
         """By where the enemy is, or, not knowing that, by the side of the body it lies on."""

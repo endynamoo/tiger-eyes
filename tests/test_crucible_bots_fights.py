@@ -240,6 +240,17 @@ class NotAmongThem(Setting):
 
 
 class DeathLine(Setting):
+    def test_a_shot_from_nobody_on_the_list_is_run_from_too(self):
+        self.foe(7, (20.0, 0.0), True)
+        tgt = (('e', 7), [20.0, 0.0, 0.0])
+        self.assertEqual(self.bot.threats(self.me, tgt, self.now), [(20.0, 0.0, 0.0)])
+        with mock.patch.object(brain, 'thing_at', return_value=(3.0, 4.0, 60.0)), mock.patch.object(brain, 'who_is_it') as asked:
+            brain.hit_taken(self.bot, (1, 90.0, None, 'place'), 0x99, self.now, (0.0, 0.3, 1.0), self.me)
+            brain.hit_taken(self.bot, (1, 90.0, None, 'place'), 0x5007, self.now, (0.0, 0.3, 1.0), self.me)
+        self.assertEqual(asked.call_count, 1, 'who is on the list is no stranger')
+        self.assertEqual(self.bot.threats(self.me, tgt, self.now)[0], (3.0, 4.0, 60.0))
+        self.assertNotIn((3.0, 4.0, 60.0), self.bot.threats(self.me, tgt, self.now + 5.0))
+
     def test_who_killed_it_is_said_even_when_the_shot_is_read_after_the_death(self):
         self.foe(7, (20.0, 0.0))
         self.assertIn('no hit came in', brain.killer_line(self.bot, self.me, self.now))

@@ -69,7 +69,8 @@ def spread(me, n, world, near=10.0, far=55.0, rng=random):
 def about(me, n, beside, world):
     """n places on the walking map: `beside` of them next to you, the others spread about. When you stand off the map (on the ledge you landed on) those
     come to the nearest floor that is on it, and where there are fewer places than people, some share one: nobody is put where there may be no floor."""
-    out = spread(me, n, world)
+    near, far = map(float, os.environ.get('CB_FAR', '10,55').split(','))            # (on patrol further off: nobody is there because of you)
+    out = spread(me, n, world, near, far)
     if not out:
         raise OSError('the walking map has no floor for anybody')
     try:

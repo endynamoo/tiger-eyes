@@ -173,6 +173,9 @@ class InTheLoop(unittest.TestCase):
         self.assertAlmostEqual(self.p.hand.view(3), -2.0, places=4)
         self.p.body(3, 0xFFFFFFFF)
         self.assertFalse(self.p.hand.take(3))
+        self.p.body(3, 0x3000)
+        with mock.patch.object(goto, '_object', side_effect=OSError('stale object handle')):
+            self.assertFalse(self.p.hand.take(3), 'one that has just died ends nothing')
 
     def test_no_number_passes_and_does_no_harm(self):
         self.taken()
