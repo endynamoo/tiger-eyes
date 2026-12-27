@@ -18,6 +18,7 @@ kept the target in front) and prefers what worked (epsilon-greedy), saved to bod
 import json, math, os, random, re, struct, time
 import actions
 import gamelog
+import guest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, 'brain-memory.json')
@@ -5672,7 +5673,8 @@ def match_report(i, incidents, say):
         f.write(f'crucible-bot-report {BOT_ID | i:#x} ' + ' '.join(str(t) for t in incidents) + '\n')
 
 
-_SHAD_LOG = os.environ.get('CB_SHAD_LOG') or os.environ.get('D1_SHAD_LOG') or os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
+_SHAD_LOG = os.environ.get('CB_SHAD_LOG')      # else the one the running client writes (guest.py), looked for once
+_USUAL_LOG = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
 
 
 def _game_state():
@@ -5682,6 +5684,9 @@ def _game_state():
 
 def _game_log():
     """(state, world, how many worlds were loaded) as the game's log has it (gamelog.py)."""
+    global _SHAD_LOG
+    if _SHAD_LOG is None:
+        _SHAD_LOG = guest.log_path(guest.find(), _USUAL_LOG)
     if GAMELOG[0] is None or GAMELOG[0].path != _SHAD_LOG:
         GAMELOG[0] = gamelog.GameLog(_SHAD_LOG)
     return GAMELOG[0].read()
