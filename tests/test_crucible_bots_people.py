@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Who the bots are (lab/crucible-bots/bodylab/people.py), and that the brain waits for a person's reaction. Offline: no game, no private input."""
+import contextlib
 import ctypes
+import io
 import json
 import math
 import mmap
@@ -319,6 +321,69 @@ class Dressing(unittest.TestCase):
         for gun in range(3):
             got = {bot[phantom.STATS_AT + 128 * gun + 8 * k]: struct.unpack_from('<I', bot, phantom.STATS_AT + 128 * gun + 8 * k + 4)[0] for k in range(16)}
             self.assertEqual(got[phantom.ATTACK], 200, 'a gun of their own, as strong as yours')
+
+
+class Crew(unittest.TestCase):
+    """The few who come along everywhere."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = str(Path(tmp.name, 'people.json'))
+
+    def test_with_nobody_known_it_is_a_mixed_five_and_stays_that(self):
+        first = [p.name for p in people.Roster(self.home).crew(random.Random(1))]
+        self.assertEqual(sorted(p.kind for p in people.Roster(self.home).crew()), sorted(people.CREW_KINDS))
+        self.assertEqual([p.name for p in people.Roster(self.home).crew(random.Random(2))], first)
+
+    def test_then_those_you_played_with_most(self):
+        r = people.Roster(self.home)
+        for p, times in zip(r.people[::97], (3, 9, 1)):
+            p.m.update(matches=times, with_you=times)
+        a, b, c = r.people[0], r.people[97], r.people[194]
+        self.assertEqual(r.crew(random.Random(1))[:3], [b, a, c])
+
+    def test_the_first_of_them_sit_beside_you(self):
+        r = people.Roster(self.home)
+        crew = [p.name for p in r.crew()]
+        for bots, team_of, mode, n, where in ((range(1, 12), two_teams, 'pvp', 2, [2, 4]), (range(1, 12), lambda i: 0, 'social', 2, [1, 2]),
+                                              (range(1, 6), lambda i: 0, 'pve', 5, [1, 2, 3, 4, 5]), (range(1, 3), lambda i: 0, 'pve', 2, [1, 2]),
+                                              (range(1, 6), lambda i: i, 'pvp', 2, []), (range(1, 12), two_teams, 'pvp', 0, [])):
+            who = r.cast(bots, team_of, mode, crew=n)
+            self.assertEqual([i for i in who if who[i].crew], where, (mode, n))
+            self.assertEqual([who[i].p.name for i in where], crew[:len(where)])
+            self.assertEqual(len({w.p.name for w in who.values()}), len(bots), 'nobody twice')
+
+    def test_nobody_at_all(self):
+        r = people.Roster(self.home)
+        r.pick([])
+        self.assertFalse([w for w in r.cast(range(1, 6), lambda i: 0, 'pve', crew=5).values() if w.crew])
+
+    def test_they_stay_close_whoever_they_are(self):
+        loner = people.Person('X', 'sweat')
+        self.assertIsNone(people.Player(loner).side_m())
+        self.assertLess(people.Player(loner, crew=True).follow_m(), 8.0)
+        self.assertLess(people.Player(loner, crew=True).side_m(), 30.0)
+
+    def test_who_plays_them_knows_too(self):
+        r = people.Roster(self.home)
+        with mock.patch.dict('os.environ', {'CB_CREW': '2,4'}):
+            who = r.seat({i: p.name for i, p in enumerate(r.people[:5], 1)})
+        self.assertEqual([i for i in who if who[i].crew], [2, 4])
+
+    def test_picked_by_name(self):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), mock.patch.object(people, 'home', return_value=self.home):
+            self.assertEqual(people.main(['crew', 'northstarnelly', 'SnackBreakSue', 'NorthStarNelly']), 0)
+            self.assertEqual([p.name for p in people.Roster(self.home).crew()], ['NorthStarNelly', 'SnackBreakSue'])
+            self.assertEqual(people.main(['crew', 'NorthStarNely']), 1)
+            self.assertIn('NorthStarNelly', said.getvalue().splitlines()[-1])
+            self.assertEqual(people.main(['crew', *(p.name for p in people.Roster(None).people[:6])]), 1)
+            self.assertEqual([p.name for p in people.Roster(self.home).crew()], ['NorthStarNelly', 'SnackBreakSue'], 'a mistake changes nothing')
+            self.assertEqual(people.main(['crew', 'none']), 0)
+            self.assertEqual(people.Roster(self.home).crew(), [])
+            self.assertEqual(people.main(['crew', 'auto']), 0)
+            self.assertEqual(len(people.Roster(self.home).crew()), people.CREW)
 
 
 def run(code, second):

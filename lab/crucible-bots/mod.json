@@ -15,6 +15,7 @@
  "overlay": false,
  "fps": 30,
  "pve_bots": false,
+ "crew": 2,
  "shared_bots": false,
  "team_gap": false,
  "holds": {

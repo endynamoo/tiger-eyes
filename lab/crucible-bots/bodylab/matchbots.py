@@ -274,14 +274,17 @@ def bot_join_lines(n, ffa):
     return out
 
 
-def invite(env, n, mode, team_of):
-    """With `people`: who the n bots of this match are, told to the programs that add and play them (people.seated)."""
+def invite(env, n, mode, team_of, crew=None):
+    """With `people`: who the n bots of this match are, told to the programs that add and play them (people.seated). So many of your crew come along, on
+    your side (people.Roster.crew; as many as mod.json's "crew" says, 2, where nothing else is asked for; 0 there: never any)."""
     if not PEOPLE or n < 1:
         return
     import people
-    who = people.Roster(people.home()).cast(range(1, n + 1), team_of, mode)
+    most = int(mod_cfg().get('crew', 2))
+    who = people.Roster(people.home()).cast(range(1, n + 1), team_of, mode, crew=most if crew is None else crew if most else 0)
+    env['CB_CREW'] = ','.join(str(i) for i in sorted(who) if who[i].crew)
     env['CB_PEOPLE'] = ','.join(who[i].p.name if i in who else '' for i in range(1, n + 1))
-    say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind})' for _, p in sorted(who.items())))
+    say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind}{", crew" if p.crew else ""})' for _, p in sorted(who.items())))
 
 
 def one_match(world):
@@ -603,7 +606,7 @@ def one_pve(world, kind, h):
     if kind == 'patrol' and PEOPLE and not shared:             # others who are out there, as on a server with people on it
         strangers = strangers_for(cfg, n)
         env.update(CB_SPREAD='1', CB_WITH_YOU=str(n))
-    invite(env, n + strangers, 'social' if strangers else 'pve', lambda i: 0)
+    invite(env, n + strangers, 'social' if strangers else 'pve', lambda i: 0, crew=n)      # (your fireteam is your crew)
     ensure_mesh(world, world)
     rec = None
     if cfg.get('record_pve', True) and not cfg.get('record') and not recorder_running() \

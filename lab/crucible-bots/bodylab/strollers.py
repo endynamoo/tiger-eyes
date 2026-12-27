@@ -35,6 +35,8 @@ AT_HUBS = 0.6                              # ... or, where none is known, to a p
 LEAST, BEYOND = 1.2, 1.0                   # m: how near one stands to a vendor; and how far past the reach, for the walking map ends before a counter does
 APART, THERE = 1.4, 0.4                    # m between two who shop; how exactly one goes to one's place
 ROOM = 3                                   # people at one vendor at a time; one at a terminal
+CREW_FAR, CREW_BY = 14.0, 5.0              # m: your crew comes after you from here on; and so near they stand to you
+MET_M, MET_S = 12.0, 60.0                  # who was so near to you for so long in all has met you: they remember that
 
 
 def wrap(a):
@@ -53,12 +55,20 @@ class Stroller:
         self.hop_t = now + rng.expovariate(1.0 / self.hop_every)
         self.jump_until, self.moved, self.tries, self.walked = 0.0, None, 0, 0.0
         self.met, self.greet = False, None                       # greet: (from, to), when they look at you
+        self.called, self.beside = now, 0.0                      # your crew: when they last looked where you are. How long they were near you, s
 
     def plan(self, now, me, you, others, route):
-        """A new errand: near you as often as they care to be, to a stand or where people meet, where somebody stands, or anywhere."""
+        """A new errand: near you as often as they care to be, to a stand or where people meet, where somebody stands, or anywhere. Your crew only
+        goes to stands near you, and else where you are."""
         r, to = self.rng.random(), None
         self.go()
-        if you and r < 0.5 * self.who.near:
+        if you and self.who.crew:
+            far = math.dist(me, you) > CREW_FAR
+            if not far and self.stands and r < 0.5 and (got := self.stands.visit(self, me, you, others, CREW_FAR)):
+                self.stand, to = got
+            else:
+                about, reach = you, CREW_BY
+        elif you and r < 0.5 * self.who.near:
             about, reach = you, 18.0
         elif self.stands and self.rng.random() < AT_STANDS and (got := self.stands.visit(self, me, you, others)):
             self.stand, to = got
@@ -93,6 +103,11 @@ class Stroller:
         if self.yaw is None:
             self.yaw = self.rng.uniform(-math.pi, math.pi)
         want, push = self.yaw, 0.0
+        if you and math.dist(me, you) < MET_M:
+            self.beside += dt
+        if you and self.who.crew and now - self.called > 1.0 and math.dist(me, you) > CREW_FAR and not (self.path and math.dist(self.path[-1], you) < CREW_FAR):
+            self.called = now                                    # you have gone on: so do they
+            self.plan(now, me, you, others, route)
         near = you is not None and math.dist(me, you) < MEET
         if near and not self.met:                                 # it takes them a moment to see you there, and it doesn't last
             seen = now + self.who.reaction(now) + self.rng.uniform(0.1, 0.8)
@@ -108,7 +123,8 @@ class Stroller:
             left = math.dist(me[:2], self.path[-1][:2]) if self.stand else 99.0
             last = left < 2.5                                     # (no running or hopping up to a counter)
             want = math.atan2(to[1] - me[1], to[0] - me[0])
-            push = (min(self.push, 0.5) if last else self.push) if abs(wrap(want - self.yaw)) < 0.9 else 0.0
+            pace = 1.0 if you and self.who.crew and math.dist(me, you) > CREW_FAR else self.push      # (your crew runs to catch up)
+            push = (min(pace, 0.5) if last else pace) if abs(wrap(want - self.yaw)) < 0.9 else 0.0
             if now >= self.hop_t and not last:
                 self.jump_until, self.hop_t = now + 0.15, now + self.rng.expovariate(1.0 / self.hop_every)
             if self.moved is None or math.dist(me[:2], self.moved[1][:2]) > 0.5:
@@ -161,13 +177,13 @@ class Stands:
     def leave(self, who):
         self.at.pop(who, None)
 
-    def visit(self, who, me, you, people):
+    def visit(self, who, me, you, people, within=None):
         """(a stand, a place in front of it that nobody has), or None. Only in the area you are in (the one whose stands you are nearest to): whether the floor of
         the others is loaded then is not known."""
         area = you and min(self.stands, key=lambda s: math.dist(s['at'], you))['area']
         there, shops = [n for n, _ in self.at.values()], {}
         for n, s in enumerate(self.stands):
-            if you and (area is not None and s['area'] not in (None, area) or math.dist(s['at'], you) > Errand.AWAY):
+            if you and (area is not None and s['area'] not in (None, area) or math.dist(s['at'], you) > (within or Errand.AWAY)):
                 continue
             if s['vendor'] != self.last.get(who):
                 shops.setdefault(s['vendor'], []).append((n, s, there.count(n)))
@@ -359,6 +375,10 @@ def main(secs, n):
             act.uninstall()
         except OSError:
             pass
+        met = {i: who[i] for i in bots if them[i].beside >= MET_S}
+        if met:
+            roster.remember(met, lambda i: 0)
+            say('strollers: they remember you now: ' + ', '.join(p.p.name for p in met.values()))
     return 0
 
 
