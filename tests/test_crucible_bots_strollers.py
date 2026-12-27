@@ -182,7 +182,7 @@ class WhereTheyArePut(unittest.TestCase):
         self.assertEqual(near[:2], [True, True])
         self.assertFalse(any(near[2:]))
         off = floorspot.about((-9.0, 5.0, 0.0), 11, 2, 'w')
-        self.assertLess(max(p[0] for p in off[:2]), min(p[0] for p in off[2:]), 'from the ledge: the nearest there are')
+        self.assertEqual([p[0] for p in off[:2]], [5.0, 15.0], 'from the ledge: the nearest there are')
 
     def social(self, **env):
         ran = []
