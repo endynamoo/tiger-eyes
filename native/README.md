@@ -35,7 +35,8 @@ newer), so it needs no compiler or system headers. From a source checkout, Play 
 (`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/ProjectTiger/data/d1native-build.log`)
 and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
 `tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
-This PC always uses the emulator. `native/Play-Native.sh` is the separate native launcher.
+On Linux, This PC uses the emulator there; on Windows the option also plays against the servers on This PC (its network checked
+against the real servers, not yet seen in the game). `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
@@ -390,6 +391,72 @@ display-pacer, input-timing and settings checks on made-up records.
 
 Closing the window stops the game and prints the summary.
 
+### Runs on this PC, by hand or by themselves (Windows)
+
+`tools/ps4_setup/d1-native-run.py` plays a build of d1native against the servers on this PC: no internet, no tester key and no
+emulator. It takes an unpacked tester release whose Setup was run once for This PC, puts your build in the place of the release's
+own for the run, and says afterwards what the run reached, its frame rate and what went wrong (`report.json` in the run's folder).
+
+```
+python tools/ps4_setup/d1-native-run.py --release <release folder>                  # play it yourself
+python tools/ps4_setup/d1-native-run.py --release <release folder> --auto orbit     # it plays itself, and passes or fails
+python tools/ps4_setup/d1-native-run.py --release <release folder> --bots all       # with AI players (lab/crucible-bots)
+```
+
+`--guardian` says who plays: your own save (the default when you play), or one made for the run and kept in its folder: `geared` (the default with
+`--auto`) or `new`, for character creation. Those two neither read nor write your own save.
+
+A script (`D1_AUTO=<file>`; `tools/auto/`) has one step a line: wait for a text in the log, press, hold a stick, take a
+screenshot. The steps are listed in `src/d1auto.c`. The buttons go in where the game reads its controller, so the window needs no
+focus. `tools/auto_test.c` and `tests/test_native_run.py` cover it offline. Run with the game on Windows (56578, local servers): from the title to
+orbit by itself.
+
+`tools/ps4_setup/d1-pilot.py` plays step by step while the game runs, for a person at a terminal or a program that looks at the screenshots:
+
+```
+python tools/ps4_setup/d1-pilot.py start --release <release folder>                 # to orbit, and then it waits for steps
+python tools/ps4_setup/d1-pilot.py to tower                                         # from orbit: match, devils-lair, patrol-earth, tower
+python tools/ps4_setup/d1-pilot.py go 174.5 -243.4 13.7                             # to a place, along the bots' walking map
+python tools/ps4_setup/d1-pilot.py leave                                            # back to orbit
+python tools/ps4_setup/d1-pilot.py do "turn 90 0" "pad 1 r2 0 -1 0 0" where shot    # turn right, run and fire, say where, take a picture
+python tools/ps4_setup/d1-pilot.py stop
+```
+
+The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `to` (all but
+patrol-earth), `leave`, and turning, walking, jumping and firing in a Skirmish on The Anomaly. `go` walks 200 m in the Cosmodrome; it does not manage every leap.
+
+### VR headsets (experimental, off by default)
+
+For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
+(`tools/xr_screen_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+head tracking and stereo in a real one.
+
+- `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
+- `D1_VR=2`: stereo and head tracking in first person. The game draws the left and the right eye in turn, from one head pose
+  and at one instant (its clock is held between the two), and the headset only gets whole pairs. The aim follows the head,
+  the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
+  panel are on the flat screen. It switches interpolated rendering on, and needs `D1_FPS=0` (or "Max" in F10) and about twice
+  the headset's rate to be smooth.
+
+What to know:
+
+- Connect the headset and start its program first, and set that program as the PC's OpenXR runtime. Without a headset
+  the log says so (`[xr]`) and the game runs in its window as usual.
+- It needs the OpenXR loader: `openxr_loader.dll` beside `d1native.exe`, or `libopenxr_loader.so.1` on Linux.
+- The build needs the OpenXR headers (`openxr/openxr.h`): `build-win.ps1 -OpenXrInclude <folder>` or `$env:OPENXR_INCLUDE`
+  on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
+- The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
+  the window flickers between the two eyes.
+- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and there are no motion controllers.
+
+| variable | default | |
+|---|---|---|
+| `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
+| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
+| `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
+| `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160). A 16:9 picture has to be this wide to be high enough |
+
 ## Network (Project Tiger This PC servers)
 
 d1native uses real Linux sockets, and an HTTP/HTTPS client that loads the system OpenSSL
@@ -502,6 +569,9 @@ Not yet tested in the game, or between two PCs.
 - `src/draw.c`: draw execution (targets, pipelines, descriptors, GCN state -> Vulkan)
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
+- `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
+- `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`), or step by step (`D1_AUTO_LIVE`)
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

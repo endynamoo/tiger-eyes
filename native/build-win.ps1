@@ -8,12 +8,14 @@
 #   .\build-win.ps1 -Pgo use             rebuild optimised with the profile in $env:D1_PGO_DIR
 #   .\build-win.ps1 -NoLto               without link-time optimisation (use it with D1_PROF=1: it keeps the tables the sampler names functions by)
 # The Vulkan headers come from -VulkanInclude or $env:VULKAN_INCLUDE (a folder holding vulkan/vulkan.h).
+# The OpenXR headers (openxr/openxr.h), for D1_VR=1, from -OpenXrInclude or $env:OPENXR_INCLUDE. Without them the build has no VR.
 param([string]$Mingw = '', [string]$Names = '', [string]$VulkanInclude = $env:VULKAN_INCLUDE,
+      [string]$OpenXrInclude = $env:OPENXR_INCLUDE,
       [ValidateSet('', 'gen', 'use')][string]$Pgo = '', [switch]$NoLto)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if ($Mingw) { $env:PATH = "$Mingw;$env:PATH" }   # else gcc is taken from PATH (MinGW-w64 x86_64)
-$srcs = 'loader','detour','d1guard','d1ammo','settings','d1mouse','d1tele','d1prompts','d1rate','d1interp','hle_kernel','hle_system','hle_av','hle_gpu','drawq','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1discord' | ForEach-Object { "src/$_.c" }
+$srcs = 'loader','detour','d1guard','d1ammo','settings','d1mouse','d1tele','d1prompts','d1rate','d1interp','hle_kernel','hle_system','hle_av','hle_gpu','drawq','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1discord','d1xr','d1vr','d1auto' | ForEach-Object { "src/$_.c" }
 $hleSrcs = $srcs | Where-Object { $_ -notmatch 'win32|win_net' }   # the files with HLE( ) functions
 New-Item -ItemType Directory -Force build | Out-Null
 $gen = @('-I', 'gen_hle.py', 'build') + $hleSrcs
@@ -23,6 +25,7 @@ if ($LASTEXITCODE) { throw 'gen_hle.py failed' }
 $cflags = '-O3','-g','-std=gnu11','-Wall','-Wextra','-Wno-unused-parameter','-Wno-format','-Wno-attributes','-Wno-missing-field-initializers',
           '-Wno-format-truncation','-mstackrealign','-fno-omit-frame-pointer','-D_FILE_OFFSET_BITS=64','-Ibuild','-Isrc','-I../mods/runtime','-Isrc/win32','-include','d1_win.h'
 if ($VulkanInclude) { $cflags += "-I$VulkanInclude" }
+if ($OpenXrInclude) { $cflags += "-I$OpenXrInclude" }
 # -flto and the profile flags go to every compile and to the link. hle_table.c takes neither: it declares
 # the HLE functions loosely (only their addresses are taken).
 $opt = @()

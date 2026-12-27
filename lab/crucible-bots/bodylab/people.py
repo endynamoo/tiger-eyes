@@ -23,13 +23,7 @@ import os
 import random
 import time
 
-# Made-up names, at most 16 characters as on the console. (Whoever really has one of them has nothing to do with this.)
-NAMES = {
-    'grinder': ('BountyBacklog', 'OneMoreStrike', 'PatrolPigeon', 'EngramGoblin', 'SpinmetalSam', 'LootCaveLarry', 'RelicIronRae', 'DailyHeroicDot', 'VanguardVal', 'HelmDrop_Hal'),
-    'sherpa': ('CalmCallouts', 'FirstTimeOK', 'WipeCounter', 'RezOnRespawn', 'MechanicMoth', 'LanternLead', 'PlateLeft_Pat', 'AskMeAnything7'),
-    'sweat': ('xQuickscopeQ', 'TripMineTTV', 'HardlightHex', 'NoRadarNeeded', 'FlawlessFinn', 'PeekAndPray', 'FrameTrap', 'SkateOrDie_9'),
-    'casual': ('DadGamer_Dave', 'SundaySparrow', 'WhereIsMyGhost', 'JumpPuzzleJen', 'DanceInTower', 'BeepBoopExo', 'LostInTheCosmo', 'SnackBreakSue', 'FellOffAgain', 'ShinyRockFan'),
-}
+from names import NAMES          # {kind: names}: a thousand
 
 # kind: (mean of each trait, 0 to 1). skill: reaction and aim. nerve: how long they stand in a fight that goes badly. care: for whoever is
 # down. near: how close to you. cool: how little a good or a bad run changes them.
@@ -42,6 +36,8 @@ KINDS = {
 }
 SPREAD = 0.06                    # how much people of one kind differ (standard deviation)
 # how often each kind turns up
+OLD_FACES = 0.5                  # of the seats go to somebody you have met, once you know enough people: with a thousand there would be no regulars
+ENOUGH = 16                      # that many
 MIX = {'pvp': {'grinder': 3, 'sherpa': 1, 'sweat': 3, 'casual': 3}, 'pve': {'grinder': 5, 'sherpa': 3, 'sweat': 1, 'casual': 2},
        'social': {'grinder': 4, 'sherpa': 2, 'sweat': 2, 'casual': 4}}
 
@@ -215,13 +211,18 @@ class Roster:
         self.people = [Person(n, kind, kept.get(n)) for kind, names in NAMES.items() for n in names]
 
     def cast(self, bots, team_of, mode='pvp', now=None, rng=None):
-        """{bot: Player}: people who are on at this hour, by how often their kind turns up and how well they know you; then the
+        """{bot: Player}: people who are on at this hour, about half of them old faces once you know some; then the
         sides, as even as they come, with your friends on yours."""
         rng = rng or random.Random()
         hour = time.localtime(now).tm_hour
-        left = {p: MIX[mode][p.kind] / len(NAMES[p.kind]) * (1.0 + 3.0 * p.bond) * (1.0 if p.on_at(hour) else 0.1) for p in self.people}
+        now_on = lambda p: 1.0 if p.on_at(hour) else 0.1
+        # those you have met by how well you know them, the others by how often their kind turns up
+        met = {p: MIX[mode][p.kind] * (0.1 + p.bond) * now_on(p) for p in self.people if p.m['matches']}
+        new = {p: MIX[mode][p.kind] / len(NAMES[p.kind]) * now_on(p) for p in self.people if p not in met}
+        old_faces = OLD_FACES * min(1.0, len(met) / ENOUGH)
         came = []
-        for _ in range(min(len(bots), len(left))):
+        for _ in range(min(len(bots), len(self.people))):
+            left = met if met and (not new or rng.random() < old_faces) else new
             p = rng.choices(list(left), list(left.values()))[0]
             came.append(p)
             del left[p]

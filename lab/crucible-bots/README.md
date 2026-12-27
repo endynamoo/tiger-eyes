@@ -101,7 +101,7 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
 
 ## Who they are (`people.py`)
 
-`matchbots.py people` makes every bot somebody, out of a cast of 36 made-up players. One brain plays them all; a person is what differs:
+`matchbots.py people` makes every bot somebody, out of a cast of 1,000 made-up players (`names.py`). One brain plays them all; a person is what differs:
 
 | Kind | Wants | Reaction (median) | Plays |
 |---|---|---|---|
@@ -115,8 +115,8 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   five matches (56578, d1native on Windows, 27 Dec); all the numbers behind them are ours, not measurements of players.
 - **Name and guns.** The name goes into the record a bot joins with. The guns (`GUNS`) go into its gear list with the item tables' own stats and dyes, and the game's own
   function makes the body's configuration from it (`phantom.build_own`). They have no perks yet, and armour, class and subclass are still yours. `CB_PEOPLE_GUNS=0`: your guns.
-- **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. Who has often been on your side turns up more, sits with you
-  more and stays closer. Delete the file and they start over.
+- **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
+  have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
 - `people` includes `keys`: the host scores each bot. For the score on the HUD the host has to give each bot a seat of its own (`MatchRegistry::seat_for`): without that they
   all sat on the player's, and it stayed at 0.
 
