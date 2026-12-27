@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """tools/ps4_setup/d1-pilot.py: how it writes steps, reads answers, and turns pixels into places. The game's side is native/tools/auto_test.c."""
+import contextlib
 import importlib.util
 import json
+import re
 import struct
 import tempfile
 import unittest
@@ -11,6 +13,14 @@ REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("d1_pilot", REPO / "tools" / "ps4_setup" / "d1-pilot.py")
 P = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(P)
+
+
+@contextlib.contextmanager
+def log(*lines):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "log.txt")
+        path.write_bytes("".join(line + "\n" for line in lines).encode())
+        yield path
 
 
 class Steps(unittest.TestCase):
@@ -103,7 +113,8 @@ class Going(unittest.TestCase):
     def test_what_where_says(self):
         self.assertEqual(P.place("menu none, at 409.35 -401.06 7.71, facing 173.6 up 0.0"), ((409.35, -401.06, 6.61), 173.6))
         self.assertIsNone(P.place("menu none, facing 173.6 up 0.0"))
-        self.assertEqual(P.world_of(["x successfully changed world to: orbit", "x successfully changed world to: cosmo_portal_1", "y"]), "cosmo_portal_1")
+        with log("x successfully changed world to: orbit", "x successfully changed world to: cosmo_portal_1", "y") as path:
+            self.assertEqual(P.world_of(path), "cosmo_portal_1")
 
     def test_a_route_in_steps(self):
         steps = P.legs([(0, 0, 0), (60, 0, 0), (60, 4, 1), (60, 9, 1)], jumps={1})
@@ -137,12 +148,38 @@ class Popups(unittest.TestCase):
         self.assertFalse(self.run_through(("menu popup", "square"))[0])
 
 
+class Names(unittest.TestCase):
+    def test_every_program_these_tools_name_is_in_this_tree(self):
+        for tool in ("d1-native-run.py", "d1-pilot.py"):
+            text = (REPO / "tools" / "ps4_setup" / tool).read_text(encoding="utf-8")
+            for name in sorted(set(re.findall(r"[\w-]+\.py\b", text)) - {"people.py"}):          # (asked for before it is used)
+                with self.subTest(tool=tool, name=name):
+                    self.assertTrue([f for p in ("tools/ps4_setup", "lab/crucible-bots") for f in (REPO / p).rglob(name)])
+
+
 class Log(unittest.TestCase):
     def test_what_the_game_is_doing(self):
         lines = ["world_controller:state_manager: Entering state 'setup:orbit' for reason 'normal_flow'.", "networking:signon: Entering state _success",
                  "[rate] last 10 s: 59.8 frames/s, the engine"]
-        self.assertEqual(P.doing(lines), "state setup:orbit, 59.8 frames a second")
-        self.assertEqual(P.doing([]), "state unknown")
+        with log(*lines) as path:
+            self.assertEqual(P.doing(path), "state setup:orbit, 59.8 frames a second")
+        with log() as path:
+            self.assertEqual(P.doing(path), "state unknown")
+        self.assertEqual(P.doing(path), "state unknown", "no log at all")
+
+    def test_however_much_was_written_since(self):
+        state = "state_manager: Entering state 'activity:in_world' for player 0"
+        with log("x successfully changed world to: cosmo_portal_1", state, *["[draw] this and that"] * 300_000) as path:       # (six megabytes)
+            self.assertEqual(P.doing(path), "state activity:in_world")
+            self.assertEqual(P.world_of(path), "cosmo_portal_1")
+
+    def test_wherever_the_parts_it_is_read_in_begin(self):
+        with log("a", "Entering state 'one' x", "b" * 40, "Entering state 'two' x", "c" * 40) as path, open(path, "ab") as f:
+            f.write(b"Entering state 'thr")                                    # (the game is writing this)
+            f.flush()
+            for part in range(1, 200):
+                self.assertEqual(P.last_said(path, "Entering state '", part, 64), "two' x", part)
+            self.assertIsNone(P.last_said(path, "nobody said this", 7, 64))
 
 
 if __name__ == "__main__":

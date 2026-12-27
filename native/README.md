@@ -422,8 +422,9 @@ python tools/ps4_setup/d1-pilot.py do "turn 90 0" "pad 1 r2 0 -1 0 0" where shot
 python tools/ps4_setup/d1-pilot.py stop
 ```
 
-The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `to` (all but
-patrol-earth), `leave`, and turning, walking, jumping and firing in a Skirmish on The Anomaly. `go` walks 200 m in the Cosmodrome; it does not manage every leap.
+The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `to` devils-lair,
+patrol-earth and tower, `leave`, and turning, walking, jumping and firing in a Skirmish on The Anomaly. `to match` has not been seen since `to` was made.
+`go` walks 200 m in the Cosmodrome; it does not manage every leap.
 
 ### VR headsets (experimental, off by default)
 
