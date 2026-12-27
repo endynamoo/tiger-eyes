@@ -29,6 +29,7 @@ WAYS = {
     'sherpa': (0.8, 12.0, 45.0, 1.0, 0.7),
     'casual': (0.55, 15.0, 70.0, 2.0, 0.4),
 }
+SMOOTH = 11.0, 3.2, 30.0                   # what the game's own loop makes of the views given here (hand.py)
 WALKS_BY = 14.0                            # m: who walks by nearer than this may catch their eye
 CLOSE, MEET = 1.2, 4.5                     # m: a corner is passed; you have come up to somebody
 STUCK_S = 1.5
@@ -362,9 +363,13 @@ def main(secs, n):
                 if at[i]:
                     others = [at[j] for j in bots if j != i]
                     act.set(i, press(them[i].step(now, now - last, at[i], at[0], others, ground.route)))
+                    if act.hand and act.hand.take(i):            # (this loop says 20 times a second where to, the game brings it there)
+                        act.hand.spring(i, SMOOTH)
             last = now
             if now - checked > 2.0:                   # you left: nobody is moved any more
                 checked = now
+                if act.hand:
+                    act.hand.tune()
                 state, _, loads = brain._game_log()
                 if loads != came:
                     say('strollers: you left, and are in another world (or back)')

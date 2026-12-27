@@ -195,6 +195,29 @@ class InTheBrain(unittest.TestCase):
                 out += self.walk(1 / 30)
             self.assertTrue(least < max(out)[0] < most, (seen, max(out)))
 
+    def test_with_a_hand_in_the_game_it_only_says_where_to(self):
+        """hand.py turns the view, once per tick: a step gives the order and the spring, and the walk is written for the order."""
+        hand = mock.Mock()
+        hand.take.return_value, hand.view.return_value = True, 0.4
+        self.b.act = mock.Mock(hand=hand)
+        mv = {0x08: 2.0, 0x20: 1.0, 0x24: 0.0, 0x38: 1}
+        self.b._aims = (True, True)
+        self.b.look_about(ME, mv, 0, self.now)
+        self.assertEqual((mv[0x08], mv[0x20]), (2.0, 1.0))
+        self.assertEqual(hand.spring.call_args[0][:2], (1, gaze.Gaze.aiming(0.7)))
+        self.assertEqual(self.b.eyes.yaw, 0.4, 'and it knows where it really looks')
+        self.b._aims = (False, False)
+        self.b.hit_from(self.now, ME, place(160, 25))
+        mv = {0x08: 0.0, 0x20: 1.0, 0x24: 0.0, 0x38: 1}
+        self.b.look_about(ME, mv, 0, self.now + 0.5)
+        self.assertAlmostEqual(math.degrees(mv[0x08]), 160, places=3)
+        self.assertEqual(hand.spring.call_args[0][1], gaze.SOFT['hit'])
+        with mock.patch.object(brain, 'RAID', mock.Mock(on=True)):
+            mv = {0x08: 1.0, 0x20: 1.0, 0x24: 0.0, 0x38: 1}
+            self.b.look_about(ME, mv, 0, self.now + 1.0)
+        self.assertEqual(mv[0x08], 1.0)
+        hand.leave.assert_called_with(1)
+
     def test_a_hit_says_where_from(self):
         """By where the enemy is, or, not knowing that, by the side of the body it lies on."""
         self.b.hit_from = mock.Mock()
