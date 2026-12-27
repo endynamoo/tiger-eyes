@@ -1390,6 +1390,12 @@ class Brain:
         return now_ - SPOTTED.get((FIRETEAM.get(self.i, 0), eid), -99.0) < SPOTTED_S or bool(by_ and by_[0] == eid and now_ - by_[1] < 5.0) \
             or dist < HEARD_M and abs(e['pos'][2] - me[2]) < FLOOR_M
 
+    def leaves_you(self, eid, e):
+        """Would going for this one lead it away from you? Who is with you (your crew, not the strangers on patrol) fights what is about you, and what shoots at it."""
+        you_, by_ = POSES.get(0), getattr(self, 'hurt_by', None)
+        return self.i not in ERRANDS and you_ is not None and math.dist(e['pos'][:2], you_[:2]) > WITH_YOU_M \
+            and not (by_ and by_[0] == eid and time.time() - by_[1] < 5.0)
+
     def stays(self, on, other, me):
         """Does it stay on whom it has just chosen (for STAY_S), though this one looks better now? Not when that one stands at its throat, or is in sight
         and its own is not."""
@@ -1827,7 +1833,7 @@ class Brain:
                 if hid_ and time.time() - max((t_ for t_, _ in self.dmg_taken), default=-99.0) > 5.0:
                     SC['route_hidden_skip'] = SC.get('route_hidden_skip', 0) + 1
                     continue
-            if raid_d_ is None and self.careful() and not e.get('wanted') and not self.knows_of(eid, e, me, d):
+            if raid_d_ is None and self.careful() and not e.get('wanted') and (not self.knows_of(eid, e, me, d) or self.leaves_you(eid, e)):
                 SC['unknown_skip'] = SC.get('unknown_skip', 0) + 1
                 continue
             # 13 Dec 20:53 gauntlet: 8 live enemies, all beyond 60 m -> the bots roamed 300 s and never fired. With only
@@ -5569,6 +5575,7 @@ SELFHIT = []   # self-hit samples (see the damage loop)
 STAY_HIT_M = float(os.environ.get('CB_STAY_HIT_M', '14'))      # and so much more while its shots are hitting him
 STAY_S, THROAT_M = 2.0, 8.0         # s: whom it has just chosen it does not leave so soon (Brain.stays); m: unless another one stands so near
 SPOTTED, SPOTTED_S = {}, 12.0       # (fireteam, enemy) -> when one of them last saw him; s: so long they all know of him (Brain.knows_of)
+WITH_YOU_M = 45.0                   # m from you: further off an enemy is none of your crew's (Brain.leaves_you)
 HEARD_M, FLOOR_M = 18.0, 3.5        # m: an enemy nobody has seen is known of so near, on the same floor
 HIDDEN_S = 6.0                      # s: so long it counts that an enemy was behind a wall
 WATCH_S = 2.5                       # s: so long it watches where an enemy went out of sight; then it looks where it goes, and not at a wall
