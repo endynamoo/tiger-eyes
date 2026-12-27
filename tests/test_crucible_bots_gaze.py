@@ -51,6 +51,12 @@ class Eyes(unittest.TestCase):
         self.assertGreater(max(abs(v) for t, v, _ in out if t < 8), 10.0)
         self.assertLess(max(abs(v) for t, v, _ in out if t > 12), 5.0, 'the view comes back to where the body rests')
 
+    def test_you_are_somebody_too(self):
+        """Player 0."""
+        out = watch(self.gaze(), 6, lambda t: [gaze.Thing(0, place(30, 8))] if t < 3 else [])
+        self.assertGreater(max(v for t, v, _ in out if t < 3), 25)
+        self.assertLess(abs(out[-1][1]), 6)
+
     def test_the_same_passer_by_does_not_hold_the_eye_for_ever(self):
         out = watch(self.gaze(), 12, lambda t: [gaze.Thing(1, place(30, 8))])
         at = [abs(v - 30) < 8 for _, v, _ in out]
@@ -217,6 +223,36 @@ class InTheBrain(unittest.TestCase):
             self.b.look_about(ME, mv, 0, self.now + 1.0)
         self.assertEqual(mv[0x08], 1.0)
         hand.leave.assert_called_with(1)
+
+    def whom(self, foes, secs=12.0):
+        """Whom it is after, step by step; foes: {name: (place, in sight?)}. The game is asked about its target and the nearest other, as in play."""
+        out = []
+        with mock.patch.object(brain.time, 'time', lambda: self.now), mock.patch.object(self.b, 'careful', return_value=True), \
+                mock.patch.multiple(brain, PVE=True, PVE_ONLY=True, LEASH_M=0, STRIKE_ROUTE=[], FOLLOW=False, name_of=lambda e: ''):
+            for name, (at, _) in foes.items():
+                brain.ENEMIES[('e', name)] = {'pos': list(at), 'pos_t': self.now, 'vel': (0, 0, 0), 'type': 1, 'body': 1, 'bursts': False}
+            for _ in range(int(secs * 30)):
+                was = self.b.target
+                self.b.target = self.b.targets(ME)[0]
+                if self.b.target and (was is None or was[0] != self.b.target[0]):
+                    self.b.on_since = self.now
+                out.append(self.b.target and self.b.target[0][1])
+                on = self.b.target and self.b.target[0]
+                for eid in [on] + sorted((e for e in brain.ENEMIES if e != on), key=lambda e: math.dist(brain.ENEMIES[e]['pos'], ME))[:1]:
+                    if eid:
+                        self.b.los_seen[eid] = (int(foes[eid[1]][1]), self.now)
+                self.now += 1 / 30
+        return out
+
+    def test_behind_walls_it_does_not_go_from_one_to_the_next_and_back(self):
+        out = self.whom({'a': (place(0, 60), False), 'b': (place(80, 64), False), 'c': (place(-90, 66), False), 'd': (place(170, 68), False)})
+        self.assertLessEqual(sum(a != b for a, b in zip(out, out[1:])), 6)
+
+    def test_who_comes_in_sight_is_taken_at_once(self):
+        foes = {'a': (place(0, 40), False), 'b': (place(80, 45), False)}
+        self.whom(foes, 0.5)
+        foes['b'] = (place(80, 45), True)
+        self.assertEqual(self.whom(foes, 1.0)[-1], 'b')
 
     def test_a_hit_says_where_from(self):
         """By where the enemy is, or, not knowing that, by the side of the body it lies on."""
