@@ -65,13 +65,13 @@ class Strollers(unittest.TestCase):
             s = strollers.Stroller(who, random.Random(4), 0.0, lambda near, reach: (0.0, 30.0, 0.0))
             s.until = 4.0
             early = s.step(0.0, DT, (0.0, 0.0, 0.0), you, [], lambda a, z: [z])
-            self.assertEqual(early['push'], 0.0)
+            self.assertLessEqual(early['push'], 0.35)
             self.assertGreater(s.greet[0], 0.1, 'nobody sees you at once')
             at, now, looked, left = (0.0, 0.0, 0.0), DT, False, False
             while now < 90 and not left:
                 b = s.step(now, DT, at, you, [], lambda a, z: [z])
                 looked = looked or (not s.path and abs(b['yaw']) < 0.05)
-                left = b['push'] > 0
+                left = b['push'] > 0.35             # (a large turn is walked, slowly)
                 now += DT
             self.assertTrue(looked and left, kind)
 
@@ -111,7 +111,15 @@ class Strollers(unittest.TestCase):
     def test_the_view_turns_no_faster_than_a_hand_does(self):
         _, out = live(somebody('sweat'), 60)
         for (_, _, a), (_, _, b) in zip(out, out[1:]):
-            self.assertLessEqual(abs(strollers.wrap(b['yaw'] - a['yaw'])), strollers.TURN * DT + 1e-6)
+            self.assertLessEqual(abs(strollers.wrap(b['yaw'] - a['yaw'])), 4.5 * DT + 1e-6)
+
+    def test_who_stands_about_does_not_scan(self):
+        """Alone, or with somebody: seconds in which the view goes on turning while they stand are few."""
+        for you in (None, (60.0, 0.0, 0.0), (3.0, 0.0, 0.0)):
+            _, out = live(somebody('casual'), 240, you)
+            stood = [abs(strollers.wrap(b['yaw'] - a['yaw'])) / DT for (_, p, a), (_, q, b) in zip(out, out[1:]) if p == q]
+            self.assertGreater(len(stood), 1000)
+            self.assertLess(sum(v > math.radians(12) for v in stood) / len(stood), 0.10, you)
 
 
 class Errands(unittest.TestCase):

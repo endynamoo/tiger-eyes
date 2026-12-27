@@ -17,6 +17,8 @@ import random
 import sys
 import time
 
+import gaze
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 HZ = 20.0
 JUMP = 0x30                                # brain.JUMP | brain.JUMP2
@@ -27,7 +29,7 @@ WAYS = {
     'sherpa': (0.8, 12.0, 45.0, 1.0, 0.7),
     'casual': (0.55, 15.0, 70.0, 2.0, 0.4),
 }
-TURN = math.radians(240)                   # a second, at most
+WALKS_BY = 14.0                            # m: who walks by nearer than this may catch their eye
 CLOSE, MEET = 1.2, 4.5                     # m: a corner is passed; you have come up to somebody
 STUCK_S = 1.5
 AT_STANDS = 0.8                            # of the errands that are not to you lead to a vendor or a terminal
@@ -50,7 +52,7 @@ class Stroller:
         self.stand, self.busy = None, 0.0                        # where they shop, or are on the way to; until when they look at it
         self.push, self.least, self.most, hops, self.company = WAYS[player.p.kind]
         self.hop_every = 60.0 / hops
-        self.path, self.yaw, self.look, self.look_t = [], None, None, 0.0
+        self.path, self.gaze, self.past = [], gaze.Gaze(rng), {}      # past: where each of the others was a moment ago
         self.until = now + rng.uniform(0.5, 6.0)                 # (they don't all set off at once)
         self.hop_t = now + rng.expovariate(1.0 / self.hop_every)
         self.jump_until, self.moved, self.tries, self.walked = 0.0, None, 0, 0.0
@@ -99,10 +101,9 @@ class Stroller:
             self.busy = now + stay * self.rng.uniform(0.6, 0.95)
 
     def step(self, now, dt, me, you, others, route):
-        """What to press now: {'yaw', 'push', 'jump'}. me, you, others: (x, y, z)."""
-        if self.yaw is None:
-            self.yaw = self.rng.uniform(-math.pi, math.pi)
-        want, push = self.yaw, 0.0
+        """What to press now: {'yaw', 'push', 'jump'}. me, you, others: (x, y, z), None for one who is not there (the others always in the same order)."""
+        push, eyes = 0.0, self.gaze
+        everybody, others = others, [p for p in others if p]
         if you and math.dist(me, you) < MET_M:
             self.beside += dt
         if you and self.who.crew and now - self.called > 1.0 and math.dist(me, you) > CREW_FAR and not (self.path and math.dist(self.path[-1], you) < CREW_FAR):
@@ -122,9 +123,9 @@ class Stroller:
             to = self.path[0]
             left = math.dist(me[:2], self.path[-1][:2]) if self.stand else 99.0
             last = left < 2.5                                     # (no running or hopping up to a counter)
-            want = math.atan2(to[1] - me[1], to[0] - me[0])
+            eyes.ahead(math.atan2(to[1] - me[1], to[0] - me[0]))
             pace = 1.0 if you and self.who.crew and math.dist(me, you) > CREW_FAR else self.push      # (your crew runs to catch up)
-            push = (min(pace, 0.5) if last else pace) if abs(wrap(want - self.yaw)) < 0.9 else 0.0
+            push = (min(pace, 0.5) if last else pace) if abs(wrap(eyes.want - eyes.yaw)) < 0.9 else 0.0
             if now >= self.hop_t and not last:
                 self.jump_until, self.hop_t = now + 0.15, now + self.rng.expovariate(1.0 / self.hop_every)
             if self.moved is None or math.dist(me[:2], self.moved[1][:2]) > 0.5:
@@ -141,25 +142,33 @@ class Stroller:
                     self.path, self.until = [], now + self.rng.uniform(0.5, 2.0)
                     self.go()
         elif self.stand and now < self.busy:                      # (with a vendor's screen open nobody sees you)
-            want = math.atan2(self.stand['at'][1] - me[1], self.stand['at'][0] - me[0])
-        elif near and self.greet and self.greet[0] <= now < self.greet[1]:
-            want = math.atan2(you[1] - me[1], you[0] - me[0])
-            if self.greet[2]:
-                self.jump_until, self.greet = now + 0.15, (*self.greet[:2], False)      # hello
+            eyes.fixed(self.stand['at'], me)
         else:
-            if self.look is None or now >= self.look_t:
-                with_ = min(others, key=lambda p: math.dist(p, me), default=None)
-                if with_ and math.dist(with_, me) < MEET and self.rng.random() < 0.7:         # (who stand together look at each other)
-                    self.look = math.atan2(with_[1] - me[1], with_[0] - me[0])
-                else:
-                    self.look = wrap(self.yaw + self.rng.gauss(0.0, 0.9))
-                self.look_t = now + self.rng.uniform(1.5, 7.0)
-            want = self.look
+            greets = near and self.greet and self.greet[0] <= now < self.greet[1]
+            eyes.around(now, me, self.sights(now, me, you, everybody, greets))
+            if greets and self.greet[2]:
+                self.jump_until, self.greet = now + 0.15, (*self.greet[:2], False)      # hello
+            push = eyes.steps(now) if not self.stand else 0.0
             if now >= self.until:
-                self.look = None
                 self.plan(now, me, you, others, route)
-        self.yaw = wrap(self.yaw + max(-TURN * dt, min(TURN * dt, wrap(want - self.yaw))))
-        return {'yaw': self.yaw, 'push': push, 'jump': now < self.jump_until}
+        return {'yaw': eyes.turn(now, dt), 'push': push, 'jump': now < self.jump_until}
+
+    def sights(self, now, me, you, others, greets):
+        """What there is to look at from where they stand: you while they greet you, whoever stands with them, who walks by."""
+        out = [gaze.Thing('you', you, 3.0, (1.0, 2.0))] if greets else []
+        for n, p in enumerate([you, *others]):
+            if p is None or n == 0 and greets:
+                continue
+            t, was, speed = self.past.get(n, (now - 1.0, p, 0.0))
+            if now - t > 0.3:
+                speed = math.dist(p[:2], was[:2]) / (now - t) if now - t < 2.0 else 0.0
+                self.past[n] = (now, p, speed)
+            far, key = math.dist(p, me), 'you' if n == 0 else n
+            if speed > 1.0 and far < WALKS_BY:
+                out.append(gaze.Thing(key, p, 1.0, (1.0, 3.0)))
+            elif speed < 0.5 and far < MEET:
+                out.append(gaze.Thing(key, p, 2.2, (4.0, 11.0)))         # (who stand together look at each other)
+        return out
 
 
 class Stands:
@@ -346,7 +355,7 @@ def main(secs, n):
             at = {i: p and tuple(p[0][:3]) for i, p in ((i, actions.pose(game, i)) for i in [0] + bots)}
             for i in bots:
                 if at[i]:
-                    others = [at[j] for j in bots if j != i and at[j]]
+                    others = [at[j] for j in bots if j != i]
                     act.set(i, press(them[i].step(now, now - last, at[i], at[0], others, ground.route)))
             last = now
             if now - checked > 2.0:                   # you left: nobody is moved any more
