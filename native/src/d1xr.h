@@ -26,6 +26,7 @@ typedef struct {
     s32 x, y;
     u32 w, h;
     u32 tag;
+    int plain;  // the window has nothing the game's picture hasn't: no panel, no overlay
 } D1XrPicture;
 // At each present, with d1vk_lock() held from the first call to the second. Never waits for the headset.
 // 1: call d1_xr_submitted() once cb is submitted.

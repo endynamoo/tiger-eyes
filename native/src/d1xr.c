@@ -442,6 +442,7 @@ static void to_headset(VkCommandBuffer cb, Screen* s) {
 
 static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
     D1XrPicture win = {.win = p->win, .pic = p->win, .w = p->win_size.width, .h = p->win_size.height};
+    if (p->plain && p->pic != p->win && p->h > p->win_size.height) win = *p;  // a small window: the game's own picture is sharper
     if (!screen_ready(&xr.flat, win.w, win.h)) return 0;
     image_barrier(cb, xr.flat.mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     to_mid(cb, &xr.flat, &win, 0, 1);

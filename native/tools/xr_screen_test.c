@@ -377,13 +377,14 @@ static void session(void) {
     pose.session = xr.session;
 }
 static void event(XrSessionState s) { F.events[F.nev++] = s; }
+static int g_plain;
 static int present_tag(u32 w, u32 h, u32 tag) {  // as vk.c does: a window half the size of the game's picture
     pthread_mutex_lock(&g_lock);
     g_locked = 1;
     g_layout[WINDOW] = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     g_layout[GAME] = VK_IMAGE_LAYOUT_GENERAL;
     D1XrPicture p = {.win = H(VkImage, WINDOW), .win_size = {w, h}, .pic = H(VkImage, GAME), .layout = VK_IMAGE_LAYOUT_GENERAL,
-                     .w = w * 2, .h = h * 2, .tag = tag};
+                     .w = w * 2, .h = h * 2, .tag = tag, .plain = g_plain};
     int r = d1_xr_record(H(VkCommandBuffer, 9), &p);
     assert(g_layout[WINDOW] == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && g_layout[GAME] == VK_IMAGE_LAYOUT_GENERAL);  // as vk.c goes on with them
     d1_xr_submitted();
@@ -442,6 +443,13 @@ static void test_picture(int asks) {
     assert(!present(3840, 2160) && headset_frame() && present(3840, 2160) && F.chains == 1 && F.chain.width == 2048 && F.chain.height == 1152 && g_mids == 1 && g_mems == 1);
     assert(g_blit.srcOffsets[1].x == 3840 && g_blit.dstOffsets[1].x == 2048);
     assert(!present(0, 0) && F.chains == 1);  // minimised
+
+    // the window has only the game's picture in it, and that is larger: it is what the screen shows, unless a panel is open
+    g_plain = 1;
+    assert(!present(960, 540) && headset_frame() && present(960, 540) && F.chain.width == 1920 && F.chain.height == 1080 && g_blit_from == H(VkImage, GAME));
+    g_plain = 0;
+    assert(!present(960, 540) && headset_frame() && present(960, 540) && F.chain.width == 960 && g_blit_from == H(VkImage, WINDOW));
+    assert(!present(3840, 2160) && headset_frame() && present(3840, 2160));
 
     // taken off, and put on again
     event(XR_SESSION_STATE_STOPPING);
