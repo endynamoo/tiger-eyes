@@ -103,12 +103,15 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
 
 - **The game's own map.** `navmaps.py` reads it from your packages for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps.
 - **The ways between its parts.** The game's enemies stay in their areas, so its map ends at doorways. `navmaps.py --mend` finds the ways there from the level's
-  geometry (`walkmap.py`): once for each world, about two minutes, behind the game while you play. The bots take the better map when it is done. A guess over a gap
+  geometry (`walkmap.py`): once for each world, two or three minutes, behind the game while you play. The bots take the better map when it is done. A guess over a gap
   is left for where a known way is 25 m longer.
 - **A map from the level**, where the game has none (most Crucible maps): `walkmap.py` makes one from the places you and the bots are known to stand.
 
 Known gap: some levels hold surfaces the game does not show and one walks through (in The Devils' Lair one closes a door and a staircase). What marks them is not
 found; a part without a texture is left out, that one has one.
+
+The bots wait two minutes at most for a map that has to be made; a larger one goes on beside the game, for the next match. Where nothing came of it, it is tried again
+when twice as many spawn points are known, or when you delete `bodylab/navmesh-<world>.tried`.
 
 ## Bots every player sees (`together.py`)
 
