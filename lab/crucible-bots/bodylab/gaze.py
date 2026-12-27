@@ -8,7 +8,8 @@ They used to draw a new direction every few seconds and swing round to it at one
   a hit      whoever is hit turns to where it came from, after their reaction, whatever they were looking at
   the body   a glance to the side is the head's: up to GLANCE from where the body rests, and back. For more the body has to turn, and it only does that
              for something that matters. A large turn is walked, not spun on the spot (Gaze.steps)
-  the turn   starts and ends softly (a damped spring): quick after a hit, slow for a glance
+  the turn   starts and ends softly (a damped spring): slow for a glance, quicker after a hit. A hand on a stick has a top speed, and in a fight too:
+             a casual comes round to an enemy behind them in more than a second, a sweat in little more than half of one (Gaze.aim)
 
 The numbers are ours, not measurements of players. Nothing here reads or writes the game."""
 import math
@@ -20,7 +21,9 @@ WIDE = math.radians(70)               # a turn of the body from here on is walke
 HIT_S = 2.2                           # so long somebody looks where a hit came from
 BORED_S = 14.0                        # what was looked at is of no interest again for so long
 DRIFT = math.radians(2.5)
-SOFT = {'glance': (5.0, 2.6, 14.0), 'turn': (6.5, 4.5, 26.0), 'hit': (16.0, 11.0, 120.0)}      # how: (1/s, stiffness; rad/s at most; rad/s2 to get going)
+SOFT = {'glance': (3.2, 1.2, 6.0), 'turn': (4.0, 2.3, 9.0), 'hit': (8.0, 4.2, 30.0)}      # how: (1/s, stiffness; rad/s at most; rad/s2 to get going)
+AIM = (7.0, 2.7, 22.0), (12.0, 5.4, 60.0)          # the same for an aim: the worst hand there is, and the best
+ON_IT = math.radians(6)               # nearer than this an aim is held on its target, and no longer brought there
 
 
 def wrap(a):
@@ -97,7 +100,21 @@ class Gaze:
         """The view now, on its way to what they want to look at."""
         fire = self.under_fire(now)
         want, how = (self.want, self.how) if fire is None else (fire, 'hit')
-        stiff, most, go = SOFT[how]
+        return self._bring(want, dt, *SOFT[how])
+
+    def aim(self, want, dt, skill=0.6):
+        """The view now, on its way to where they aim. skill: 0 to 1."""
+        stiff, most, go = (a + (b - a) * max(0.0, min(1.0, skill)) for a, b in zip(*AIM))
+        self.focus, left = None, wrap(want - self.yaw)
+        if abs(left) > ON_IT:
+            self._bring(want, dt, stiff, most, go)
+        else:
+            step = max(-most * dt, min(most * dt, left))
+            self.yaw, self.speed = wrap(self.yaw + step), step / dt if dt > 0 else 0.0
+        self.rest = self.want = self.yaw
+        return self.yaw
+
+    def _bring(self, want, dt, stiff, most, go):
         for _ in range(max(1, math.ceil(dt * 60))):  # (small steps: a slow loop must not make it swing)
             h = dt / max(1, math.ceil(dt * 60))
             push = stiff * stiff * wrap(want - self.yaw) - 2.0 * stiff * self.speed

@@ -272,7 +272,7 @@ class Shopping(unittest.TestCase):
                 since = now if since is None else since
                 self.assertEqual((b['push'], b['jump']), (0.0, now < s.jump_until))
                 self.assertLess(math.dist(at[:2], s.stand['at'][:2]), s.stand['reach'] + strollers.THERE + 0.1)
-                if now - since > 1.5:
+                if now - since > 2.5:                                 # (they turn to it first)
                     to = math.atan2(s.stand['at'][1] - at[1], s.stand['at'][0] - at[0])
                     self.assertLess(abs(strollers.wrap(to - b['yaw'])), 0.05)
             self.assertGreater(len(stays), 5, kind)

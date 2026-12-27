@@ -86,6 +86,11 @@ class Strollers(unittest.TestCase):
         self.assertLess(max(far[True]), strollers.CREW_FAR + 4.0)
         self.assertGreater(max(far[False]), strollers.CREW_FAR + 8.0, 'a sweat who is nobody of yours goes their own way')
 
+    def test_a_turn_is_walked_and_nobody_spins_first(self):
+        self.assertEqual(strollers.gait(0.2), 1.0)
+        self.assertGreater(strollers.gait(0.8), strollers.gait(1.2))
+        self.assertGreater(strollers.gait(math.pi), 0.0)
+
     def test_people_gather_where_people_meet(self):
         hubs, rng = [(40.0, 0.0, 0.0), (-40.0, 0.0, 0.0)], random.Random(6)
         spot = lambda near, reach: (near[0] + rng.uniform(-reach, reach) * 0.7, near[1] + rng.uniform(-reach, reach) * 0.7, 0.0)
@@ -111,7 +116,7 @@ class Strollers(unittest.TestCase):
     def test_the_view_turns_no_faster_than_a_hand_does(self):
         _, out = live(somebody('sweat'), 60)
         for (_, _, a), (_, _, b) in zip(out, out[1:]):
-            self.assertLessEqual(abs(strollers.wrap(b['yaw'] - a['yaw'])), 4.5 * DT + 1e-6)
+            self.assertLessEqual(abs(strollers.wrap(b['yaw'] - a['yaw'])), 2.3 * DT + 1e-6)
 
     def test_who_stands_about_does_not_scan(self):
         """Alone, or with somebody: seconds in which the view goes on turning while they stand are few."""

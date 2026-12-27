@@ -179,7 +179,7 @@ class Brain:
         self.react_at, self.target = 0.0, None
         self.aim_err = 0.0
         self.wander_yaw, self.wander_t = self.yaw, 0.0
-        self.eyes, self.eyes_t, self.eyes_on, self.past = gaze.Gaze(random.Random(), self.yaw), 0.0, False, {}      # where it looks when it does not aim (look_about)
+        self.eyes, self.eyes_t, self.past = gaze.Gaze(random.Random(), self.yaw), 0.0, {}      # its view as it is sent (look_about)
         self.style, self.style_until, self.style_start = 'circle', 0.0, None
         self.errors = {}
         self.fire = fire_flag()
@@ -677,8 +677,10 @@ class Brain:
         over.append((0x38, int(mv_.get(0x38, 0)) & ~1))
 
     def look_about(self, me, mv, flags, now):
-        """Who does not aim looks at what there is (gaze.py): to where a hit came from, at an enemy the game says it sees, at who walks by, else where it
-        goes. Only the view turns: the move is written for the new view and leads where it led before. mv: this step's words, {offset: value}."""
+        """The view goes through a person's hand (gaze.py): what the step decided is where it wants to look, and this is how far it has come. Who does not
+        aim looks at what there is: to where a hit came from, at an enemy the game says it sees, at who walks by, else where it goes. The move is written
+        for the view and leads where it led before. (No shot goes off meanwhile: that waits for the body's real look.) mv: this step's words,
+        {offset: value}."""
         dt_, self.eyes_t = min(0.2, max(0.0, now - self.eyes_t)), now
         eyes_, sg_ = self.eyes, getattr(self, 'strafe_sign', 1.0) or 1.0
         yaw_ = mv.get(0x08, self.yaw)
@@ -686,14 +688,17 @@ class Brain:
         mag_ = math.hypot(f_, s_)
         way_ = wrap(yaw_ + math.atan2(s_, f_)) if mag_ > 0.05 else None
         aims_, sees_ = getattr(self, '_aims', (False, False))
-        if not LOOK_ABOUT or RAID is not None and RAID.on or sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) \
-                or getattr(self, 'jump_plan', None) or now < self.unstick_until:
-            eyes_.yaw, eyes_.rest, eyes_.speed, eyes_.focus, self.eyes_on = yaw_, yaw_, 0.0, None, False
+        if not LOOK_ABOUT or RAID is not None and RAID.on:
+            eyes_.yaw, eyes_.rest, eyes_.speed, eyes_.focus = yaw_, yaw_, 0.0, None
             return
-        if way_ is not None:
-            eyes_.rest = way_
-        eyes_.around(now, me, self.things_to_see(me, now))
-        view_, self.eyes_on = eyes_.turn(now, dt_), True
+        if sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) or getattr(self, 'jump_plan', None) \
+                or now < self.unstick_until:
+            view_ = eyes_.aim(yaw_, dt_, self.who.skill(now) if self.who is not None else 0.7)
+        else:
+            if way_ is not None:
+                eyes_.rest = way_
+            eyes_.around(now, me, self.things_to_see(me, now))
+            view_ = eyes_.turn(now, dt_)
         mv[0x08] = view_
         if way_ is not None:
             off_ = wrap(way_ - view_)
@@ -1802,6 +1807,8 @@ class Brain:
             on_it_ = self.target is not None and self.target[0] == eid
             if on_it_:
                 d -= STAY_M            # the crosshair takes its time to come round: no change for a few metres
+                if raid_d_ is None and time.time() - getattr(self, 'on_since', 0.0) < STAY_S:
+                    d -= STAY_NEW_M    # and none at all, nearly, before it has even got there (three changes a second, seen on patrol)
                 # (they changed their targets once a second, most of them without a shot:) the one it is hitting it finishes, unless somebody
                 # stands at its throat
                 if v_ and v_[0] and time.time() - getattr(self, 'last_dmg', (None, 0.0))[1] < 2.5 and self.last_dmg[0] == eid:
@@ -2140,7 +2147,7 @@ class Brain:
             self.aim_err = 0.0 if STREAMER else random.uniform(-0.3, 0.3) * self.k['AIM_START'] * (0.45 if self.pro else 1.0)
             if self.pro and 8 < dist < 22 and not (RAID is not None and RAID.on) and random.random() < 0.15:      # (not in the raid: no shot is fired in the air)
                 self.jump_until = now + 0.3          # the odd jump into a fight, as good players do
-            self.tgt_hist = []
+            self.tgt_hist, self.on_since = [], time.time()
         self.target = tgt
         dt = min(0.2, now - self.last_step) if self.last_step else 0.07
         self.last_step = now
@@ -2299,8 +2306,6 @@ class Brain:
                 pass
         if now < self.unstick_until and not (STREAMER and in_sight_):
             want = self.unstick_yaw          # (15:10 audit: never while a target is in sight - it turned bots away mid-fight)
-        if self.eyes_on and in_sight_:
-            self.yaw, self.eyes_on = self.eyes.yaw, False                  # it aims from where it was looking
         self._aims = bool(tgt), in_sight_
         err = wrap(want - self.yaw)
         y_prev = self.yaw
@@ -5482,6 +5487,7 @@ GOD_EYE, GOD_AIM_Z, GOD_LEAD, GOD_FWD = [EYE_STAND], float(os.environ.get('CB_GO
 GOD_FWD = float(os.environ.get('CB_GOD_FWD', GOD_FWD))   # A/B the eye point ahead of the head
 SELFHIT = []   # self-hit samples (see the damage loop)
 STAY_HIT_M = float(os.environ.get('CB_STAY_HIT_M', '14'))      # and so much more while its shots are hitting him
+STAY_S, STAY_NEW_M = 1.5, 20.0      # s, m: whom it has just chosen it does not leave so soon
 STAY_M = float(os.environ.get('CB_STAY_M', '8'))      # m another AI enemy must be better by than the one a bot is on
 AIMLOG = [None, 0]      # the open trace of the aim (brainsrun.py opens it) and its lines
 BAD_PA = {}     # (body part's address, enemy) -> when it read as no real point (the transform is aimed at instead)
