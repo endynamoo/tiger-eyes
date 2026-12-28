@@ -1446,6 +1446,9 @@ shown:
            "WASD move, mouse look, Space jump, Shift sprint, Ctrl crouch, R reload / E interact, C melee, Q grenade, "
            "F super, 1/2/wheel switch weapon, 3 heavy, Tab Ghost, O orbit, F1/I or Esc character screen, F11 fullscreen, F12 screenshot");
     u8 ev[128];
+#ifdef _WIN32
+    pthread_setname_np(pthread_self(), "d1 window");  // for the log's [cpu] line (on Linux it would rename the process)
+#endif
     while (*game_running) {
         while (pSDL_PollEvent(ev)) {
             u32 type = *(u32*)ev;

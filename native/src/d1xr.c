@@ -107,7 +107,7 @@ static struct {
     u32 left;            // the pair whose left eye is in eyes.mid
     int stereo;          // the eyes are shown, not the flat screen
     int flat_run;        // pictures without a label in a row
-    struct { D1VrPose eye[2]; float half[2]; u64 ns; } next, filled, seen;  // the pair recorded, submitted, released
+    struct { D1VrPose eye[2]; float tan[2][4]; u64 ns; } next, filled, seen;  // the pair recorded, submitted, released
 } xr;
 
 // Where the head will be. Its own lock: the game asks while it builds a view, and must not wait behind a submission.
@@ -463,7 +463,7 @@ static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
     }
     int whole = xr.left == pair && s->for_w == p->w && s->for_h == p->h;
     xr.left = 0;
-    if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.half, &xr.next.ns) || !screen_ready(s, p->w, p->h)) return 0;
+    if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.tan, &xr.next.ns) || !screen_ready(s, p->w, p->h)) return 0;
     to_mid(cb, s, p, 1, 2);
     to_headset(cb, s);
     return 1;
@@ -507,13 +507,13 @@ static XrCompositionLayerQuad screen_layer(void) {
 // The pair as it was drawn: each eye's own place, and the angles its picture really covers.
 static void eye_views(XrCompositionLayerProjectionView v[2]) {
     s32 w = (s32)xr.eyes.w / 2;
-    float across = atanf(xr.seen.half[0]), up = atanf(xr.seen.half[1]);
     for (int e = 0; e < 2; e++) {
         const D1VrPose* p = &xr.seen.eye[e];
+        const float* t = xr.seen.tan[e];
         v[e] = (XrCompositionLayerProjectionView){
             .type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
             .pose = {{p->q[0], p->q[1], p->q[2], p->q[3]}, {p->pos[0], p->pos[1], p->pos[2]}},
-            .fov = {-across, across, up, -up},
+            .fov = {atanf(t[0]), atanf(t[1]), atanf(t[2]), atanf(t[3])},
             .subImage = {.swapchain = xr.eyes.sc, .imageRect = {{e * w, 0}, {w, (s32)xr.eyes.h}}}};
     }
 }
@@ -614,6 +614,7 @@ static int headset_frame(void) {
 
 static void* headset_thread(void* arg) {
     (void)arg;
+    pthread_setname_np(pthread_self(), "d1 headset");  // for the log's [cpu] line
     while (pump_events()) {
         if (!atomic_load(&xr.running)) usleep(20000);
         else if (!headset_frame()) break;
