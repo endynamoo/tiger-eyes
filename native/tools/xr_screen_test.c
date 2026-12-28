@@ -155,6 +155,10 @@ static struct {
     int in_frame;       // the headset's thread is at its frame: from xrWaitFrame to xrEndFrame
     float moves;        // how far the head goes in a headset frame, x
     XrCompositionLayerQuad quad, mark;
+    XrCompositionLayerCylinderKHR bent;
+    int curved;         // the last frame's screen was a cylinder
+    XrTime now, step;   // of the frame, and how much later the next one is
+    XrTime moves_at;    // of space_moved
     XrCompositionLayerProjectionView view[2];
     int stereo;         // the last frame's layer was a pair
     XrTime asked;       // of xrLocateViews
@@ -165,7 +169,9 @@ static struct {
 static int released(void) { return F.released[0] + F.released[1] + F.released[2] + F.released[3]; }
 static int acquired(void) { return F.acquired[0] + F.acquired[1] + F.acquired[2] + F.acquired[3]; }
 static XrResult XRAPI_CALL f_CreateInstance(const XrInstanceCreateInfo* ci, XrInstance* out) {
-    assert(ci->enabledExtensionCount == 1 + (u32)K.has_plus && !strcmp(ci->enabledExtensionNames[0], "XR_KHR_vulkan_enable2"));
+    int curve = K.has_curve && (!getenv("D1_VR_CURVE") || strcmp(getenv("D1_VR_CURVE"), "0"));
+    assert(ci->enabledExtensionCount == 1 + (u32)K.has_plus + (u32)curve && !strcmp(ci->enabledExtensionNames[0], "XR_KHR_vulkan_enable2"));
+    assert(!curve || !strcmp(ci->enabledExtensionNames[1 + K.has_plus], "XR_KHR_composition_layer_cylinder"));
     assert(!K.has_plus || !strcmp(ci->enabledExtensionNames[1], "XR_META_touch_controller_plus"));
     if (F.no_runtime) return XR_ERROR_RUNTIME_UNAVAILABLE;
     *out = H(XrInstance, 1);
@@ -190,7 +196,8 @@ static XrResult XRAPI_CALL f_PollEvent(XrInstance i, XrEventDataBuffer* b) {
     (void)i;
     if (F.space_moved) {
         F.space_moved = 0;
-        b->type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING;
+        XrEventDataReferenceSpaceChangePending e = {.type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING, .changeTime = F.moves_at};
+        memcpy(b, &e, sizeof e);
         return XR_SUCCESS;
     }
     if (!F.nev) return XR_EVENT_UNAVAILABLE;
@@ -275,14 +282,15 @@ static XrResult XRAPI_CALL f_WaitFrame(XrSession s, const XrFrameWaitInfo* w, Xr
     F.in_frame = 1;
     F.asked = 0;
     f->shouldRender = XR_TRUE;
-    f->predictedDisplayTime = 1234;
+    F.now += F.step;
+    f->predictedDisplayTime = 1234 + F.now;
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL f_BeginFrame(XrSession s, const XrFrameBeginInfo* b) { (void)s, (void)b; queue_call(); return XR_SUCCESS; }
 static XrResult XRAPI_CALL f_EndFrame(XrSession s, const XrFrameEndInfo* e) {
     (void)s;
     queue_call();  // (Virtual Desktop waits for the headset in here)
-    assert(e->displayTime == 1234);
+    assert(e->displayTime == 1234 + F.now);
     // whatever the game draws while it waits has somewhere to go: else only every other headset frame gets a new picture
     assert(F.wait != XR_SUCCESS || ((!xr.flat.sc || xr.flat.state != IMG_NONE) && (!xr.eyes.sc || xr.eyes.state != IMG_NONE)));
     F.in_frame = 0;
@@ -290,7 +298,12 @@ static XrResult XRAPI_CALL f_EndFrame(XrSession s, const XrFrameEndInfo* e) {
     F.layers = (int)e->layerCount;
     F.stereo = e->layerCount && e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
     if (F.stereo) memcpy(F.view, ((const XrCompositionLayerProjection*)e->layers[0])->views, sizeof F.view);
-    else if (e->layerCount) F.quad = *(const XrCompositionLayerQuad*)e->layers[0];
+    else if (e->layerCount) {
+        F.curved = e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR;
+        assert(F.curved ? K.has_curve : e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_QUAD);  // never one the runtime wasn't asked for
+        if (F.curved) F.bent = *(const XrCompositionLayerCylinderKHR*)e->layers[0];
+        else F.quad = *(const XrCompositionLayerQuad*)e->layers[0];
+    }
     if (e->layerCount > 1) F.mark = *(const XrCompositionLayerQuad*)e->layers[1];
     return XR_SUCCESS;
 }
@@ -690,7 +703,8 @@ static void test_controllers(void) {
     hold_stick_click();  // the headset doesn't know where it is: the screen stays
     assert(headset_frame() && fabsf(q->position.x - (1 - 2.5f)) < 1e-4f);
     F.untracked = 0;
-    // the headset's own recentre moves the room itself
+    // the headset's own recentre moves the room itself: the player is in its middle then
+    F.head = F.yaw = 0;
     F.space_moved = 1;
     assert(pump_events() && headset_frame() && q->position.x == 0 && q->position.z == -2.5f && q->orientation.w == 1);
 
@@ -704,6 +718,98 @@ static void test_controllers(void) {
     event(XR_SESSION_STATE_READY);
     assert(said("no controllers") && pump_events() && headset_frame() && !present(1920, 1080) && headset_frame() && present(1920, 1080) && headset_frame() && F.layers == 1 && !d1_xrin_get(&p));
     screen_free(&xr.flat);
+}
+
+// The screen bent round the player: where the flat one is, as wide to the eye; and both come along when the player turns away
+static void frames(float seconds) { for (float t = 0; t < seconds; t += 1 / 90.0f) assert(headset_frame()); }
+static float screen_yaw(void) {
+    const XrPosef* p = F.curved ? &F.bent.pose : &F.quad.pose;
+    assert(!p->orientation.x && !p->orientation.z);
+    return 2 * atan2f(p->orientation.y, p->orientation.w);
+}
+static void test_curve(void) {
+    static const struct { int offered; const char* curve; int bent; } how[] = {{1, "", 1}, {0, "", 0}, {1, "0", 0}, {1, "1", 1}};
+    for (int k = 0; k < 4; k++) {
+        env("D1_VR_CURVE", how[k].curve);
+        fresh();
+        K.has_curve = how[k].offered;
+        K.has_plus = k & 1;
+        F.step = 11111111;
+        F.head = 0.3f;
+        F.yaw = 0.5f;  // where the player looks when it comes up, not where the room began
+        session();
+        assert(xr.curve == how[k].bent && said("is flat") == (!how[k].offered && k == 1));
+        event(XR_SESSION_STATE_READY);
+        assert(pump_events() && headset_frame() && !present(960, 540) && headset_frame() && present(960, 540) && headset_frame() && F.layers == 1);
+        assert(F.curved == how[k].bent && fabsf(screen_yaw() - 0.5f) < 1e-4f);
+        if (F.curved) {
+            const XrCompositionLayerCylinderKHR* b = &F.bent;
+            assert(fabsf(b->pose.position.x - 0.3f) < 1e-5f && b->pose.position.y == 0 && fabsf(b->pose.position.z) < 1e-5f);  // about the player
+            assert(b->radius == 2.5f && fabsf(b->centralAngle - 2 * atanf(1.5f / 2.5f)) < 1e-6f && fabsf(b->aspectRatio - 16 / 9.0f) < 1e-5f);
+            assert(b->subImage.swapchain == xr.flat.sc && b->subImage.imageRect.extent.width == 960 && b->subImage.imageRect.extent.height == 540 && !b->layerFlags);
+        } else {
+            const XrVector3f* p = &F.quad.pose.position;
+            assert(fabsf(p->x - (0.3f - 2.5f * sinf(0.5f))) < 1e-4f && fabsf(p->z + 2.5f * cosf(0.5f)) < 1e-4f && F.quad.size.width == 3);
+        }
+        F.yaw = 0.9f;                  // looking about, up to the screen's edge
+        frames(2);
+        assert(fabsf(screen_yaw() - 0.5f) < 1e-4f && !said("comes round"));
+        F.yaw = 2.4f;                  // turned away: it waits, and comes
+        frames(0.4f);
+        assert(fabsf(screen_yaw() - 0.5f) < 1e-4f);
+        frames(2.5f);
+        assert(fabsf(screen_yaw() - 2.4f) < 0.06f && said("comes round"));
+        if (F.curved) assert(fabsf(F.bent.pose.position.x - 0.3f) < 0.01f);
+        // the headset's own recentre is told before it happens: only then the head's new pose counts
+        F.space_moved = 1;
+        F.moves_at = 1234 + F.now + 5 * F.step;
+        assert(pump_events());
+        float before = screen_yaw();
+        for (int i = 0; i < 4; i++) { assert(headset_frame()); assert(fabsf(screen_yaw() - before) < 1e-3f); }
+        F.yaw = 0.1f;
+        F.head = 0;
+        assert(headset_frame() && fabsf(screen_yaw() - 0.1f) < 1e-4f);
+        // taken off and put on again, turned round
+        event(XR_SESSION_STATE_STOPPING);
+        event(XR_SESSION_STATE_READY);
+        F.yaw = -2;
+        assert(pump_events() && headset_frame() && fabsf(screen_yaw() + 2) < 1e-4f);
+        screen_free(&xr.flat);
+    }
+    // a wide one: its edge is 50 degrees to the side, and looking there is looking at it
+    env("D1_VR_CURVE", "");
+    env("D1_VR_SCREEN_WIDTH", "6");
+    fresh();
+    K.has_curve = 1;
+    F.step = 11111111;
+    session();
+    event(XR_SESSION_STATE_READY);
+    assert(pump_events() && headset_frame() && !present(960, 540) && headset_frame() && present(960, 540) && headset_frame());
+    F.yaw = 0.8f;
+    frames(3);
+    assert(F.curved && screen_yaw() == 0);
+    F.yaw = 1;
+    frames(3);
+    assert(fabsf(screen_yaw() - 1) < 0.06f);
+    screen_free(&xr.flat);
+    env("D1_VR_SCREEN_WIDTH", "");
+    // it can stay where it is; recentring brings it all the same
+    env("D1_VR_FOLLOW", "0");
+    env("D1_VR_CURVE", "");
+    fresh();
+    K.has_curve = 1;
+    K.holds = FAKE_TOUCH;
+    F.step = 11111111;
+    session();
+    event(XR_SESSION_STATE_READY);
+    assert(pump_events() && headset_frame() && !present(960, 540) && headset_frame() && present(960, 540) && headset_frame());
+    F.yaw = 2;
+    frames(3);
+    assert(F.curved && screen_yaw() == 0);
+    hold_stick_click();
+    assert(fabsf(screen_yaw() - 2) < 1e-4f);
+    screen_free(&xr.flat);
+    env("D1_VR_FOLLOW", "");
 }
 
 // Where the gun points: a second layer over the pair, and only over the pair
@@ -744,10 +850,23 @@ static void test_mark(void) {
         d1_vr_gun(1, 0, 0);
         assert(headset_frame() && F.layers == 1);  // sprinting: the gun is in the hand, but doesn't aim
         d1_vr_gun(1, 0, 10);
+        F.yaw = 1.2f;                              // (the player has turned round in the room meanwhile)
         for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
         assert(!F.layers);                         // a menu: dark for a blink, the mark with it
         xr.blink.until = 0;
         assert(headset_frame() && !F.stereo && F.layers == 1);
+        assert(fabsf(screen_yaw() - 1.2f) < 1e-4f);  // and it comes up before them
+        for (int i = 0; i < 4; i++) {
+            u32 l = draw(), r = draw();
+            present_tag(960, 540, l);
+            present_tag(960, 540, r);
+            assert(headset_frame());
+        }
+        assert(xr.stereo);
+        F.yaw = -1;                                // the next one too, not where the last one was
+        for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
+        xr.blink.until = 0;
+        assert(headset_frame() && !F.stereo && F.layers == 1 && fabsf(screen_yaw() + 1) < 1e-4f);
     }
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
@@ -835,6 +954,7 @@ int main(void) {
     test_picture(1);  // a runtime that uses the queue functions we give it
     test_stereo();
     test_controllers();
+    test_curve();
     test_mark();
     test_both();
     test_choices();

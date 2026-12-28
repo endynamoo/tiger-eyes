@@ -2,7 +2,8 @@
 // d1native: the game in a PC VR headset, through OpenXR.
 //
 // D1_VR=1: on a virtual screen. The window's finished picture (upscaling, overlay and F10 panel included) is copied into
-// an OpenXR swapchain at each present, and a thread of its own shows it as one flat screen at the headset's rate.
+// an OpenXR swapchain at each present, and a thread of its own shows it as one screen at the headset's rate: bent round the
+// player where the runtime can (XR_KHR_composition_layer_cylinder), and coming along when they turn away (d1vrscreen.h).
 // The game's rate and the headset's are independent: the present never waits for the headset, and between two
 // pictures the headset keeps showing the last one, held still in the room by the runtime.
 //
@@ -25,6 +26,7 @@
 #include "d1vr.h"
 #include "d1xrinput.h"
 #include "d1vrroom.h"
+#include "d1vrscreen.h"
 
 #if defined(__has_include)
 #if __has_include(<openxr/openxr.h>) && __has_include(<openxr/openxr_platform.h>)
@@ -102,8 +104,13 @@ static struct {
     XrEnvironmentBlendMode blend;
     u32 max_w, max_h;
     float width, dist;  // of the flat screen, metres
+    int curve;           // the runtime has cylinder layers, and D1_VR_CURVE isn't 0
+    int follow;          // D1_VR_FOLLOW
     int mark_on;         // D1_VR_DOT
-    D1VrPose ahead;      // where the player was, and the way they faced, at the last recentre: the headset thread's
+    // the headset thread's: where the flat screen stands, as of when; and whether the runtime moves the room itself, and when
+    D1VrFollow screen;
+    XrTime screen_at, moved_at;
+    int moved, came;
     atomic_int running;  // between xrBeginSession and xrEndSession
     // below: under d1vk_lock()
     int64_t format;      // the swapchains', and the same channel order without the sRGB conversion
@@ -209,6 +216,20 @@ void d1_xr_off(const char* why) {
     // The instance stays: the Vulkan instance may have been made through it.
 }
 
+static int runtime_has(PFN_xrGetInstanceProcAddr get, const char* name) {
+    PFN_xrEnumerateInstanceExtensionProperties list = NULL;
+    u32 n = 0;
+    if (XR_FAILED(get(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", (PFN_xrVoidFunction*)&list)) || !list || XR_FAILED(list(NULL, 0, &n, NULL)) || !n) return 0;
+    XrExtensionProperties* have = calloc(n, sizeof *have);
+    if (!have) return 0;
+    int found = 0;
+    for (u32 i = 0; i < n; i++) have[i].type = XR_TYPE_EXTENSION_PROPERTIES;
+    if (XR_SUCCEEDED(list(NULL, n, &n, have)))
+        for (u32 i = 0; i < n; i++) found |= !strcmp(have[i].extensionName, name);
+    free(have);
+    return found;
+}
+
 // The runtime, the headset and what they need from Vulkan. 1: ready to make the Vulkan instance.
 static int runtime_open(void) {
     xr.lib = dlopen("libopenxr_loader.so.1", RTLD_NOW);
@@ -219,8 +240,14 @@ static int runtime_open(void) {
         d1_log("[xr] no VR: the OpenXR loader has no xrCreateInstance");
         return 0;
     }
-    const char* ext[2] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
-    XrInstanceCreateInfo ci = {.type = XR_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 1 + d1_xrin_extensions(get, ext + 1), .enabledExtensionNames = ext};
+    const char* ext[3] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    u32 exts = 1 + d1_xrin_extensions(get, ext + 1);
+    const char* curve = getenv("D1_VR_CURVE");
+    int bent = !(curve && !strcmp(curve, "0"));
+    xr.curve = bent && runtime_has(get, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+    if (xr.curve) ext[exts++] = XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME;
+    if (bent && !xr.curve) d1_log("[xr] this headset program has no curved pictures (%s): the screen is flat", XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+    XrInstanceCreateInfo ci = {.type = XR_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = exts, .enabledExtensionNames = ext};
     snprintf(ci.applicationInfo.applicationName, sizeof ci.applicationInfo.applicationName, "Destiny (d1native)");
     snprintf(ci.applicationInfo.engineName, sizeof ci.applicationInfo.engineName, "d1native");
     ci.applicationInfo.applicationVersion = 1;
@@ -576,18 +603,23 @@ void d1_xr_submitted(void) {
 // ------------------------------------------------------------------------------------------
 // The headset's side
 
-static const D1VrPose k_origin = {{0, 0, 0}, {0, 0, 0, 1}};
 static const u64 k_stale_ns = 500000000ull;  // the headset's thread hasn't said anything for so long: it is stuck, or the headset is off
 
-// The screen stands straight ahead of where the player faced at the start, or at the last recentre.
-static XrCompositionLayerQuad screen_layer(void) {
-    const D1VrPose* a = &xr.ahead;  // turned about the upright axis only
-    float s = 2 * a->q[1] * a->q[3], c = 1 - 2 * a->q[1] * a->q[1];
-    return (XrCompositionLayerQuad){
-        .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH,
-        .subImage = {.swapchain = xr.flat.sc, .imageRect = {{0, 0}, {(s32)xr.flat.w, (s32)xr.flat.h}}},
-        .pose = {{0, a->q[1], 0, a->q[3]}, {a->pos[0] - s * xr.dist, a->pos[1], a->pos[2] - c * xr.dist}},
-        .size = {xr.width, xr.width * (float)xr.flat.h / (float)xr.flat.w}};
+// A picture before the player, standing as f says. Bent, it is part of a cylinder round the point it stands around: all of it is `dist`
+// away and faces the eye, so looking from one end to the other is turning the eyes, nothing else. Either way it is as wide to the eye as
+// something `width` metres wide would be at that distance.
+typedef union { XrCompositionLayerBaseHeader base; XrCompositionLayerQuad flat; XrCompositionLayerCylinderKHR bent; } Panel;
+static float panel_reach(float width, float dist) { return atanf(width * 0.5f / dist); }  // half of that, as an angle
+static Panel panel_layer(const D1VrFollow* f, const Screen* s, float width, float dist) {
+    D1VrPose p = d1_vr_before(f, xr.curve ? 0 : dist, 0);
+    XrPosef at = {{p.q[0], p.q[1], p.q[2], p.q[3]}, {p.pos[0], p.pos[1], p.pos[2]}};
+    XrSwapchainSubImage sub = {.swapchain = s->sc, .imageRect = {{0, 0}, {(s32)s->w, (s32)s->h}}};
+    float shape = (float)s->w / (float)s->h;
+    if (xr.curve)
+        return (Panel){.bent = {.type = XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = sub,
+                                .pose = at, .radius = dist, .centralAngle = 2 * panel_reach(width, dist), .aspectRatio = shape}};
+    return (Panel){.flat = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = sub,
+                            .pose = at, .size = {width, width / shape}}};
 }
 
 // The pair as it was drawn: each eye's own place, and the angles its picture really covers.
@@ -654,6 +686,20 @@ static int headset_eyes(D1VrHead* out) {
     return 1;
 }
 
+// The flat screen, in a frame that shows it at `now`: before the player when it comes up and when they recentre, and coming along when they
+// have turned away from it. While the headset doesn't know where the head is, it stays.
+static void screen_moves(XrTime now) {
+    D1VrHead h;
+    D1VrPose head;
+    float dt = xr.screen_at && now > xr.screen_at ? (float)(now - xr.screen_at) * 1e-9f : 0;
+    xr.screen_at = now;
+    if (xr.moved && now >= xr.moved_at) xr.moved = xr.screen.placed = 0;  // from here on the poses are the moved room's
+    if (!headset_eyes(&h)) return;
+    d1_vr_between(&h.eye[0], &h.eye[1], 0.5f, &head);
+    if (d1_vr_follow(&xr.screen, &head, panel_reach(xr.width, xr.dist), dt, !xr.follow) == FOLLOW_COMES && xr.came++ < 5)
+        d1_log("[xr] the player has turned away from the screen: it comes round");
+}
+
 // Where the gun points, over the picture and at its real distance: with the newest hand, for the moment this frame is shown.
 static int mark_layer(XrTime at, XrCompositionLayerQuad* q) {
     D1VrPose aim, p;
@@ -673,13 +719,18 @@ static int pump_events(void) {
     int alive = 1;
     while (xrPollEvent(xr.inst, &ev) == XR_SUCCESS) {
         if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) alive = 0;
-        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) { xr.ahead = k_origin; d1_vr_recenter(); }
+        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {  // the headset's own recentre
+            xr.moved = 1;
+            xr.moved_at = ((const XrEventDataReferenceSpaceChangePending*)&ev)->changeTime;
+            d1_vr_recenter();
+        }
         if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             XrSessionState st = ((const XrEventDataSessionStateChanged*)&ev)->state;
             if (st == XR_SESSION_STATE_READY) {
                 XrSessionBeginInfo bi = {.type = XR_TYPE_SESSION_BEGIN_INFO, .primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
                 if (xr_ok(xrBeginSession(xr.session, &bi), "xrBeginSession")) {
                     atomic_store(&xr.running, 1);
+                    xr.screen.placed = 0;  // put on again, perhaps elsewhere
                     d1_log("[xr] the headset is showing the game");
                 }
             } else if (st == XR_SESSION_STATE_STOPPING) {  // taken off, or its menu closed us: READY comes again
@@ -696,7 +747,10 @@ static int pump_events(void) {
 // The player asked for it with the controllers: the screen comes to where they face now, and leaning starts from here.
 static void recenter(void) {
     D1VrHead h;
-    if (headset_eyes(&h)) d1_vr_recenter_at(&h, &xr.ahead);
+    D1VrPose at;
+    if (!headset_eyes(&h)) return;
+    d1_vr_recenter_at(&h, &at);
+    xr.screen.placed = 0;
 }
 
 // One headset frame. 0: the session is lost.
@@ -719,14 +773,18 @@ static int headset_frame(void) {
     pthread_mutex_lock(d1vk_lock());
     int stereo = xr.stereo && xr.eyes.shown, any = stereo || xr.flat.shown;
     pthread_mutex_unlock(d1vk_lock());
-    XrCompositionLayerQuad quad = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD};
+    Panel screen;
     XrCompositionLayerProjectionView views[2];
     XrCompositionLayerProjection world = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = xr.space, .viewCount = 2, .views = views};
     if (stereo) eye_views(views);
-    else if (any) quad = screen_layer();
+    else if (any) {
+        screen_moves(fs.predictedDisplayTime);
+        screen = panel_layer(&xr.screen, &xr.flat, xr.width, xr.dist);
+    }
+    if (stereo && xr.follow) xr.screen.placed = 0;  // when it comes up again, it is where the player faces then
     XrCompositionLayerQuad mark;
     int marked = stereo && mark_layer(fs.predictedDisplayTime, &mark);
-    const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad,
+    const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : &screen.base,
                                                     (const XrCompositionLayerBaseHeader*)&mark};
     XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
                          .layerCount = fs.shouldRender && any && d1_vr_blink(&xr.blink, stereo, xr_now()) ? 1 + (u32)marked : 0, .layers = layers};
@@ -787,8 +845,8 @@ static int session_make(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 
     if (!xr_ok(xrEnumerateEnvironmentBlendModes(xr.inst, xr.sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 8, &n, bm), "xrEnumerateEnvironmentBlendModes") || !n)
         return 0;
     xr.blend = bm[0];  // the runtime's own preference
-    xr.ahead = k_origin;
-    const char* dot = getenv("D1_VR_DOT");
+    const char *dot = getenv("D1_VR_DOT"), *follow = getenv("D1_VR_FOLLOW");
+    xr.follow = !(follow && !strcmp(follow, "0"));
     xr.mark_on = !(dot && !strcmp(dot, "0"));
     return pick_format();
 }
@@ -810,7 +868,8 @@ void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
     pthread_detach(t);
     d1_vr_source(headset_eyes);
     d1_vr_hand_source(d1_xrin_hands);
-    d1_log("[xr] VR session ready: a screen %.1f m wide, %.1f m away", xr.width, xr.dist);
+    d1_log("[xr] VR session ready: a %s screen %.1f m wide, %.1f m away, that %s", xr.curve ? "curved" : "flat", xr.width, xr.dist,
+           xr.follow ? "comes along when you turn away" : "stays where it is until you recentre (D1_VR_FOLLOW=0)");
 }
 
 #endif

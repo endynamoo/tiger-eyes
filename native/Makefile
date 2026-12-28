@@ -226,9 +226,9 @@ build/swapchain_test: tools/swapchain_test.c src/vk.c src/vk_int.h src/d1.h src/
 # A test room in the headset (D1_VR=2 without the game); needs the OpenXR headers, a headset and its runtime.
 # Windows: make vr_room.exe CC=gcc CPPFLAGS="-I<Vulkan headers> -I<OpenXR headers>"
 VR_ROOM := tools/vr_room.c src/d1vr.c src/d1xr.c src/d1xrinput.c
-vr_room: $(VR_ROOM) src/d1vr.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h
+vr_room: $(VR_ROOM) src/d1vr.h src/d1vrroom.h src/d1vrscreen.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fopenmp -o $@ $(VR_ROOM) -pthread -ldl -lm
-vr_room.exe: $(VR_ROOM) src/d1vr.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h src/win32.c
+vr_room.exe: $(VR_ROOM) src/d1vr.h src/d1vrroom.h src/d1vrscreen.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h src/win32.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/win32 -include d1_win.h -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    -fopenmp -static -o $@ $(VR_ROOM) src/win32.c -pthread -lshell32 -lws2_32 -lm
 
@@ -357,9 +357,9 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
-VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_warp_test vr_effects_test hud_test auto_test))
+VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_warp_test vr_effects_test vr_follow_test hud_test auto_test))
 build/check/auto_test$(CHECK_SUFFIX): src/d1auto.c src/d1auto.h
-$(VR_TESTS): src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/d1vrroom.h src/eyes.h src/vk_int.h src/d1.h
+$(VR_TESTS): src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/d1vrroom.h src/d1vrscreen.h src/eyes.h src/vk_int.h src/d1.h
 build/check/vr_warp_test$(CHECK_SUFFIX): src/d1interp.c src/d1mouse.c
 build/check/vr_effects_test$(CHECK_SUFFIX): src/d1vrfx.c
 build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/ui.h
