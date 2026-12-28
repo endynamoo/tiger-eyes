@@ -289,7 +289,8 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
 **F10** (by default) opens the settings panel (keys and mouse go to the panel while it is open):
 - **Video**: render size (from the next start; the launcher's, when it gives one), frame rate (30 / 60 / 72 / 120 / 144, applied at once; with interpolation also 240 and
   Max), the frame-rate guard, "Interpolated rendering" (from the next launch), FSR 1 and
-  its sharpening, fullscreen, a custom field of view (50-120 degrees; scope zoom is kept).
+  its sharpening, fullscreen, a custom field of view (50-120 degrees; scope zoom is kept, and films keep their own:
+  `D1_FILM_FOV=0` widens them too, as before, for A/B).
 - **Mouse**: look sensitivity, the multiplier while aiming, menu cursor speed, invert vertical look,
   and mouse play on or off.
 - **Audio**: volume.
@@ -628,6 +629,10 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
 - `D1_NO_EDS3=1`: disable `VK_EXT_extended_dynamic_state3` dynamic color blend and write-mask state (bake blend state into pipelines instead).
 - `D1_NO_GPL=1`: disable `VK_EXT_graphics_pipeline_library` stage-library caching and fast linking (build monolithic pipelines instead).
 - `D1_EDS3=1`, `D1_GPL=1`: use them on AMD and Intel too. Without these only NVIDIA cards do, the only ones they were tried on.
+- `D1_LOAD_PRECOMP=1`: translate the shaders of each package while it loads and build their pipeline libraries before the first draw
+  that needs them, for fewer hitches with a cold cache. Off unless set: it hooks the game's loading in seven places, and the libraries
+  stay in memory until the game closes. It needs pipeline libraries (NVIDIA, or `D1_GPL=1`). `D1_PRECOMP_THREADS=N` (1..4, 2 if not set)
+  translate.
 - Descriptor tables: each draw copies just the table entries its shaders load (as shadPS4 does);
   buffers in command streams or in table-dump memory are copied when the draw is recorded, and a
   table dump that user data points at is copied once, when the first draw points at it.
