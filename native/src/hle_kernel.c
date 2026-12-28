@@ -32,6 +32,7 @@
 #include <x86intrin.h>
 
 #include "d1.h"
+#include "d1auto.h"
 #include "d1mods.h"
 #include "guest_time.h"
 
@@ -376,6 +377,9 @@ static void* thread_trampoline(void* p) {
     char nm[16];
     snprintf(nm, sizeof nm, "%s", t->name);
     pthread_setname_np(pthread_self(), nm);
+#ifdef _WIN32
+    if (!strcmp(nm, "job #1/4")) { void d1w_prof_add(const char*); d1w_prof_add("job"); }
+#endif
     if (!setjmp(t->exit_jb)) t->ret = (void*)d1_call_guest((void*)t->entry, (u64)t->arg, 0, 0);
     run_tls_destructors();
     cur_thread = NULL;
@@ -1719,13 +1723,13 @@ s64 hle_posix_read(int fd, void* buf, u64 n) {
 HLE(libkernel)
 s64 sceKernelWrite(int fd, const void* buf, u64 n) {
     ssize_t r = write(fd, buf, n);
-    if (r > 0 && (fd == 1 || fd == 2)) d1_mods_game_log(buf, (size_t)r);
+    if (r > 0 && (fd == 1 || fd == 2)) { d1_mods_game_log(buf, (size_t)r); d1_auto_log(1, buf, (size_t)r); }
     return r < 0 ? kerr_errno(errno) : r;
 }
 HLE(libScePosix, write)
 s64 hle_posix_write(int fd, const void* buf, u64 n) {
     ssize_t r = write(fd, buf, n);
-    if (r > 0 && (fd == 1 || fd == 2)) d1_mods_game_log(buf, (size_t)r);
+    if (r > 0 && (fd == 1 || fd == 2)) { d1_mods_game_log(buf, (size_t)r); d1_auto_log(1, buf, (size_t)r); }
     return r < 0 ? posix_fail(errno) : r;
 }
 HLE(libkernel)

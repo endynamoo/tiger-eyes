@@ -35,7 +35,8 @@ newer), so it needs no compiler or system headers. From a source checkout, Play 
 (`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/ProjectTiger/data/d1native-build.log`)
 and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
 `tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
-This PC always uses the emulator. `native/Play-Native.sh` is the separate native launcher.
+On Linux, This PC uses the emulator there; on Windows the option also plays against the servers on This PC (its network checked
+against the real servers, not yet seen in the game). `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
@@ -198,7 +199,10 @@ Useful environment variables:
 | `D1_VERBOSE=2` | log every call to every stub, not just the first |
 | `D1_VERBOSE=0` | quieter: no file or thread logging |
 | `SDL_VIDEODRIVER=x11\|wayland` | Linux: the window system SDL uses (`SDL_VIDEO_DRIVER` works too). The Linux launcher's default is native Wayland in a Wayland session, and X11 (XWayland) with the NVIDIA driver |
-| `D1_GPU_CORE=0` | Windows: let the drawing thread share its core. By default, with at least 8 fast cores on one cache, it has one to itself and the rest of the program uses the others (measured in one run, switching every 20 s: about 67 instead of 64 fps) |
+| `D1_GPU_CORE=0` / `1` | Windows: let the drawing thread, and the one that reads the command buffers for it, share their cores (`1`: only the second). By default, with at least 8 fast cores on one cache, each has one to itself and the rest of the program uses the others (the drawing thread's, measured in one run, switching every 20 s: about 67 instead of 64 fps; the other's is not measured yet) |
+| `D1_TEX_KEEP_MB=n` | GPU memory of dropped textures kept for new ones of the same size (default 256; `0`: none). Allocating takes the Windows AMD driver about 0.4 ms each time, and the game moves some 260 textures a second where many players stand |
+| `D1_AB=1` | compare what makes drawing cheaper in one run: `window` (the window's thread sleeps between events), `keep` (the row above), `core` (the reading thread's core), `code` (a shader's code is looked at once between signals to the game, not at every draw) and `same` (no texture lookups for a draw that binds what the one before bound) are each off for 10 s in turn, between 10 s with all on. `[ab]` in the log: frames a second, and each thread's time per frame and per draw |
+| `D1_AB_OFF=window,keep,core,code,same` | leave these out for the whole run |
 | `D1_TIMER_RES=0` | Windows: leave the system timer at 15.6 ms (default raises it to 0.5 ms and opts out of power throttling) |
 | `D1_WAIT_STATS=1` | log blocked time per HLE wait site and thread with the other stats (`[waitsite]`, `[waitthread]`); on Windows `[cpu]` lists per-thread CPU too |
 | `D1_NO_EARLYZ_OPT=1` | pixel shaders that change EXEC and export can discard again, so no early depth test for them (for A/B; not exactly the old behaviour: which shaders change EXEC is still worked out the new way) |
@@ -207,7 +211,7 @@ Useful environment variables:
 | `D1_GEO_CACHE=<MB>` | Windows: how much of the GPU's memory keeps the pages draws read vertices and constants from, instead of fetching them from system memory every draw (default a fifth of it, at most 1024; `0`: off). Index buffers are bound from it too (`D1_GEO_INDEX=0`: from system memory). `[geo]` in the log every 10 s |
 | `D1_GPU_MIRROR=1` / `0` | Keep the game's largest map (the 2 GB the levels stream into) in the GPU's own memory instead of sharing it: the pages draws read are copied there before each batch. By default on Windows PCs with less than 12 GB of RAM and more than 5 GB of GPU memory, where the game's 3.4 GB don't fit in what Windows lets the GPU share. `[mirror]` in the log every 10 s |
 | `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher) |
-| `D1_PROF=1` | (Windows) sample what the recording thread runs (`d1 GPU draws`; `d1 GPU` with `D1_DRAW_SPLIT=0`) and log the busiest places (`[prof]`); `2` also writes every sample to `prof.txt` in the data folder: `python tools/prof_report.py prof.txt d1native.exe` sums them per function, `--lines` per source line, `--last N` for the last N windows of 10 s |
+| `D1_PROF=1` | (Windows) sample what the recording thread runs (`d1 GPU draws`; `d1 GPU` with `D1_DRAW_SPLIT=0`) and log the busiest places (`[prof]`); `2` also writes every sample to `prof.txt` in the data folder: `python tools/prof_report.py prof.txt d1native.exe` sums them per function, `--lines` per source line, `--last N` for the last N windows of 10 s; `3` samples four threads in turn: also the one that reads the command buffers, one of the game's job threads and the headset's, into `prof-reader.txt`, `prof-job.txt` and `prof-headset.txt` |
 | `D1_FRAME_TIMELINE=1` | log a per-frame timeline every 5 s (`[timeline]`): median and p95 of the game's flip calls, GPU-thread busy and idle time, queue submit to GPU done, present, and the stage that limits the frame interval |
 | `D1_DRAW_SPLIT=0` | one thread instead of two between the game's command buffers and Vulkan. By default `d1 GPU` reads the command buffers, tables and shaders, `d1 GPU draws` records, submits and signals, in the same order. That helps when this work limits the frame rate (`[timeline]` names the GPU thread), not the graphics card. `[split]` in the log every 10 s says how often the first had to wait for the second |
 | `D1_DRAW_SPLIT_AB=1` | turn the second thread on and off every 20 s in one run, to compare: `[split]` logs the frame rate of each stretch, and `[timeline]` lines say `split on`, `split off` or `split changed` |
@@ -390,10 +394,46 @@ display-pacer, input-timing and settings checks on made-up records.
 
 Closing the window stops the game and prints the summary.
 
+### Runs on this PC, by hand or by themselves (Windows)
+
+`tools/ps4_setup/d1-native-run.py` plays a build of d1native against the servers on this PC: no internet, no tester key and no
+emulator. It takes an unpacked tester release whose Setup was run once for This PC, puts your build in the place of the release's
+own for the run, and says afterwards what the run reached, its frame rate and what went wrong (`report.json` in the run's folder).
+
+```
+python tools/ps4_setup/d1-native-run.py --release <release folder>                  # play it yourself
+python tools/ps4_setup/d1-native-run.py --release <release folder> --auto orbit     # it plays itself, and passes or fails
+python tools/ps4_setup/d1-native-run.py --release <release folder> --bots all       # with AI players (lab/crucible-bots)
+```
+
+`--guardian` says who plays: your own save (the default when you play), or one made for the run and kept in its folder: `geared` (the default with
+`--auto`) or `new`, for character creation. Those two neither read nor write your own save.
+
+A script (`D1_AUTO=<file>`; `tools/auto/`) has one step a line: wait for a text in the log, press, hold a stick, take a
+screenshot. The steps are listed in `src/d1auto.c`. The buttons go in where the game reads its controller, so the window needs no
+focus. `tools/auto_test.c` and `tests/test_native_run.py` cover it offline. Run with the game on Windows (56578, local servers): from the title to
+orbit by itself.
+
+`tools/ps4_setup/d1-pilot.py` plays step by step while the game runs, for a person at a terminal or a program that looks at the screenshots:
+
+```
+python tools/ps4_setup/d1-pilot.py start --release <release folder>                 # to orbit, and then it waits for steps
+python tools/ps4_setup/d1-pilot.py to tower                                         # from orbit: match, devils-lair, patrol-earth, tower
+python tools/ps4_setup/d1-pilot.py go 174.5 -243.4 13.7                             # to a place, along the bots' walking map
+python tools/ps4_setup/d1-pilot.py leave                                            # back to orbit
+python tools/ps4_setup/d1-pilot.py do "turn 90 0" "pad 1 r2 0 -1 0 0" where shot    # turn right, run and fire, say where, take a picture
+python tools/ps4_setup/d1-pilot.py stop
+```
+
+The steps go through files in the run's folder (`D1_AUTO_LIVE`), not over the network. Seen in the game on Windows: menus by `click`, `to` devils-lair,
+patrol-earth and tower, `leave`, and turning, walking, jumping and firing in a Skirmish on The Anomaly. `to match` has not been seen since `to` was made.
+`go` walks 200 m in the Cosmodrome; it does not manage every leap.
+
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/vr_stereo_test.c`, `tools/vr_warp_test.c`, `tools/vr_effects_test.c`, `tools/hud_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_warp_test.c`, `tools/vr_effects_test.c`, `tools/hud_test.c`,
+`tools/vr_gun_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -402,6 +442,12 @@ head tracking and stereo in a real one.
   the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
   panel are on the flat screen. It switches interpolated rendering on, and needs `D1_FPS=0` (or "Max" in F10) and about twice
   the headset's rate to be smooth.
+- `D1_VR=3`: stereo with both eyes from every frame, from one head pose and one instant. The game draws one picture, from the
+  middle of the head and as wide as both eyes need, and the renderer records each of its draws once and lets the graphics
+  card make two pictures of it (Vulkan multiview). Simulation, culling, shadow maps and everything else that doesn't depend on
+  the eye happen once. Needs a graphics card with `multiview` and `multiviewGeometryShader`; without them it says so and the eyes
+  take turns, as with `D1_VR=2`. **Not yet run with the game**: `eyes_vktest` runs the renderer with a made-up frame and headset.
+  Highlights and reflections are the same in both eyes, and so is what a mirror or water reflects.
 
 What to know:
 
@@ -412,25 +458,86 @@ What to know:
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo there is no zoom when aiming, the HUD is far away, and there are no motion controllers.
-  Aiming down sights brings the weapon in front of one eye (`D1_VR_SIGHT_EYE`); the slower walk and the steadier shots are the game's.
+- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and one hand holds the gun: no second hand, holsters or reloading by hand yet.
+  Without a controller, aiming down sights brings the weapon in front of one eye (`D1_VR_SIGHT_EYE`); the slower walk and the steadier shots are the game's.
 - Stereo frames are drawn without what the game does to a finished picture and to its camera: depth of field, motion blur, dark corners,
   colour fringes, film grain, camera shake and bob. The flat screen keeps them. `D1_VR_KEEP` brings them back by name.
 - Leaning starts from where the head is when stereo begins, and the stick turns evenly between the game's 30 steps a second.
 - A tutorial's window that waits for a button stays in stereo. Between stereo and the flat screen the headset is dark for a blink.
 
+The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
+and no made-up gamepad behind it: what they press goes where the game reads its pad. A real controller, the keyboard and the
+mouse work beside them. Tried on a Quest 3 over Virtual Desktop, on patrol: shooting, melee, grenade, the super with both grips, menus
+and the vibration.
+
+| Touch (Quest) | pad | on foot | on a vehicle | in menus |
+|---|---|---|---|---|
+| left stick | left stick | walk | steer | the cursor |
+| right stick | right stick | look; in stereo, turn | look | as the menu has it |
+| right trigger | R2 | fire | fire, or brake | R2 |
+| left trigger | L2 | aim | boost | L2 |
+| right grip | R1 | melee | dodge right | next tab |
+| left grip | L1 | grenade | dodge left | previous tab |
+| both grips | L1 + R1 | super | | |
+| A | cross | jump | | select |
+| B | circle | crouch, slide | horn | back |
+| X | square | reload; held: use, revive, pick up | leave it | as the menu says |
+| Y | triangle | switch weapon; held: heavy weapon | | details |
+| left stick click | L3 | sprint | | L3 |
+| right stick click, short | R3 | highlight a player | | R3 |
+| right stick click, held 0.8 s | | the view is recentred: the screen comes to where you face, leaning starts from here | the same | the same |
+| **right stick click held** + X | touchpad | Ghost, Director; as long as X is held | the same | |
+| **right stick click held** + left stick | d-pad | emotes | | up, down, left, right |
+| **right stick click held** + Y | R3 | as long as Y is held | | |
+| menu button (left), short | Options | character screen | the same | close |
+
+- A button in a chord doesn't do its own thing as well, also when the stick click is let go first. One that was down before the
+  chord stays what it was. A stick that was a d-pad doesn't walk before it was back in the middle.
+- R3 and Options reach the game when they are let go: before that they may still be something else. A long press of the menu
+  button is left to the headset's program (Virtual Desktop opens its own menu with it).
+- In the headset's own menu every button is let go. What is still held when that menu closes does nothing until it is let go once.
+- The game's vibration is felt in the gun's hand, and half as strong in the other one for the large motor.
+- Valve Index: the same, with the left controller's A and B as X and Y, a firm squeeze as the grip, and a firm press on the left trackpad
+  as the menu button. The simple controllers of the OpenXR standard have too few buttons to play: only cross (right select), circle (left
+  select), square (right menu) and Options (left menu).
+- `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
+  for Touch's menu button, which only the left controller has.
+
+In stereo the gun is in the hand. **Not yet tried in a headset.**
+
+- The shot lands where the barrel points. The game shoots from the Guardian's eye, so the aim is turned from there to what
+  the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
+  view and says nothing about the gun.
+- The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
+- While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
+- The first-person model lies in the hand as well as a guess can put it there: `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` name the point of
+  it that is held. The log says where its parts are (`[vr] first-person model: ...`).
+
+What these say is read when the game starts: a change takes a restart.
+
 | variable | default | |
 |---|---|---|
+| `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
+| `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
+| `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
-| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `eyes`: whichever eye is drawn |
-| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
+| `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky. With `D1_VR=3` it is always that far |
+| `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_SNAP` | 0 | 0: smooth turning. 15 to 90: each push of the turning stick turns by so many degrees at once |
+| `D1_VR_AIM` | hand | `hand`: with a controller the gun is aimed by the hand. `head`: always by the head |
+| `D1_VR_SHOT` | eye | where a shot starts: `eye`, as the game has it, or `gun`, at the muzzle. Only for servers on this PC: it changes more than the aim |
+| `D1_VR_AIM_HELP` | 1 | 0: the game doesn't bend the player's shots towards enemies |
+| `D1_VR_DOT` | 1 | 0: no mark where the gun points |
+| `D1_VR_GUN_PITCH` | 0 | the barrel over the controller's own pointing line, degrees (-60 to 60) |
+| `D1_VR_MUZZLE` | 0.3 | from the hand to the barrel's end, metres (0 to 1.5) |
+| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0.32, -0.13, -0.14 | the point of the first-person model that lies in the hand, from the eye, metres (-1 to 1) |
+| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair`: both eyes side by side; `eyes`: whichever eye is drawn |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
 | `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5). Further, and the camera comes along |
 | `D1_VR_KEEP` | - | effects to keep in stereo: `focus`, `blur`, `vignette`, `fringes`, `grain`, `shake`, with commas between them, or `all` |
-| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
-| `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky |
 | `D1_VR_SIGHT_EYE` | 2 | the eye that looks along the sights: 1 left, 2 right, 0 neither |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). A Guardian's eyes are 1.6 units above the ground, so 1 should be right |
 
@@ -547,9 +654,14 @@ Not yet tested in the game, or between two PCs.
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
-- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim. `src/d1vrroom.h`: even turning,
-  moving about in the room, the blink. `src/d1vrfx.c`: the game's picture effects and camera shake, left out in stereo
+- `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`), or step by step (`D1_AUTO_LIVE`)
 - `src/d1hud.c`: the game's interface in a picture that isn't 16:9, its size and distance in stereo
+- `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
+- `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim. `src/d1vrroom.h`: even turning,
+  moving about in the room, the blink. `src/d1vrfx.c`: the game's picture effects and camera shake, left out in stereo
+- `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants
+  and makes each eye's
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

@@ -40,7 +40,8 @@ destination display name, from Bungie's final D1 manifest (names only, factual g
 archived copy is the input, none of its code is used). Regenerate with `python -I tools/ps4_setup/d1-places-table.py
 --manifest <d1_manifest dir>`. `progression/activity-rewards.tsv` is filled by `tools/ps4_setup/d1-rewards-table.py`
 from committed inputs (every activity whose manifest reward list names XP): completion subs sourced from the client's
-flag table, every XP a flagged `stand-in`.
+flag table, every XP a flagged `stand-in`. `progression/one-time-messages.tsv` lists the messages the client shows a
+Guardian once and the bit that marks each as seen (`tools/ps4_setup/d1-message-table.py`, from the owned packages).
 
 A slice set's sensor-client list is every client of its bundles whose `lookup_bubble` is -1 or the
 slice set's bubble, in global, authoritative, private order, each `(group, type, index)` once.

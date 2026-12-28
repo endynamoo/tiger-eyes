@@ -183,7 +183,9 @@ u8* d1_near_alloc(u64 near, u32 n) {
 }
 void d1_detour_track_code(u64 a, u32 n) { (void)a; (void)n; }
 int d1_tele_tick(void) { return 0; }
-void d1_mouse_latch_tick(float* y, float* p, int reset) { (void)y; (void)p; (void)reset; }
+static float g_took_yaw;  // the turn the last tick took over
+static int g_looking;
+void d1_mouse_latch_tick(float* y, float* p, int reset) { if (!reset && y) *y = g_took_yaw; (void)p; }
 int d1_mouse_look_active(void) { return 0; }
 int d1_mouse_refresh_angles(u64 m, float* y, float* p) { (void)m; (void)y; (void)p; return 0; }
 int d1_render_cap(void) { return 0; }
@@ -193,8 +195,10 @@ static int g_menu;
 static float g_late_yaw, g_ref_yaw;
 void d1_mouse_vr_angles(float* late, float* ref) { *late = g_late_yaw; *ref = g_ref_yaw; }
 int d1_mouse_menu(void) { return g_menu; }
+D1MouseUiMode d1_mouse_ui_mode(void) { return g_menu ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; }
+int d1_mouse_film(void) { return 0; }
 u64 d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
-    *a = *b = *c = *d = 0; *on = 0; return 0;
+    *a = *b = *c = *d = 0; *on = g_looking; return 0;
 }
 
 static void test_capped_fp_alignment(void) {
@@ -236,6 +240,7 @@ static void test_capped_fp_alignment(void) {
 static D1VrHead g_test_head;
 static int test_head(D1VrHead* out) { *out = g_test_head; return 1; }
 static u8 g_test_cam[CAM_VIS_OFF + CAM_VIS_LEN];
+static float g_test_alpha = 1.0f;
 // One view build as the game does it: the getters answer the live camera, and the hooks replace it. The tag, or 0.
 static u32 build_view(u64 packet, u32 tick, int served, CamPose* seen) {
     static u8 rec[0x38];
@@ -245,8 +250,8 @@ static u32 build_view(u64 packet, u32 tick, int served, CamPose* seen) {
     read_cam((u64)g_test_cam, &live);
     tl_serve = tl_have_late = 0;
     memset(&tl_vr, 0, sizeof tl_vr);
-    camera_update((u64)g_test_cam, rec, tick, 1.0f, &fp);
-    pkt_stash_put(packet, rec, tick, 1.0f, &fp);
+    camera_update((u64)g_test_cam, rec, tick, g_test_alpha, &fp);
+    pkt_stash_put(packet, rec, tick, g_test_alpha, &fp);
     d1_vr_packet(packet, tl_vr.tag);
     u32 tag = tl_vr.tag;
     *seen = live;
@@ -317,6 +322,27 @@ static void test_stereo(void) {
     g_menu = 1;
     assert(!build_view(206, 40, 1, &seen[0]) && !memcmp(&seen[0], &cam, sizeof cam));
     g_menu = 0;
+    // A turn in one step (D1_VR_SNAP, 90 degrees to the right): whole in the next pair, while the game's camera knows nothing of it; and
+    // whole still when the camera has it and the picture is a quarter of the way between the two ticks, the player walking on.
+    int latch = g_late_latch_on;
+    g_late_latch_on = g_looking = 1;
+    g_dir_pub = ((g_dir_pub + 1) & PUB_MASK) | (40ull << 24) | (1ull << 57);  // (the first tick after a cut isn't blended)
+    build_view(207, 40, 1, &seen[0]);
+    build_view(208, 40, 1, &seen[1]);
+    near3(seen[1].fwd, (float[3]){0, cosf(pitch), sinf(pitch)});
+    g_late_yaw = -1.5707963f;
+    build_view(209, 40, 1, &seen[0]);
+    build_view(210, 40, 1, &seen[1]);
+    for (int e = 0; e < 2; e++) near3(seen[e].fwd, (float[3]){cosf(pitch), 0, sinf(pitch)});
+    g_dir_pub = ((g_dir_pub + 1) & PUB_MASK) | (41ull << 24) | (1ull << 57);
+    cam.fwd[0] = 1; cam.fwd[1] = 0; cam.pos[0] += 0.2f;
+    memcpy(g_test_cam + CAM_POS, cam.pos, 12); memcpy(g_test_cam + CAM_FWD, cam.fwd, 12);
+    g_late_yaw = 0; g_took_yaw = -1.5707963f; g_test_alpha = 0.25f;
+    build_view(211, 41, 1, &seen[0]);
+    build_view(212, 41, 1, &seen[1]);
+    for (int e = 0; e < 2; e++) near3(seen[e].fwd, (float[3]){cosf(pitch), 0, sinf(pitch)});
+    assert(fabsf((seen[0].pos[0] + seen[1].pos[0]) / 2 - 50.05f) < 1e-4f);  // the walk is blended, the turn isn't
+    g_late_latch_on = latch; g_looking = 0; g_took_yaw = 0; g_test_alpha = 1;
     g_phase2_fp_ok = phase2;
     unsetenv("D1_VR");
 }

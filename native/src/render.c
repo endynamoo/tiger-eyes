@@ -85,6 +85,28 @@ int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
     return -1;
 }
 
+void d1_desc_next(const u32* user, const GcnRef* r, int dwords, u32 out[8], DescChase* c) {
+    memset(out, 0, 32);
+    if (r->user < 0 || !r->nlevels || !d1_ab_on(D1_AB_CODE)) { d1_desc_value(&(DescCtx){user}, r, dwords, out); return; }
+    const GcnRef* b = c->ref;
+    int last = r->nlevels - 1, l = 0;
+    if (b && b->user == r->user && b->nlevels == r->nlevels) while (l < last && b->offs[l] == r->offs[l]) l++;
+    else l = -1;
+    if (l != last) {
+        u64 p = user[r->user] | (u64)(user[r->user + 1] & 0xff) << 32;
+        for (l = 0; l < last; l++) {
+            u64 a = p + r->offs[l], pv;
+            if (!d1_mem_valid(a, 8)) { c->ref = NULL; return; }
+            d1_render_dma_read(a, &pv, 8);
+            p = pv & 0xffffffffffull;
+        }
+        c->ref = r;
+        c->p = p;
+    }
+    u64 a = c->p + r->offs[last];
+    if (d1_mem_valid(a, dwords * 4ull)) d1_render_dma_read(a, out, dwords * 4ull);
+}
+
 static u64 shader_hash(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
     u64 h = (addr * 0x9E3779B97F4A7C15ull) ^ (fetch * 0xC2B2AE3D27D4EB4Full) ^ (u64)stage ^ (key * 0xD6E8FEB86659FD93ull) ^ (link * 0x94D049BB133111EBull);
     // Program addresses are aligned; include high bits before indexing the power-of-two table.
@@ -114,11 +136,8 @@ static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
 // each set of types gets its own translation: the T# type and float/UINT/SINT per image, and the
 // format of each formatted buffer's V#, hashed.
 static void read_images(const ShaderEnt* e, const u32* user, u32 t[][8]) {
-    DescCtx dc = {user};
-    for (int i = 0; i < e->nimages && i < STAGE_MAX_RES; i++) {
-        memset(t[i], 0, sizeof t[i]);  // stays zero when the descriptor can't be read
-        desc_value(&dc, &e->images[i].ref, 8, t[i]);
-    }
+    DescChase c = {0};
+    for (int i = 0; i < e->nimages && i < STAGE_MAX_RES; i++) d1_desc_next(user, &e->images[i].ref, 8, t[i], &c);
 }
 static u64 sig_add(u64 h, u32 v) { return (h ^ v) * 0x100000001b3ull; }
 static u64 sig_end(u64 h) { return h == ~0ull ? 0 : h; }  // ~0 is the first translation's key
@@ -159,9 +178,13 @@ static void code_samples(u64 addr, u32 n, u32* out, int k) {
     const u32* c = (const u32*)addr;
     for (int i = 0; i < k; i++) out[i] = n ? c[(u64)i * (n - 1) / (k - 1)] : 0;
 }
-static int code_same(const ShaderEnt* e) {
+// The game writes other code there only after it was told that the draws which used this one are done, and that moves the
+// epoch. So once per epoch is enough: every draw reading twenty lines of memory for each stage cost a good part of the reader.
+static int code_same(ShaderEnt* e) {
     u32 s[16], f[4];
     if (!e->dwords) return 1;
+    u64 now = d1_signal_epoch() + 1;
+    if (e->same_at == now && d1_ab_on(D1_AB_CODE)) return 1;
     if (!d1_mem_valid(e->addr, e->dwords * 4ull) || (e->fetch && e->fdwords && !d1_mem_valid(e->fetch, e->fdwords * 4ull))) return 0;
     code_samples(e->addr, e->dwords, s, 16);
     if (memcmp(s, e->chk, sizeof s)) return 0;
@@ -169,6 +192,7 @@ static int code_same(const ShaderEnt* e) {
         code_samples(e->fetch, e->fdwords, f, 4);
         if (memcmp(f, e->fchk, sizeof f)) return 0;
     }
+    e->same_at = now;
     return 1;
 }
 // A pixel shader's translation depends on how the vertex shader's outputs feed it
@@ -197,6 +221,7 @@ static GcnShaderIn shader_in(int stage, const u32* code, u32 n, const u32* fetch
         .col_format = ps ? d1_colf_key(colf) : 0,
         .dual_src = dual,
         .no_min_lod = !d1vk_min_lod(),
+        .eyes = !cs && d1_draw_eyes(),
     };
     if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
     if (cs) {
@@ -250,6 +275,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
             if (g_content[i].h == ch && c0->stage == stage && c0->key == key && c0->link == link && c0->dwords == n &&
                 c0->fdwords == fn && c0->status != ST_FAIL) {
                 memcpy(e, c0, offsetof(ShaderEnt, module));
+                e->same_at = 0;
                 e->addr = addr; e->fetch = fetch;
                 e->dead = 0;
                 e->canon = c0->canon ? c0->canon : c0;
@@ -355,7 +381,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
 // and the code still the same (checked at every draw), lookup() would find the same entries again.
 // dual and vs_out are inputs of the link that StageKey doesn't hold: compared next to it.
 static struct { StageKey k; ShaderEnt *base, *var; u64 sig; int same_refs, dual; u32 vs_out; } g_prev[2];
-static int reusable(const ShaderEnt* e) { return e && !e->dead && code_same(e); }
+static int reusable(ShaderEnt* e) { return e && !e->dead && code_same(e); }
 static void mark_used(ShaderEnt* e) { if (e->used != g_frame) e->used = g_frame; }
 
 // Every load puts the game's shaders at new addresses, so in a few hours of play the table by address filled up and

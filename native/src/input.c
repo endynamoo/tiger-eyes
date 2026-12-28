@@ -19,9 +19,13 @@
 #include <sys/time.h>
 
 #include "d1.h"
+#include "d1auto.h"
 #include "d1mods.h"
 #include "d1rules.h"
+#include "d1vrpad.h"
+#include "d1xrinput.h"
 #include "pad_select.h"
+#include "render_int.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -51,6 +55,7 @@ void d1_input_get(PadState* out) {
     pthread_mutex_lock(&in_lock);
     *out = cur;
     pthread_mutex_unlock(&in_lock);
+    d1_auto_pad(out);
 }
 
 void d1_kbm_get(D1KbmGameplayState* out) {
@@ -208,7 +213,10 @@ static u64 g_last_mouse_move_ms;
 // Vibration: the game's thread only notes what it asked for; the pad belongs to the main loop, which passes it on.
 static atomic_uint g_rumble;  // large motor << 8 | small motor
 static u32 g_rumble_sent;
-void d1_input_rumble(u8 large, u8 small) { atomic_store(&g_rumble, (u32)large << 8 | small); }
+void d1_input_rumble(u8 large, u8 small) {
+    atomic_store(&g_rumble, (u32)large << 8 | small);
+    d1_xrin_rumble(large, small);
+}
 static void send_rumble(void) {
     u32 v = atomic_load(&g_rumble);
     if (!pad || !pSDL_RumbleGamepad || v == g_rumble_sent) return;
@@ -219,6 +227,35 @@ static void send_rumble(void) {
 // On the way out: a motor left running keeps going after the program has gone.
 void d1_input_rumble_stop(void) {
     if (pad && pSDL_RumbleGamepad) pSDL_RumbleGamepad(pad, 0, 0, 0);
+}
+
+// A controller is being used: it becomes the active device, whose buttons the game's prompts show. edge: something was pressed just now.
+static void pad_in_use(int* want, int edge, int held) {
+    if (edge) *want = 1;
+    if (!held) *want = 0;
+    u64 now = ms_now();
+    int mouse_busy = g_last_mouse_move_ms && now >= g_last_mouse_move_ms && (now - g_last_mouse_move_ms) < 250;
+    int reclaim = held && !g_kbm_held && !mouse_busy && d1_input_active_device() == D1_INPUT_DEV_KBM;
+    if (*want || reclaim) {
+        d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
+        if (d1_input_active_device() == D1_INPUT_DEV_GAMEPAD) {
+            *want = 0;
+            d1_prompts_input(1);
+        }
+    }
+}
+
+// The headset's controllers (d1xrinput.c), beside whatever else is used.
+static void poll_vr(PadState* s) {
+    static PadState was;
+    static int want, seen;
+    PadState v;
+    if (!d1_xrin_get(&v)) v = d1vp_rest();
+    int held = d1vp_held(&v), edge = held && (!d1vp_held(&was) || (v.buttons & ~was.buttons));
+    was = v;
+    d1vp_mix(s, &v);
+    if (held && !seen++) d1_log("[input] first input from the headset's controllers reached the game (buttons %06x)", v.buttons);
+    pad_in_use(&want, edge, held);
 }
 
 static void poll_pad(PadState* s) {
@@ -293,18 +330,7 @@ static void poll_pad(PadState* s) {
     else if (r2 < 60) g_pad_prev_trig[1] = 0;
     if (l2 > s->l2) s->l2 = l2;
     if (r2 > s->r2) s->r2 = r2;
-    if (pad_edge) g_pad_want_switch = 1;
-    if (!pad_held) g_pad_want_switch = 0;
-    u64 now = ms_now();
-    int mouse_busy = g_last_mouse_move_ms && now >= g_last_mouse_move_ms && (now - g_last_mouse_move_ms) < 250;
-    int reclaim = pad_held && !g_kbm_held && !mouse_busy && d1_input_active_device() == D1_INPUT_DEV_KBM;
-    if (g_pad_want_switch || reclaim) {
-        d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
-        if (d1_input_active_device() == D1_INPUT_DEV_GAMEPAD) {
-            g_pad_want_switch = 0;
-            d1_prompts_input(1);
-        }
-    }
+    pad_in_use(&g_pad_want_switch, pad_edge, pad_held);
 }
 
 // Keyboard and mouse (settings.c has the layout; d1mouse.c feeds the mouse to the game's own look
@@ -1479,11 +1505,13 @@ shown:
         poll_kbm(&kbm, &s);
         u32 kb = s.buttons;
         poll_pad(&s);
+        u32 pads = s.buttons;
+        poll_vr(&s);
         send_rumble();
         static int seen_kb, seen_pad;
         if ((kb || kbm.actions || kbm.move_fb != 0.0f || kbm.move_lr != 0.0f) && !seen_kb++)
             d1_log("[input] first keyboard/mouse input reached the game (ui %06x, gp %05x)", kb, kbm.actions);
-        if ((s.buttons & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", s.buttons);
+        if ((pads & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", pads);
         {   // button presses and releases, with how long each was held (up to 400 lines)
             static u32 prev; static u64 down_at[32]; static int nlog;
             u32 ch = s.buttons ^ prev;
@@ -1509,8 +1537,9 @@ shown:
             if (++frames == 1 || frames == 120)
                 d1_log("[input] info screen frame %d presented", frames);
         }
-        // with interpolation, mouse motion is taken as it arrives
-        if (d1_interp_enabled() && pSDL_WaitEventTimeout) pSDL_WaitEventTimeout(NULL, 1);
+        // with interpolation, mouse motion is taken as it arrives. Not 1: SDL (3.4.22 on Windows) rounds what is left of the
+        // millisecond down to none and looks again without a pause, 50,000 times a second: a whole core. With 2 it sleeps, and an event still ends that at once.
+        if (d1_interp_enabled() && pSDL_WaitEventTimeout) pSDL_WaitEventTimeout(NULL, d1_ab_on(D1_AB_WINDOW) ? 2 : 1);
         else usleep(4000);
     }
     return 1;

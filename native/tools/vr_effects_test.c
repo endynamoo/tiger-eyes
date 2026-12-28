@@ -38,7 +38,6 @@ static void env(const char* name, const char* value) {
 static _Alignas(32) u8 g_view[0x2910], g_fx[0x1500];
 static const float k_fringes[8] = {0.2f, 0.8f, 0.0f, 0.01f, 0.1f, 0.9f, 0.0f, 1.0f};
 static float f32(const u8* p) { float v; memcpy(&v, p, 4); return v; }
-static u32 u32_at(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 static void put(u8* p, float v) { memcpy(p, &v, 4); }
 static void records(void) {
     memset(g_view, 0x11, sizeof g_view);

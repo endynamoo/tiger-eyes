@@ -11,6 +11,7 @@ static long replay_ms=123;
 static int replay_time(clockid_t id,struct timespec *t) { (void)id; t->tv_sec=1000+replay_ms/1000; t->tv_nsec=replay_ms%1000*1000000; return 0; }
 #define clock_gettime replay_time
 #include "../src/input.c"
+_Atomic u32 d1_ab_off;  // draw.c
 #include "../src/d1mouse.c"
 #include "../src/settings.c"
 #undef clock_gettime
@@ -29,6 +30,12 @@ static int prompts_pad=-1; // what the prompts were last told was used
 void d1_prompts_input(int pad) { prompts_pad=pad; }
 static int orbit_vis;
 int d1_prompts_orbit_visible(void) { return orbit_vis; }
+
+// the headset's controllers (tools/xr_input_test.c has them): what they press, and whether there are any
+static PadState vr_pad;
+static int vr_there, vr_large, vr_small;
+int d1_xrin_get(PadState *out) { if(vr_there) *out=vr_pad; return vr_there; }
+void d1_xrin_rumble(u8 large,u8 small) { vr_large=large; vr_small=small; }
 
 static const bool *key_state(int *n) { *n=512; return keys; }
 static bool mock_pad_btn[32];
@@ -620,5 +627,25 @@ int main(void) {
     key_down(67); assert(panel); key_down(67); assert(!panel);
     tele_on = 0;
 
-    puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons, menu Triangle, arrow cursor, dual-device, Sparrow/vehicle, and Sword replay");
+    // The headset's controllers, beside everything else.
+    const PadState rest={0,128,128,128,128,0,0}, busy={B_SQUARE,128,10,200,128,90,0};
+    memset(keys, 0, sizeof keys); sample(); replay_ms += 1000;
+    d1_input_note_device(D1_INPUT_DEV_KBM); prompts_pad = 0; replay_ms += 1000;
+    vr_pad = (PadState){B_CROSS,0,0,0,0,255,255};
+    s = busy; poll_vr(&s);  // none
+    assert(!memcmp(&s, &busy, sizeof s) && d1_input_active_device() == D1_INPUT_DEV_KBM && !prompts_pad);
+    vr_there = 1; vr_pad = rest;  // on the table
+    s = busy; poll_vr(&s);
+    assert(!memcmp(&s, &busy, sizeof s) && d1_input_active_device() == D1_INPUT_DEV_KBM && !prompts_pad);
+    vr_pad = (PadState){B_CROSS,128,60,100,128,0,255};
+    s = busy; poll_vr(&s);  // used: the game reads the pad from here on, and shows its buttons
+    assert(s.buttons == (B_SQUARE | B_CROSS) && s.ly == 10 && s.rx == 200 && s.l2 == 90 && s.r2 == 255);
+    assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD && prompts_pad == 1);
+    replay_ms += 1000; vr_pad = rest; s = rest; poll_vr(&s);
+    keys[26] = 1; sample(); assert(d1_input_active_device() == D1_INPUT_DEV_KBM);  // and the keyboard takes over again
+    keys[26] = 0; sample(); vr_there = 0;
+    d1_input_rumble(200, 30);
+    assert(vr_large == 200 && vr_small == 30);
+
+    puts("PASS: headset controllers, movement/fire, pending look angles, remap, menu cursor/buttons, menu Triangle, arrow cursor, dual-device, Sparrow/vehicle, and Sword replay");
 }

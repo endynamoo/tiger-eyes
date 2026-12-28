@@ -20,6 +20,7 @@ int d1_render_height(void) { return g_render_h; }
 Module* d1_module_by_addr(u64 a) { static Module m; (void)a; return g_have_code ? &m : NULL; }
 D1MouseUiMode d1_mouse_ui_mode(void) { return g_prompt ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE; }
 int d1_vr_wanted(void) { return g_vr; }
+int d1_vr_both_wanted(void) { return 0; }
 int d1_vr_showing(void) { return g_stereo; }
 int d1_vr_packet_stereo(u64 packet) { return packet && g_stereo; }
 float d1_vr_packet_apart(u64 packet) { (void)packet; return !g_stereo ? 0 : g_eye ? -0.0232f : 0.0232f; }

@@ -154,6 +154,17 @@ def end(pid):
             os.kill(pid, signal.SIGTERM)
 
 
+def step_back():
+    """This program, and those it starts, behind the game from now on."""
+    if WINDOWS:
+        k = _k32()
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)      # BELOW_NORMAL_PRIORITY_CLASS: programs started from here get it too
+    else:
+        os.nice(10)
+
+
 def usage(pid):
     """(bytes read from disk, seconds of CPU) of that program so far, or None. (macOS does not say how much was read: 0.)"""
     try:

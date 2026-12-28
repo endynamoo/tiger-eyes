@@ -17,6 +17,11 @@ kept the target in front) and prefers what worked (epsilon-greedy), saved to bod
 """
 import json, math, os, random, re, struct, time
 import actions
+import edges
+import footsteps
+import gamelog
+import gaze
+import guest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, 'brain-memory.json')
@@ -159,6 +164,9 @@ def team_of(i):
     return i % 2          # 0: team A (player 0 and even bots), 1: team B
 
 
+WHO = {}                  # bot -> people.Player: who plays it (brainsrun.py ... people). Empty: every bot is the same
+
+
 class Brain:
     def __init__(self, game, index, act, memory):
         self.g, self.i, self.act, self.mem = game, index, act, memory
@@ -170,7 +178,8 @@ class Brain:
         self.strafe, self.strafe_until = 0.0, 0.0
         self.react_at, self.target = 0.0, None
         self.aim_err = 0.0
-        self.wander_yaw = self.yaw
+        self.wander_yaw, self.wander_t = self.yaw, 0.0
+        self.eyes, self.eyes_t, self.past = gaze.Gaze(random.Random(), self.yaw), 0.0, {}      # its view as it is sent (look_about)
         self.style, self.style_until, self.style_start = 'circle', 0.0, None
         self.errors = {}
         self.fire = fire_flag()
@@ -180,6 +189,9 @@ class Brain:
         self.burst_until, self.burst_pause = 0.0, 0.0
         self.shots = 0
         self.k = dict(KNOBS)
+        self.who = WHO.get(index)           # a person of people.py, or None: as good as it gets, and like every other bot
+        self.goal, self.goal_on = None, False       # what it wants to do (mind.Goal, mind_tick), and whether it is on its way there. None: nobody says, as before
+        self.sights = {}                    # who: {target: (when it was last in sight, when this person is ready for it)}
         self.aim_off, self.last_shot = 0.0, None
         self.lab_corr, self.lab_settled = (0.0, 0.0), 0
         self.ammo_seen = {}
@@ -521,33 +533,90 @@ class Brain:
         lo_, hi_ = max(0, f_ - 15), min(len(STRIKE_ROUTE), f_ + 16)
         return min(range(lo_, hi_), key=lambda k_: math.dist(pos[:3], STRIKE_ROUTE[k_][:3]))
 
+    def on_way(self, me, way, now):
+        """Does this move (its direction) follow a way over the map or your footsteps, which may lead down, or across a gap?"""
+        pu_ = getattr(self, 'path_used', None)
+        rp_ = getattr(self, 'nav_path' if pu_ and pu_[0] == 'nav' else 'navt_path', None)
+        if not rp_ or pu_ is None or now - pu_[1] >= 1.0:
+            return False
+        far_ = math.dist(rp_[0][:2], me[:2])
+        return far_ < 6.0 and abs(wrap(math.atan2(rp_[0][1] - me[1], rp_[0][0] - me[0]) - way)) < 0.6
+
+    def off_map(self, now):
+        """Does it stand on ground the walking map does not know (pit_guard looked a moment ago)?"""
+        since_ = getattr(self, 'beside_map', None)
+        return since_ is not None and now - since_ < 0.5
+
+    def edge_guard(self, me, over, flags, now):
+        """Nobody runs, slides or hops off a cliff: what the game's rays say of the ground where this move leads, sideways and backwards too, and
+        where somebody fell to their death before (edges.py). A way over the map that leads down is left alone. Gives the buttons back."""
+        if not RAY_CLIFF or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
+            return flags
+        mv_ = dict(over)
+        sg_ = getattr(self, 'strafe_sign', 1.0) or 1.0
+        f_, s_ = mv_.get(0x20, 0.0), mv_.get(0x24, 0.0) * sg_
+        mag_ = math.hypot(f_, s_)
+        if mag_ < 0.05:
+            return flags
+        yaw_ = mv_.get(0x08, self.yaw)
+        way_ = wrap(yaw_ + math.atan2(s_, f_))
+        self.edge_dir = (math.cos(way_), math.sin(way_), now)          # (ray_tick asks about the ground there)
+        if self.on_way(me, way_, now):
+            self.edge_since = None
+            return flags
+        seen_ = getattr(self, 'ground_ahead', None)
+        # (no fresh answer: on the map that is no reason to stop; beside it, slowly)
+        drops_ = seen_[1] if seen_ and now - seen_[0] < 0.4 and abs(wrap(seen_[2] - way_)) < 0.7 else (0.0, None if self.off_map(now) else 0.0)
+        v_ = 0.0
+        if len(self.trail) > 3:
+            t0_, p0_ = self.trail[max(0, len(self.trail) - 10)]
+            v_ = math.dist(p0_, me[:2]) / max(0.05, now - t0_)
+        what_ = edges.look(drops_, v_, FALLS[0] is not None and FALLS[0].ahead(me, self.edge_dir))
+        if what_ == 'go':
+            self.edge_since = None
+            return flags
+        SC['edge_' + what_] = SC.get('edge_' + what_, 0) + 1
+        push_ = {'slow': min(1.0, 0.45 / mag_), 'stop': 0.0, 'back': -0.7 / mag_}[what_]
+        over += [(0x20, f_ * push_), (0x24, s_ * push_ / sg_), (0x38, int(mv_.get(0x38, 0)) & ~1)]
+        if what_ != 'slow':
+            if getattr(self, 'edge_since', None) is None:
+                self.edge_since = now
+            elif now - self.edge_since > 0.8 and now >= self.unstick_until:        # not to stand there: another way, or the open side
+                self.unstick_until, self.unstick_yaw, self.want_ring = now + 1.0, wrap(way_ + math.pi), now
+                self.route_forced_until, self.navt_at, self.nav_at = now + 6.0, 0.0, 0.0
+                self.edge_since = None
+        return flags & ~(JUMP | JUMP2)
+
     def pit_guard(self, me, over, flags, now):
-        """In a raid nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only stops who runs
-        forward). The move turns along the edge, or stops; a way that leads down
-        or across, and a jump, are left alone."""
+        """In a raid, a strike or on patrol nobody walks off the floor the walking map knows, sideways or backwards in a fight either (the ray ahead only
+        stops who runs forward). The move turns along the edge, or stops; a way that leads down or across, or where you have walked beside the map,
+        and in a raid a jump, are left alone. Gives the buttons back. (Patrol, 27 Dec: you stand on a ledge off the map; who wanted to you, or to an
+        enemy, and had no way went straight ahead, into the ravine between.)"""
         nm_ = getattr(NAV, 'nm', None)
-        if nm_ is None or not PIT_GUARD or RAID is None or not RAID.on or flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
-            return
-        if (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
-            return
+        raid_ = RAID is not None and RAID.on
+        if nm_ is None or not PIT_GUARD or not (raid_ or PVE and PVE_ONLY) or raid_ and flags & JUMP or getattr(self, 'air_now', False) or getattr(self, 'jump_plan', None):
+            return flags
+        if raid_ and (RAID.orders.get(self.i) or {}).get('job') in ('line', 'steps', 'sword'):
+            return flags
         mv_ = dict(over)
         sg_ = getattr(self, 'strafe_sign', 1.0)
         f_, s_ = mv_.get(0x20, 0.0), mv_.get(0x24, 0.0) * sg_
         mag_ = math.hypot(f_, s_)
         if mag_ < 0.05:
-            return
+            return flags
         yaw_ = mv_.get(0x08, self.yaw)
         way_ = wrap(yaw_ + math.atan2(s_, f_))
         ok_ = getattr(self, '_pit_ok', None)
         if ok_ and now - ok_[0] < 0.07 and abs(wrap(ok_[1] - way_)) < 0.15:
-            return                                           # (asked a moment ago: the map takes its time to answer)
+            return flags                                           # (asked a moment ago: the map takes its time to answer)
 
         def beside_(x_, y_):
             got_ = nm_.locate_all(x_, y_, me[2], 1.6, 1)
             return math.dist(got_[0][1][:2], (x_, y_)) if got_ else 9.0
         d0_ = beside_(me[0], me[1])
-        if d0_ > 1.5:
-            return                                           # (on ground the map does not know)
+        self.beside_map = now if d0_ > 1.5 else None
+        if d0_ > 1.5 and raid_:
+            return flags                                           # (on ground the map does not know)
         v_ = 0.0
         if len(self.trail) > 3:
             t0_, p0_ = self.trail[max(0, len(self.trail) - 10)]
@@ -558,10 +627,20 @@ class Brain:
         to_ = None
         if pth_:
             if any(math.dist(p_[:2], me[:2]) < 6.0 and p_[2] < me[2] - 1.5 for p_ in pth_[:3]):
-                return                                       # (its way goes down there)
+                return flags                                       # (its way goes down there)
             d_ = math.dist(pth_[0][:2], me[:2])
             if abs(wrap(math.atan2(pth_[0][1] - me[1], pth_[0][0] - me[0]) - way_)) < 0.5:
                 to_, reach_ = pth_[0], min(reach_, max(0.5, d_))      # (as far as the next point of its way; there it turns)
+        if d0_ > 1.5:
+            # beside the map, thrown or jumped there, and nobody knows the ground: back on to it, unless it follows your footsteps (a cliff was five
+            # metres from the map's end, and who had got between ran on and over it)
+            home_ = nm_.locate_all(me[0], me[1], me[2], BACK_M, 1)
+            if home_ and (to_ is None or beside_(to_[0], to_[1]) < 0.5):
+                a_ = math.atan2(home_[0][1][1] - me[1], home_[0][1][0] - me[0]) - yaw_
+                over += [(0x20, math.cos(a_) * mag_), (0x24, math.sin(a_) * mag_ * sg_), (0x38, int(mv_.get(0x38, 0)) & ~1)]
+                SC['back_on_map'] = SC.get('back_on_map', 0) + 1
+                flags &= ~(JUMP | JUMP2)
+            return flags
         n_ = max(1, int(math.ceil(reach_ / 0.5)))
 
         def floor_(a_):
@@ -583,9 +662,9 @@ class Brain:
                 if gap_ > 2.4:
                     return False
             return True
-        if floor_(way_) or to_ is not None and crack_():
+        if to_ is not None and beside_(to_[0], to_[1]) > 0.5 or floor_(way_) or to_ is not None and crack_():       # (the first: over your footsteps)
             self._pit_ok = (now, way_)
-            return
+            return flags
         SC['pit_guard'] = SC.get('pit_guard', 0) + 1
         side_ = getattr(self, '_pit_side', 1.0)
         for t_ in (0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.5, -1.5):
@@ -598,6 +677,94 @@ class Brain:
             SC['pit_stops'] = SC.get('pit_stops', 0) + 1
             over += [(0x20, 0.0), (0x24, 0.0)]
         over.append((0x38, int(mv_.get(0x38, 0)) & ~1))
+        return flags & ~(JUMP | JUMP2)                       # (in the air no guard holds it: with a hop it went on over the edge)
+
+    def minded(self):
+        """Its goal, when that says where it goes and nothing else does: a use, a plate and you on the ground have their own steps."""
+        g_ = self.goal
+        if g_ is None or g_.at is None or self.gets_you_up() or self.revive_job() or HOLD_JOB.get('spots', {}).get(self.i):
+            return None
+        return g_
+
+    def goes(self, me):
+        """Is it on its way to where its goal wants it? It sets out when it is further off than the goal allows, and stops well inside that."""
+        g_ = self.minded()
+        if g_ is None:
+            return False
+        d_ = math.dist(me[:2], g_.at[:2])
+        self.goal_on = d_ > (0.4 * g_.reach if self.goal_on else g_.reach) or abs(me[2] - g_.at[2]) > 3.0 and d_ > 1.0
+        return self.goal_on
+
+    def goal_way(self, me, now):
+        """The direction to go for its goal: over the walking map, or straight there."""
+        g_ = self.goal
+        to_ = self.nav_waypoint_to(me, g_.at, now) if NAV is not None and hasattr(NAV, 'nm') else None
+        to_ = to_ if to_ is not None else g_.at
+        return math.atan2(to_[1] - me[1], to_[0] - me[0])
+
+    def look_about(self, me, mv, flags, now):
+        """The view goes through a person's hand (gaze.py): what the step decided is where it wants to look, and this is how far it has come. Who does not
+        aim looks at what there is: to where a hit came from, at an enemy the game says it sees, at who walks by, else where it goes. The move is written
+        for the view and leads where it led before. (No shot goes off meanwhile: that waits for the body's real look.) mv: this step's words,
+        {offset: value}."""
+        dt_, self.eyes_t = min(0.2, max(0.0, now - self.eyes_t)), now
+        eyes_, sg_ = self.eyes, getattr(self, 'strafe_sign', 1.0) or 1.0
+        yaw_ = mv.get(0x08, self.yaw)
+        f_, s_ = mv.get(0x20, 0.0), mv.get(0x24, 0.0) * sg_
+        mag_ = math.hypot(f_, s_)
+        way_ = wrap(yaw_ + math.atan2(s_, f_)) if mag_ > 0.05 else None
+        aims_, sees_ = getattr(self, '_aims', (False, False))
+        hand_ = getattr(self.act, 'hand', None)                    # the game turns the view itself, once per tick; without it, here, once per step
+        if not LOOK_ABOUT or RAID is not None and RAID.on or hand_ is not None and not hand_.take(self.i):
+            eyes_.yaw, eyes_.rest, eyes_.speed, eyes_.focus = yaw_, yaw_, 0.0, None
+            if hand_ is not None:
+                hand_.leave(self.i)
+            return
+        if hand_ is not None:
+            now_ = hand_.view(self.i)
+            eyes_.yaw = eyes_.yaw if now_ is None else now_
+        if sees_ or aims_ and eyes_.under_fire(now) is None or flags & (self.fire | GRENADE | INTERACT) or getattr(self, 'jump_plan', None) \
+                or now < self.unstick_until:
+            skill_ = self.who.skill(now) if self.who is not None else 0.7
+            if hand_ is None:
+                view_ = eyes_.aim(yaw_, dt_, skill_)
+            else:
+                view_, spring_ = yaw_, eyes_.aiming(skill_)
+                eyes_.focus, eyes_.rest, eyes_.want = None, eyes_.yaw, eyes_.yaw
+        else:
+            if way_ is not None:
+                eyes_.along(way_, dt_)
+            elif self.minded() and self.goal.look is not None:       # it stands on guard: that way, and not faster than it turns when it walks
+                eyes_.along(self.goal.look, dt_)
+            eyes_.around(now, me, self.things_to_see(me, now))
+            view_, spring_ = (eyes_.turn(now, dt_), None) if hand_ is None else eyes_.order(now)
+        if hand_ is not None:
+            hand_.spring(self.i, spring_, sg_)
+        mv[0x08] = view_
+        if way_ is not None:
+            off_ = wrap(way_ - view_)
+            mv[0x20], mv[0x24] = math.cos(off_) * mag_, math.sin(off_) * mag_ * sg_
+            if abs(off_) > 0.7:                      # (nobody sprints sideways)
+                mv[0x38] = int(mv.get(0x38, 0)) & ~1
+
+    def things_to_see(self, me, now):
+        """What there is to look at: enemies the game says it sees, and who moves near it."""
+        out_ = [gaze.Thing(k_, ENEMIES[k_]['pos'], 2.4, (1.0, 2.5)) for k_, v_ in self.los_seen.items()
+                if v_[0] != 0 and now - v_[1] < 1.0 and k_ in ENEMIES and ENEMIES[k_].get('pos')]
+        for j_, p_ in POSES.items():
+            if j_ == self.i or p_ is None:
+                continue
+            t_, was_, v_ = self.past.get(j_, (now - 1.0, p_, 0.0))
+            if now - t_ > 0.3:
+                v_ = math.dist(p_[:2], was_[:2]) / (now - t_) if now - t_ < 2.0 else 0.0
+                self.past[j_] = (now, tuple(p_[:3]), v_)
+            if v_ > 1.0 and math.dist(p_[:3], me[:3]) < 14.0:
+                out_.append(gaze.Thing(j_, tuple(p_[:3]), 1.2 if j_ == 0 else 0.8, (0.6, 1.6)))
+        return out_
+
+    def hit_from(self, now, me, source):
+        """It was hit from there: it looks that way after its reaction (while it does not aim at somebody it sees)."""
+        self.eyes.hit(now, me, source, self.who.reaction(now) if self.who is not None else 0.25)
 
     def hazard_guard(self, me, over):
         """The clamp only moved ROUTE goals, so fights, hunts, the nav planner's path and strafes still walked into the
@@ -705,12 +872,16 @@ class Brain:
             return sp_ if math.dist(me[:2], sp_[:2]) > 1.0 else None      # at the spot: stand and hold
         if STRIKE_ROUTE:
             return hazard_clamp(self.route_goal(me), me)
+        if self.minded():
+            return self.goal.at if self.goes(me) else None
         if FOLLOW:
             try:
                 you = actions.pose(self.g, 0)
             except OSError:
                 you = None
-            if you and math.dist(me[:2], you[0][:2]) > 7.0:
+            if self.i in ERRANDS:                     # a stranger on patrol goes their own way (strollers.py)
+                return ERRANDS[self.i].goal(time.time(), me, you and you[0])
+            if you and math.dist(me[:2], you[0][:2]) > (self.who.follow_m() if self.who else 7.0):
                 return you[0]
             return None
         best, bd = None, 1e9
@@ -762,6 +933,7 @@ class Brain:
                 # a goal on another floor always takes the
                 # route (the straight line runs into the wall under the stairs), and so does a bot that just got stuck
                 self.navt_path = pth if (L > 1.3 * math.dist(me[:2], goal[:2]) + 1.0 or getattr(self, '_force_route', False)
+                                         or MIND[0] is not None and MIND[0].scene.crosses(me, goal)       # (straight on is through a danger)
                                          or abs(goal[2] - me[2]) > 1.5 or now < getattr(self, 'route_forced_until', 0)
                                          or (RAID is not None and RAID.on and not straight_walk(me, goal))) else None
             else:
@@ -974,6 +1146,13 @@ class Brain:
             self._look_on = (tgt[0], time.time(), time.time())                       # (the next shot waits for its own look)
         return ok_
 
+    def back_to_you(self, me):
+        """Your place, when this bot is a person on your side who likes to be nearer to you than this; else None."""
+        most, you = self.who.side_m(), POSES.get(0)
+        if most is None or you is None or self.team != team_of(0) or math.dist(you[:2], me[:2]) <= most:
+            return None
+        return tuple(you[:3])
+
     def decide_state(self, tgt, me, dist, hidden_, juking, fwd, strafe, now):
         """States: aggressive in a fight, flee to cover/team/high ground to reload and regenerate, hunt,
         ambush... Picks this bot's state and returns the move (fwd, strafe) for it.
@@ -992,9 +1171,11 @@ class Brain:
         near_en = sum(1 for _, p_ in enemies if math.dist(p_[:2], me[:2]) < 25)
         near_tm = sum(1 for _, p_ in mates if math.dist(p_[:2], me[:2]) < 20)
         dmg3 = sum(d_ for t_, d_ in self.dmg_taken if now - t_ < 3.0)
-        dealt3 = sum(d_ for t_, d_ in self.dmg_dealt if now - t_ < 3.0)
+        care_ = self.careful()
+        hurt_ = self.hurt(now) if care_ else 0.0
+        dealt3 = sum(d_ for t_, d_ in (self.dmg_dealt + self.dmg_pve if care_ else self.dmg_dealt) if now - t_ < 3.0)
         last_hit = max((t_ for t_, _ in self.dmg_taken), default=-99.0)
-        seen = bool(tgt) and not hidden_
+        seen = bool(tgt) and not hidden_ and (not care_ or self.in_sight(tgt[0], now))
         # 03:55 (mission run: 2000+ state changes per bot in 7 min, hunt<->fight every 0.1 s): the line-of-sight answer
         # flickers; a target seen within the last 0.4 s still counts as seen for the choice of state
         seen_state_ = seen or (bool(tgt) and now - getattr(self, 'seen_last_t', -99.0) < 0.4)
@@ -1018,18 +1199,22 @@ class Brain:
         elif sup_:
             st = 'evade'
             self.evade_from = min(sup_, key=lambda e_: math.dist(e_[1][:2], me[:2]))[1]
+        elif care_ and (hurt_ >= self.breaks_at(hurt_) or self.state == 'disengage' and (now < self.flee_until or now - last_hit < SHIELD_REGEN)):
+            # hit by whomever, its target in sight or not: away, and not back before it has been left alone for long enough
+            st = 'disengage'
+            self.fall_back(me, tgt, now)
         elif self.state == 'reposition' and now - self.state_since < 6.0 and getattr(self, 'repo_goal', None) \
                 and math.dist(self.repo_goal[:2], me[:2]) > 2.5:
             st = 'reposition'
-        elif low_ and not OBJECTIVE and self.find_high_spot(me, tgt, now):   # 22:15: not off the objective
+        elif low_ and not OBJECTIVE and not self.minded() and self.find_high_spot(me, tgt, now):   # 22:15: not off the objective
             st = 'reposition'
         elif self.state == 'disengage' and (now < self.flee_until or now - last_hit < SHIELD_REGEN):
             st = 'disengage'
-        elif seen_state_ and ((dmg3 >= SHIELD_BREAK and (near_en > near_tm or dealt3 < dmg3))
+        elif seen_state_ and ((dmg3 >= (self.who.shield_break(SHIELD_BREAK, now) if self.who else SHIELD_BREAK) and (near_en > near_tm or dealt3 < dmg3))
                        or (mag == 0 and dist < 15 and dist > MELEE_LUNGE)
                        # 15:45 (good players): outnumbered by two or more and not winning -> fall back to the team and
                        # make them come through a corner one at a time, instead of taking the 1v3 in the open
-                       or (near_en >= near_tm + 3 and dealt3 <= dmg3 and dmg3 > 0)):
+                       or (near_en >= near_tm + 3 and dealt3 <= dmg3 and dmg3 > (0.5 * self.breaks_at(hurt_) if care_ else 0))):
             # shields broken and taking more than
             # it gives (or outnumbered, or empty up close) -> the nearest spot the enemy cannot shoot into, then reload
             # and regenerate there
@@ -1044,7 +1229,13 @@ class Brain:
                 st = 'ambush'
             elif old == 'ambush' and now - self.state_since < 4.0 and not self.target_sees_me(tgt, me):
                 st = 'ambush'
+        elif self.minded():
+            st = 'hunt' if self.goal.kind == 'clear' and tgt and self.goes(me) else 'roam'          # (it looks for them from its place, not behind them)
         elif self.last_seen and now - self.last_seen[0] < 15.0:
+            st = 'hunt'
+        elif self.who and self.back_to_you(me):
+            # nobody in sight, and you are far: whoever plays to play with you comes to you instead (as a hunt that ends where you stand)
+            self.last_seen = (now - 14.5, self.back_to_you(me))
             st = 'hunt'
         elif tgt and HUNT_ALWAYS:
             # 13 Dec 21:17 (600 s run: 'roam' 210-285 s per bot, 'fight' 6-17 s, 5 kills): a bot that has a target but has
@@ -1089,6 +1280,10 @@ class Brain:
                 if STRIKE_ROUTE and fwd > 0 and dist > 12 and not wanted_:
                     # no straight push across a room on a strike route (into crates and walls): hold and shoot
                     fwd = 0.0
+                if care_ and fwd > 0 and not wanted_ and near_en > 1 and dist <= PVE_STAND_M:
+                    # with a friend more than enemies about it counted as winning, and walked up to the pack until it could hit them by hand
+                    fwd = 0.0
+                    SC['pve_stands'] = SC.get('pve_stands', 0) + 1
         elif st == 'ambush':
             fwd, strafe = 0.0, 0.0                               # hold the angle, open with a full magazine
             self.crouch_until = now + 0.2                        # 15:40: crouched (off the radar, a smaller target)
@@ -1099,15 +1294,18 @@ class Brain:
             # 15:45 (good players peek): once the shields are mostly back (4 s untouched) and the magazine is full,
             # shoulder-peek - strafe out 0.35 s, back 0.5 s - so the fight restarts on its terms (the fight state takes
             # over the moment the target is in sight and firing is on)
-            if now - last_hit > 0.8 * SHIELD_REGEN and (not self.mag_cap or (mag or 0) >= self.mag_cap):
+            if not care_ and now - last_hit > 0.8 * SHIELD_REGEN and (not self.mag_cap or (mag or 0) >= self.mag_cap):
                 ph_ = (now - self.state_since) % 0.85
                 strafe = (1.0 if ph_ < 0.35 else -0.6) * getattr(self, 'peek_side', 1)
                 SC['peeks'] = SC.get('peeks', 0) + (1 if ph_ < 0.04 else 0)
         elif st == 'disengage':
-            if mates:
+            from_ = next(iter(self.threats(me, tgt, now)), None) if care_ else tgt[1] if tgt else None
+            if self.minded():
+                goal = self.goal.at                 # back to where the others are
+            elif mates and not care_:                 # (on patrol there is always one a step away: it stood still beside him)
                 goal = min(mates, key=lambda m_: math.dist(m_[1][:2], me[:2]))[1]
-            elif tgt:
-                ax_, ay_ = me[0] - tgt[1][0], me[1] - tgt[1][1]
+            elif from_:
+                ax_, ay_ = me[0] - from_[0], me[1] - from_[1]
                 n_ = math.hypot(ax_, ay_) or 1.0
                 goal = (me[0] + ax_ / n_ * 12, me[1] + ay_ / n_ * 12, me[2])
             else:
@@ -1211,7 +1409,127 @@ class Brain:
             mv_ = RAID.move(self, me, tgt, dist, hidden_, fwd, strafe, toward)      # its job in this part of the raid
             if mv_ is not None:
                 fwd, strafe = mv_
+        elif self.minded() and (st not in ('disengage', 'evade') or self.goal.kind in ('leave', 'dodge')):
+            # to the place of its goal, shooting as it goes; there it fights as it always does, and with nobody to shoot at it stands
+            if now < self.unstick_until:
+                fwd, strafe = 1.0, 0.0
+            elif self.goes(me):
+                a_ = self.goal_way(me, now) - self.yaw
+                fwd, strafe = math.cos(a_), math.sin(a_) * self.strafe_sign
+            elif not (seen_state_ and tgt):
+                fwd, strafe = 0.0, 0.0
+            elif math.dist(me[:2], self.goal.at[:2]) > 0.6 * self.goal.reach:
+                # (what of its fighting leads out of its place is left out: it walked up to them and was called back, to and fro)
+                a_ = math.atan2(me[1] - self.goal.at[1], me[0] - self.goal.at[0]) - self.yaw
+                out_ = max(0.0, fwd * math.cos(a_) + strafe * self.strafe_sign * math.sin(a_))
+                fwd, strafe = fwd - out_ * math.cos(a_), strafe - out_ * math.sin(a_) * self.strafe_sign
         return fwd, strafe
+
+    def careful(self):
+        """Does it fight the game's own enemies, where nobody gave it a job? Then its health is worth more than the next kill.
+        Not in a raid (raid.py says who hides, and measured that hiding costs lives there), and never against players."""
+        return PVE and PVE_ONLY and PVE_CARE and not (RAID is not None and RAID.on)
+
+    def knows_of(self, eid, e, me, dist):
+        """Can it know that this enemy is there? Somebody has seen him a moment ago, he has just hit it, or he is so near on the same floor that one hears
+        him. (It reads where all of them are. On patrol they gathered over a cellar full of enemies whom nobody had seen, a metre away by the map.)"""
+        now_, by_ = time.time(), getattr(self, 'hurt_by', None)
+        return now_ - SPOTTED.get((FIRETEAM.get(self.i, 0), eid), -99.0) < SPOTTED_S or bool(by_ and by_[0] == eid and now_ - by_[1] < 5.0) \
+            or dist < HEARD_M and abs(e['pos'][2] - me[2]) < FLOOR_M
+
+    def leaves_you(self, eid, e):
+        """Would going for this one lead it away from you? Who is with you (your crew, not the strangers on patrol) fights what is about you, and what shoots at it."""
+        you_, by_ = POSES.get(0), getattr(self, 'hurt_by', None)
+        return self.i not in ERRANDS and you_ is not None and math.dist(e['pos'][:2], you_[:2]) > WITH_YOU_M \
+            and not (by_ and by_[0] == eid and time.time() - by_[1] < 5.0)
+
+    def stays(self, on, other, me):
+        """Does it stay on whom it has just chosen (for STAY_S), though this one looks better now? Not when that one stands at its throat, or is in sight
+        and its own is not."""
+        now_ = time.time()
+        if now_ - getattr(self, 'on_since', 0.0) >= STAY_S or math.dist(me[:2], other[1][:2]) < THROAT_M:
+            return False
+        sees_ = lambda e_: bool((v_ := self.los_seen.get(e_[0])) and v_[0] != 0 and now_ - v_[1] < 1.0)
+        return sees_(on) or not sees_(other)
+
+    def in_sight(self, eid, now):
+        """Does the game say this one is in sight? One it was not asked about yet is not: hidden_ in step() takes him for seen, and
+        with a new target every third of a second the bots were 'fighting' two thirds of their time, a wall in between."""
+        v_ = self.los_seen.get(eid)
+        if v_ is not None and now - v_[1] < 0.5:
+            return v_[0] != 0
+        return not any(now - t_ < 2.0 for _, t_ in self.los_seen.values())        # (no answers at all: line of sight is off)
+
+    def hurt(self, now):
+        """The damage it took since it was last left alone for SHIELD_REGEN s (its health comes back after that)."""
+        sum_, next_ = 0.0, now
+        for t_, d_ in reversed(self.dmg_taken):
+            if next_ - t_ >= SHIELD_REGEN:
+                break
+            sum_, next_ = sum_ + d_, t_
+        return sum_
+
+    def breaks_at(self, hurt):
+        """The damage at which it breaks off: a share of its own health, so that armour counts. How much that is, the hits on it say (the
+        most there ever was before one, hit_taken); where they don't, or say less than it has already taken: SHIELD_BREAK, as in the Crucible."""
+        full_ = getattr(self, 'full_health', 0.0)
+        return PVE_SHARE * full_ if full_ > hurt else SHIELD_BREAK
+
+    def seen_by(self, me, now):
+        """The enemies the game says have it in sight (it answers for its target and the two nearest), the nearest first."""
+        see_ = [k_ for k_, v_ in self.los_seen.items() if k_ in ENEMIES and v_[0] != 0 and now - v_[1] < 0.6]
+        return sorted(see_, key=lambda k_: math.dist(ENEMIES[k_]['pos'][:2], me[:2]))
+
+    def threats(self, me, tgt, now):
+        """Where those are it has to get away from, the worst first: who hit it, who sees it, its target. Two are enough."""
+        by_ = getattr(self, 'hurt_by', None)
+        by_ = by_[0] if by_ and now - by_[1] < 3.0 else None
+        who_ = dict.fromkeys([by_, *self.seen_by(me, now), tgt[0] if tgt else None])
+        out_ = [tuple(ENEMIES[k_]['pos'][:3]) for k_ in who_ if k_ in ENEMIES]
+        at_ = getattr(self, 'hurt_at', None)
+        if at_ and now - at_[1] < 4.0:               # hit by somebody nobody has on the list: away from there first
+            out_.insert(0, tuple(at_[0][:3]))
+        return out_[:2]
+
+    def way_out(self, me, threats):
+        """Where to go when it breaks off: of the places 8 and 16 m around it that take it away from them, the one the fewest of them
+        see into (clear_shot, which knows walls but no heights), then the furthest off. None without a walking map or such a place.
+        (Offline, on a patrol's own map, from 106 places where bots had stood: this found one 94 times, find_cover 58 times.)"""
+        nm_ = getattr(NAV, 'nm', None)
+        if nm_ is None or not threats:
+            return None
+        far_ = lambda p_: min(math.dist(t_[:2], p_[:2]) for t_ in threats)
+        found_ = []
+        for r_ in (8.0, 16.0):
+            for k_ in range(8):
+                a_ = 2 * math.pi * k_ / 8
+                on_ = nm_.locate_all(me[0] + r_ * math.cos(a_), me[1] + r_ * math.sin(a_), me[2], 1.0, 1)
+                if not on_ or abs(on_[0][1][2] - me[2]) > 3.0:
+                    continue
+                p_ = tuple(on_[0][1])
+                if far_(p_) > far_(me) + 0.3 * r_:
+                    # (with a goal the nearest to where that wants it: one recovers near the others, not anywhere)
+                    found_.append((sum(1 for t_ in threats if clear_shot(t_, p_)), math.dist(self.goal.at[:2], p_[:2]) if self.minded() else -far_(p_), p_))
+        for _, _, p_ in sorted(found_)[:3]:
+            way_ = NAV.path(me, p_)
+            if way_ and sum(math.dist(a_[:2], b_[:2]) for a_, b_ in zip(way_, way_[1:])) < 1.5 * math.dist(me[:2], p_[:2]) + 4.0:
+                return p_
+        return None
+
+    def fall_back(self, me, tgt, now):
+        """It breaks off, or has: where to. Another place when it is still hit or seen in the one it went to."""
+        new_ = self.state != 'disengage'
+        if new_:
+            self.flee_until = now + 2.5
+        since_ = getattr(self, 'cover_t', -99.0)
+        if not new_ and now - since_ < 1.5:
+            return
+        there_ = getattr(self, 'cover', None) is None or math.dist(self.cover[:2], me[:2]) <= 1.2
+        found_ = any(t_ > since_ for t_, _ in self.dmg_taken) \
+            or any(math.dist(ENEMIES[k_]['pos'][:2], me[:2]) < PVE_FAR_M for k_ in self.seen_by(me, now)[:1])
+        if new_ or there_ and found_:
+            self.cover, self.cover_t = self.way_out(me, self.threats(me, tgt, now)), now
+            SC['fall_backs'] = SC.get('fall_backs', 0) + 1
 
     def aim_height(self, dist, now):
         """15:20 (streamers go for the head): the height above the target's feet to aim at, chosen per range band from
@@ -1322,6 +1640,18 @@ class Brain:
             return speed <= 7.0
         return speed <= LAB_MOVE_FIRE and abs(vz) <= 0.4
 
+    def catch_sight(self, tgt, now):
+        """A person needs a moment when somebody comes into sight: until react_at the lock-on and the trigger wait. Out of sight for less
+        than 0.8 s is still the same sight. Kept for each target: looking from one to another and back doesn't make anybody quicker."""
+        before, ready = self.sights.get(tgt[0], (-99.0, -99.0))
+        if now - before > 0.8:
+            wait_ = self.who.reaction(now, expected=now - before < 6.0 or self.state == 'ambush')
+            ready = now + wait_
+            self.who.new_target(ready)
+            SC.setdefault('person_react', {}).setdefault(self.i, []).append(round(wait_, 3))
+        self.sights[tgt[0]] = (now, ready)
+        self.react_at = max(self.react_at, ready)
+
     def lab_gate(self, tgt, me, aim, dist, now):
         """13 Dec (aimlab.py): fire only when the body's REAL look (unit +0x150) is inside a fraction of the torso for 2
         steps running and the target's motion is steady; meanwhile correct the command by the real error (integral)."""
@@ -1382,7 +1712,8 @@ class Brain:
             # torso. No settling, no waiting for the target to be steady, no easing off: volume of fire, as a streamer.
             # 15:10: the angle never falls under MIN_TOL rad (at 40+ m a fraction of a torso is a few mrad: the MIDA was
             # never 'on' there and the bots walked in first). Flinched or not: the REAL look decides (15:20).
-            on_ = abs(e_y) < max(MIN_TOL, math.atan2(0.28 * STREAM_K, d_)) and abs(e_p) < max(MIN_TOL, math.atan2(0.45 * STREAM_K, d_))
+            wide_ = self.who.tolerance(now) if self.who else 1.0        # a person shoots when it looks right to them
+            on_ = abs(e_y) < wide_ * max(MIN_TOL, math.atan2(0.28 * STREAM_K, d_)) and abs(e_p) < wide_ * max(MIN_TOL, math.atan2(0.45 * STREAM_K, d_))
             # no shot while the bot is rising or falling. In the air the eye
             # point we write (+0xA0, refreshed per brain step) and the body part apart, and D1's own air spread is large.
             if self.air_now and not air_fire_ok():   # a jump rises/falls at 4-6 m/s; slopes and steps stay under ~1
@@ -1499,7 +1830,7 @@ class Brain:
             SC['raid_rush'] = SC.get('raid_rush', 0) + 1
             return None, 1e9
         route_free_ = bool(STRIKE_ROUTE) and not script_waiting()
-        rank_ = []
+        rank_, kept_ = [], None
         for eid, e in (list(ENEMIES.items()) if PVE else []):
             if time.time() < self.blocked.get(eid, 0) or time.time() < INVULN.get(eid, 0):
                 continue
@@ -1533,6 +1864,12 @@ class Brain:
                 SC['leash_skip'] = SC.get('leash_skip', 0) + 1
                 continue
             d = math.dist(me[:2], e['pos'][:2]) if raid_d_ is None else raid_d_
+            if self.goal is not None and MIND[0] is not None:       # whom its goal lets it fight, and whom rather
+                more_ = MIND[0].foe(self.i, me, eid)
+                if more_ is None:
+                    SC['mind_skip'] = SC.get('mind_skip', 0) + 1
+                    continue
+                d += more_
             # on a strike route with no script wait, enemies
             # beyond ROUTE_HUNT_M are not targets (the route goes on; they are met if they are on it)
             if route_free_ and d > ROUTE_HUNT_M:
@@ -1550,6 +1887,9 @@ class Brain:
                 if hid_ and time.time() - max((t_ for t_, _ in self.dmg_taken), default=-99.0) > 5.0:
                     SC['route_hidden_skip'] = SC.get('route_hidden_skip', 0) + 1
                     continue
+            if raid_d_ is None and self.careful() and not e.get('wanted') and (not self.knows_of(eid, e, me, d) or self.leaves_you(eid, e)):
+                SC['unknown_skip'] = SC.get('unknown_skip', 0) + 1
+                continue
             # 13 Dec 20:53 gauntlet: 8 live enemies, all beyond 60 m -> the bots roamed 300 s and never fired. With only
             # enemies to fight (PVE_ONLY) the nearest one is the target at any range (hunted along the nav mesh)
             if OBJECTIVE:
@@ -1577,7 +1917,9 @@ class Brain:
                 full_ = ENEMY_MAXH.get(e['type'], 0.0)
                 if full_ > 0.0 and max(0.0, po_[0] - po_[2]) < 0.5 * full_ and po_[1] - po_[3] <= 1.0:
                     d -= 6.0
-            if v_ and time.time() - v_[1] < (1.0 if v_[0] or raid_d_ is None else 3.0):      # (in the raid: behind a wall counts for 3 s)
+            # (behind a wall counts for longer: the game is only asked about its target and the two nearest, so with 1 s for both a bot went from one
+            # behind a wall to the next and back, as the word on each ran out, twice a second)
+            if v_ and time.time() - v_[1] < ((2.0 if self.careful() else 1.0) if v_[0] else 3.0 if raid_d_ is not None else HIDDEN_S if self.careful() else 1.0):
                 if v_[0] == 0 and on_it_ and time.time() - getattr(self, 'seen_t', 0.0) < 0.5:
                     d -= 25.0          # (a leg, a post, another Vex in between: it is there again in a moment)
                 elif v_[0] == 0:
@@ -1591,12 +1933,18 @@ class Brain:
                     self.__dict__.setdefault('_pve_vis', {})[eid] = ck_
                 if not ck_[1]:
                     d += 40.0
+            elif self.careful():
+                d += 40.0              # further off and not asked about: no better than one behind a wall, or it goes through them all
             # a squad the script is waiting on (its fall moves the strike on: the
             # boss, the Walker, the guards) is 15 m more attractive than one it is not
             if e.get('wanted'):
                 d -= 15.0
+            if on_it_:
+                kept_ = (eid, enemy_now(e)), d
             if d < bd and (d < 60 or PVE_ONLY):
                 best, bd = (eid, enemy_now(e)), d
+        if kept_ and best and best[0] != kept_[0][0] and self.careful() and self.stays(kept_[0], best, me):
+            best, bd = kept_
         self.raid_rank = sorted(rank_, key=lambda r_: r_[0])[:4]
         for j in (range(12) if not PVE_ONLY else ()):
             if j == self.i or team_of(j) == self.team or (j == 0 and SPARE_YOU):
@@ -1655,7 +2003,7 @@ class Brain:
 
     def gets_you_up(self):
         """Is this the bot that comes to get you up? (In the Crucible it fights first: an opponent in sight within 25 m.)"""
-        return YOU_DOWN.get('reviver') == self.i and (FOLLOW or not getattr(self, '_fight_now', False))
+        return YOU_DOWN.get('reviver') == self.i and (FOLLOW or not getattr(self, '_fight_now', False)) and (self.goal is None or self.goal.kind == 'help')
 
     def revive_you(self, me, now):
         """at your Ghost. Which way to look and step, and what the game itself says: its prompt needs the thing in front of
@@ -1903,7 +2251,7 @@ class Brain:
             self.aim_err = 0.0 if STREAMER else random.uniform(-0.3, 0.3) * self.k['AIM_START'] * (0.45 if self.pro else 1.0)
             if self.pro and 8 < dist < 22 and not (RAID is not None and RAID.on) and random.random() < 0.15:      # (not in the raid: no shot is fired in the air)
                 self.jump_until = now + 0.3          # the odd jump into a fight, as good players do
-            self.tgt_hist = []
+            self.tgt_hist, self.on_since = [], time.time()
         self.target = tgt
         dt = min(0.2, now - self.last_step) if self.last_step else 0.07
         self.last_step = now
@@ -1947,11 +2295,16 @@ class Brain:
             self.pitch = -math.atan2((aim[2] + hz_) - (me[2] + eye_h() + getattr(self, 'eye_lead', 0.0)), max(math.hypot(dx, dy), 0.5)) \
                 + (0.0 if STREAMER else random.gauss(0, self.k['AIM_JITTER'])) + self.aim_off
         else:
-            if random.random() < 0.03:
+            if LOOK_ABOUT and not (RAID is not None and RAID.on):
+                if now >= self.wander_t:         # (it drew a new way more than once a second, up to 115 degrees off: on patrol that looked like a radar)
+                    self.wander_yaw, self.wander_t = wrap(self.wander_yaw + random.uniform(-1.0, 1.0)), now + random.uniform(4.0, 9.0)
+            elif random.random() < 0.03:
                 self.wander_yaw = wrap(self.yaw + random.uniform(-2.0, 2.0))
             want = self.wander_yaw
-            wp = self.nav_waypoint(me, now)
-            if wp is not None:
+            wp = self.nav_waypoint(me, now) if not self.minded() else None
+            if self.minded():
+                want = self.goal_way(me, now) if self.goes(me) else self.goal.look if self.goal.look is not None else self.yaw
+            elif wp is not None:
                 want = math.atan2(wp[1] - me[1], wp[0] - me[0])
             elif (STRIKE_ROUTE and getattr(self, 'route_hold', False)) or (RAID is not None and RAID.still(self.i, me)):
                 want = self.yaw                  # holding on your path: keep facing, no wander heading
@@ -2057,8 +2410,14 @@ class Brain:
                     SC['face_path_steps'] = SC.get('face_path_steps', 0) + 1
             except Exception:  # noqa: BLE001
                 pass
+        if tgt and not in_sight_ and hid_for_ > 0.6 and self.goes(me):       # (nor does it on its way to its goal)
+            want = self.goal_way(me, now)
+            self.pitch *= 0.9
         if now < self.unstick_until and not (STREAMER and in_sight_):
             want = self.unstick_yaw          # (15:10 audit: never while a target is in sight - it turned bots away mid-fight)
+        self._aims = bool(tgt), in_sight_
+        if tgt and self.careful():               # (on patrol: one the game was not asked about is not in sight, and one behind a wall is not stared at)
+            self._aims = (now - getattr(self, 'seen_last_t', -99.0) < WATCH_S,) * 2
         err = wrap(want - self.yaw)
         y_prev = self.yaw
         # 22:15 pro: track a moving target by its bearing rate (feed-forward), not only by the error left over, and turn
@@ -2105,8 +2464,8 @@ class Brain:
                 self.strafe = random.choice([-1, 1]) * random.uniform(0.8, 1.0)
                 self.strafe_until = now + random.uniform(0.25, 0.7)
         if not tgt:
-            if (STRIKE_ROUTE and getattr(self, 'route_hold', False)) or (RAID is not None and RAID.still(self.i, me)):
-                fwd, strafe = 0.0, 0.0           # hold = stand (a yield behind a lead, the end of your path)
+            if (STRIKE_ROUTE and getattr(self, 'route_hold', False)) or (RAID is not None and RAID.still(self.i, me)) or self.minded() and not self.goes(me):
+                fwd, strafe = 0.0, 0.0           # hold = stand (a yield behind a lead, the end of your path, where its goal wants it)
             else:
                 fwd, strafe = 1.0, self.strafe * 0.3
         else:
@@ -2124,7 +2483,7 @@ class Brain:
         if on_hold_:
             fwd, strafe = 0.0, 0.0
         # in the raid no hops for the fun of it while a bot stands, sneaks or guards (a hop is seen, and it misses)
-        calm_ = RAID is not None and (RAID.quiet(self.i) or RAID.still(self.i, me))
+        calm_ = RAID is not None and (RAID.quiet(self.i) or RAID.still(self.i, me)) or self.minded() is not None and not tgt and not self.goes(me)
         flags = 0
         # fwd here is a first idea (1.0 with nobody to shoot); what was really sent last says whether the bot is going anywhere.
         # Every bot that stood beside you or guarded something jumped on the spot, as the ones on the plates had
@@ -2192,13 +2551,16 @@ class Brain:
                 self.los_blocks = getattr(self, 'los_blocks', 0) + 1
         else:
             self.los_wait = 0.0
+        if self.who and tgt and not hidden_:
+            self.catch_sight(tgt, now)
         lab_ok = True
         god_on = False
         self.magnet = False
         # while its hands are at work (a revive, a sword to pick up or to carry) it looks where that says: the lock-on would turn
         # its head to an enemy twenty times a second, and its steps with it
         hands_ = now - (getattr(self, '_steered', None) or (0.0, -9.0))[1] < 0.3 or getattr(self, 'reviving', False)
-        if GODAIM and GOD_ON and tgt and not hands_ and not isinstance(tgt[0], tuple) and GOD_BAD.get(self.i, 0.0) < now:
+        if GODAIM and GOD_ON and tgt and not hands_ and not isinstance(tgt[0], tuple) and GOD_BAD.get(self.i, 0.0) < now \
+                and not (self.who and now < self.react_at):
             # 13 Dec 10:55: the in-game aim (godaim.py) points this bot at the target every sim tick
             v_ = (0.0, 0.0, 0.0)
             if len(self.tgt_hist) >= 2 and self.tgt_hist[-1][0] - self.tgt_hist[0][0] > 0.1:
@@ -2220,14 +2582,21 @@ class Brain:
             # 15 Dec 23:55 (own-grenade hits now 2-4 m from the thrower ~2 s after: short throws into cover in front):
             # lob - aim NADE_LOB m higher per metre of distance while throwing, so the arc clears low cover
             az_ = GOD_AIM_Z + (NADE_LOB * math.dist(me[:2], tgt[1][:2]) if throwing_ else 0.0)
+            if self.who:
+                # the lock-on is exact, a hand is not. The cave aims at the target's place plus velocity x lead: a person's error goes in there
+                off_, up_ = self.who.off_target(now, math.dist(me[:2], tgt[1][:2]))
+                dx_, dy_ = tgt[1][0] - me[0], tgt[1][1] - me[1]
+                n_ = max(math.hypot(dx_, dy_), 0.1) * max(GOD_LEAD, 0.02)
+                v_ = (v_[0] - dy_ * off_ / n_, v_[1] + dx_ * off_ / n_, v_[2])
+                az_ += up_
             god_on = GODAIM.aim(self.i, tgt[0], eye=GOD_EYE[0], aim_z=az_, lead=GOD_LEAD, vel=v_, fwd=nf_,
-                                set_eye=not self.magnet)
+                                set_eye=not self.magnet, game_vel=not self.who)
             if god_on and not GODAIM.sane(self.i):
                 # 17:40: a bad value from the cave: off for this bot for the rest of the run (Python aim takes over)
                 GODAIM.clear(self.i); god_on = False
                 GOD_BAD[self.i] = now + 5.0; SC['god_insane'] = SC.get('god_insane', 0) + 1
         elif GODAIM and GOD_ON and PVE_LOCK and tgt and not hands_ and isinstance(tgt[0], tuple) and tgt[0] in ENEMIES \
-                and ENEMIES[tgt[0]].get('th') is not None and GOD_BAD.get(self.i, 0.0) < now:
+                and ENEMIES[tgt[0]].get('th') is not None and GOD_BAD.get(self.i, 0.0) < now and not (self.who and now < self.react_at):
             # the in-game lock-on was for players only, AI targets got the slower Python aim.
             # The cave aims at any transform (godaim.aim_at): the enemy's own live transform position (+0xE0, its
             # transform_handle from the squad reader), every sim tick, PVE_AIM_Z above its feet.
@@ -2331,7 +2700,7 @@ class Brain:
         # when the target is not
         # reachable in a straight line, walk the nav-mesh route while still aiming at it (move vector turned into
         # the bot's own frame; the strafe sign is learned from how it actually moves)
-        if tgt and now >= self.unstick_until and NAV is not None and hasattr(NAV, 'nm'):
+        if tgt and now >= self.unstick_until and NAV is not None and hasattr(NAV, 'nm') and not self.minded():        # (with a goal that says where it goes)
             # 05:22: hidden by the game's line of sight -> always walk the route toward it to get a view
             vis0_ = self.los_seen.get(tgt[0])
             self._force_route = bool(vis0_ and now - vis0_[1] < 0.5 and vis0_[0] == 0)
@@ -2444,6 +2813,8 @@ class Brain:
                      (hs_ is None and you_s is not None and math.dist(me[:2], you_s[:2]) > 10.0 and not (RAID is not None and RAID.on)) or \
                      (hs_ is None and RAID is not None and RAID.hurry(self.i, me)) or \
                      (self.gets_you_up() and math.dist(me[:2], YOU_DOWN['pos'][:2]) > 4.0)
+            if self.minded():
+                going_ = self.goal.hurry and self.goes(me)
             if fw_s >= 0.7 and abs(st_s) < 0.4 and not seen_s and going_:
                 sprint_ = 1
                 SC['travel_sprint_steps'] = SC.get('travel_sprint_steps', 0) + 1
@@ -2778,7 +3149,7 @@ class Brain:
         # unchanged = a knife (keep the cooldown, shave 5%); nothing = not charged yet (+4 s, up to 90 s).
         sm_ = getattr(self, 'since_melee', None)
         if STREAMER and tgt and not hidden_ and 6.0 < dist < 20.0 and lab_ok and sm_ is not None \
-                and sm_ >= KNIFE['cd'] and now >= getattr(self, 'knife_at', 0) and now >= self.melee_at:
+                and sm_ >= KNIFE['cd'] and now >= getattr(self, 'knife_at', 0) and now >= self.melee_at and throws_knives(self.g, self.i):
             self.knife_at = now + 3.0
             self.melee_until = now + 0.25
             self.knife_try = (now, tgt[0], getattr(self, '_mag_prev', None), len(self.dmg_dealt))
@@ -2977,11 +3348,17 @@ class Brain:
         except Exception:  # noqa: BLE001
             SC['hazard_guard_err'] = SC.get('hazard_guard_err', 0) + 1
         try:
-            self.pit_guard(me, over, flags, now)
+            flags = self.pit_guard(me, over, flags, now)
         except Exception as e_:  # noqa: BLE001
             SC['pit_guard_err'] = SC.get('pit_guard_err', 0) + 1
             if SC['pit_guard_err'] == 1:
                 SAY(f'brains: the guard against pits failed: {e_!r}')
+        try:
+            flags = self.edge_guard(me, over, flags, now)
+        except Exception as e_:  # noqa: BLE001
+            SC['edge_guard_err'] = SC.get('edge_guard_err', 0) + 1
+            if SC['edge_guard_err'] == 1:
+                SAY(f'brains: the guard against edges failed: {e_!r}')
         over.append((0x04, base_flags | flags))
         mv_ = dict(over)
         self._last_move = (mv_.get(0x20, 0.0), mv_.get(0x24, 0.0))
@@ -2991,6 +3368,12 @@ class Brain:
         # at) and the game bent each bot's shot with it - shots into the floor a few metres in front of the bot.
         # 12 single shots at 14 m: 4/12 hit with your data, 3/3 (the player died) with it cleared. Cleared for every bot:
         mv_.pop(0x04, None)
+        try:
+            self.look_about(me, mv_, flags, now)
+        except Exception as e_:  # noqa: BLE001
+            SC['look_about_err'] = SC.get('look_about_err', 0) + 1
+            if SC['look_about_err'] == 1:
+                SAY(f'brains: looking about failed: {e_!r}')
         final_ = [(0x04, mv_.get(0x04, base_flags | flags))] + list(AIM_CLEAR) + [(o_, v_) for o_, v_ in mv_.items() if o_ not in AIM_CLEAR_OFF]
         SC['over_max'] = max(SC.get('over_max', 0), len(final_))
         self.act.set(self.i, final_)
@@ -3013,7 +3396,9 @@ REAL_AMMO = os.environ.get('CB_REAL_AMMO') == '1'
 UNLIMITED = os.environ.get('CB_UNLIMITED') == '1'
 HITLOG = None   # brainsrun.py ... hitlog -> bodylab/hitlog.csv (every HUD hit pair, see run_team)
 PVE_LOCK = os.environ.get('CB_PVE_LOCK', '1') != '0'    # the in-game lock-on aims at AI enemies too
-DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset in the raid only
+DAMAGE_TEAMS = os.environ.get('CB_DAMAGE_TEAMS', '')               # firetest.set_damage_team for every new body: '1' always, '0' never, unset where no players are fought
+LOOK_ABOUT = os.environ.get('CB_EYES', '1') != '0'         # who does not aim looks about like a person (Brain.look_about, gaze.py)
+BACK_M = 10.0              # m: so far beside the map a bot finds back on to it (Brain.pit_guard)
 PIT_GUARD = os.environ.get('CB_PIT_GUARD', '1') != '0'   # nobody steps off the known floor in a raid (Brain.pit_guard)
 PVE_LEAD = 0.05         # s an AI target is led by: the lock-on reads its place every tick, what is left is a tick or two
 PVE_FEET_Z = 1.1        # m above an enemy's transform (its feet), when its body part cannot be read
@@ -3115,15 +3500,19 @@ def who_has(game, thing):
         return False
 
 
+def built_at(path):
+    """Where the walking map at that path is kept once it is built: in the user's own folder for such things, not in the mod's."""
+    import tempfile
+    return os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'matchmaking-bots', os.path.basename(path) + '.built')
+
+
 def game_nav(path):
-    """The walking map at that path, built once and kept (in the user's own folder for such things, not in the mod's): a raid's takes a minute and a half to
-    build, and until then the bots stand there."""
-    import hashlib, inspect, pickle, sys, tempfile
+    """The walking map at that path, built once and kept (built_at): a raid's takes a minute and a half to build, and until then the bots stand there."""
+    import hashlib, inspect, pickle, sys
     import navmesh as nm_
     try:
-        st, at = os.stat(path), os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'matchmaking-bots')
-        os.makedirs(at, exist_ok=True)
-        kept = os.path.join(at, os.path.basename(path) + '.built')
+        st, kept = os.stat(path), built_at(path)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
         with open(nm_.__file__, 'rb') as f_:
             key = [os.path.abspath(path), st.st_size, st.st_mtime_ns, sys.version, hashlib.sha1(f_.read()).hexdigest(), hashlib.sha1(inspect.getsource(GameNav).encode()).hexdigest()]
         try:
@@ -3255,7 +3644,11 @@ def you_down_update(now, poses, bots, say):
         say(y.pop('say'))
     # (offline: you lay 2.6 m past the edge of the walking map; two bots stood there and never tried): not nearer for a
     # second within 4.5 m of you: that is as near as it gets, and it tries from there
-    if by is not None and poses.get(by) is not None and 'there' not in y:
+    # (one whose goal is another one yet, who recovers first or fights, is not on its way: where it stands says nothing)
+    goal_ = {b_.i: b_.goal.kind for b_ in BRAINS if b_.goal is not None}
+    if goal_.get(by, 'help') != 'help':
+        y.pop('best', None)
+    elif by is not None and poses.get(by) is not None and 'there' not in y:
         d_ = math.dist(poses[by][:2], y['pos'][:2])
         if d_ < y.get('best', 99.0) - 0.15:
             y['best'], y['best_t'] = d_, now
@@ -3282,7 +3675,7 @@ def you_down_update(now, poses, bots, say):
     if by is None or poses.get(by) is None:
         far = (lambda j: RAID.way(poses[j], y['pos'])) if RAID is not None and RAID.on else (lambda j: math.dist(poses[j][:2], y['pos'][:2]))
         # a bot holding a plate is the last to leave it for a revive (+60 m in the choice)
-        live = [(far(j) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0) + (300.0 if RAID is not None and RAID.needed(j) else 0.0) + (40.0 if now - y.get('late', {}).get(j, -99.0) < 15.0 else 0.0), j)
+        live = [((WHO[j].way_to_help(far(j)) if j in WHO else far(j)) + (15.0 if goal_.get(j) == 'rest' else 0.0) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0) + (300.0 if RAID is not None and RAID.needed(j) else 0.0) + (40.0 if now - y.get('late', {}).get(j, -99.0) < 15.0 else 0.0), j)
                 for j in bots if poses.get(j) is not None and (RAID is None or RAID.can_reach(poses[j], y['pos']))]
         # where nobody respawns, whoever is nearest comes, however far; elsewhere you are back by yourself in a few seconds,
         # so only one that is close by and holds no plate
@@ -3836,8 +4229,10 @@ def holds_now(say, now):
 
 
 def damage_teams():
-    """Does a new body's damage go out with its team? (CB_DAMAGE_TEAMS; unset: only where raid.py plays, the one place it was tried)"""
-    return DAMAGE_TEAMS == '1' or (DAMAGE_TEAMS != '0' and RAID is not None)
+    """Does a new body's damage go out with its team? CB_DAMAGE_TEAMS; unset: in raids, and wherever only the game's own enemies are fought. Without it a grenade
+    or a super takes whoever stands about with it: on patrol six bots died in one second within 8 m, two of them with nearly full health, and a third of
+    the hits they took from themselves were of 100 damage."""
+    return DAMAGE_TEAMS == '1' or (DAMAGE_TEAMS != '0' and (RAID is not None or PVE_ONLY))
 
 
 def hold_update(say, brains, now):
@@ -4625,9 +5020,9 @@ class GameNav:
         import navmesh as _nm
         d = json.load(open(path))
         tiles = d['tiles'] if 'tiles' in d else [d]          # one tag (a Crucible map) or several world tiles (a strike)
-        self.nm = _nm.NavMesh([_nm.Tile(t_.get('tag', 'map'), [tuple(v) for v in t_['layers'][0]['verts']],
-                                        [tuple(q) for q in t_['layers'][0]['polys']], self.steps_down(t_['layers'][0])) for t_ in tiles if t_.get('layers')],
-                              **({'bridge': d['bridge']} if 'bridge' in d else {}))       # (the raid's: 0, its gaps are drops)
+        self.nm = _nm.NavMesh([_nm.Tile(t_.get('tag', 'map'), [tuple(v) for v in t_['layers'][0]['verts']], [tuple(q) for q in t_['layers'][0]['polys']],
+                                        self.steps_down(t_['layers'][0]), t_['layers'][0].get('seams')) for t_ in tiles if t_.get('layers')],
+                              **{k_: d[k_] for k_ in ('bridge', 'bridge_cost') if k_ in d})       # (the raid's: 0, its gaps are drops)
         self.NoRoute, self.CELL = _nm.NoRoute, _nm.CELL
         self.let_down_done = set()
         for a_, b_, *_ in d.get('leaps') or ():              # (where a Guardian gets up, or down, in one leap)
@@ -4761,16 +5156,45 @@ class GameNav:
     def path(self, a, b, limit=None):
         # the no-go circles in force (the laser mesh) are blockers for the planner (navmesh BLOCKER_COST)
         av_ = [(hx_, hy_, r_ + HAZARD_PAD + 0.5) for hx_, hy_, r_ in hazard_active()]
+        if FALLS[0] is not None:
+            av_ += FALLS[0].avoid(a)
+        if MIND[0] is not None:                              # (round where people die and nobody sees by what)
+            av_ += [(d_.at[0], d_.at[1], d_.r + 1.5) for d_ in MIND[0].scene.dangers if not d_.holds(b)]
         for _ in range(2):
             try:
-                return self.straightened([list(q) for q in self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_).points])
+                r_ = self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_)
+                walked_ = self.walked(a, b, av_) if r_.length > 1.5 * math.dist(a[:2], b[:2]) + 10.0 else None
+                if walked_ and r_.length > 1.5 * (footsteps.length(walked_) + math.dist(walked_[-1][:2], b[:2])) + 10.0:
+                    return walked_
+                return self.straightened([list(q) for q in r_.points])
             except self.NoRoute:
+                walked_ = self.walked(a, b, av_)
+                if walked_:
+                    return walked_
                 try:
                     if not self.let_down(a):
                         return None
                 except (TypeError, ValueError, IndexError):
                     return None
         return None
+
+    def walked(self, a, b, avoid=()):
+        """Where you went yourself, for when the map knows no way or only a long one: to b, or as far toward it as you are; from beside your
+        steps too, over the map to them first. None: that is no help."""
+        s_ = STEPS[0]
+        if s_ is None:
+            return None
+        got_ = s_.way(a, b) or s_.toward(a, b)
+        for p_ in () if got_ else s_.beside(a):
+            on_ = s_.way(p_, b) or s_.toward(p_, b)
+            try:
+                r_ = on_ and self.nm.route(tuple(a[:3]), p_, avoid=avoid)
+            except self.NoRoute:
+                continue
+            if on_ and r_.length < 2.0 * math.dist(a[:2], p_[:2]) + 5.0:
+                got_ = [*r_.points, *on_[1:]]
+                break
+        return [list(q) for q in got_] if got_ else None
 
     def straightened(self, pts):
         """The way goes through the middles of
@@ -4847,8 +5271,101 @@ NAV = None
 NAV_WATCH = {'proc': None, 'last': 0.0, 'far_since': None, 'scans': 0, 'polys': None, 'nogain_at': None, 'scan_at': None}
 
 
+ERRANDS = {}            # bot -> strollers.Errand: strangers on patrol, who are not with you
+FIRETEAM = {}           # bot -> the number of its fireteam among them; who is not in it is with you
+
+
+def camps():
+    """Where groups of enemies are, one place for each: who has been here before knows that."""
+    out_ = []
+    for e_ in ENEMIES.values():
+        if e_.get('pos') and all(math.dist(e_['pos'][:2], c_[:2]) > 20.0 for c_ in out_):
+            out_.append(tuple(e_['pos'][:3]))
+    return out_
+GROUND = [None, None, 0.0]     # the floor to be reached from where you are: (strollers.Ground, where it was made, when)
+
+
+def errand_spot(near, reach):
+    """A place for a stranger to go to, on floor that hangs together with yours."""
+    you_ = POSES.get(0)
+    if not isinstance(NAV, GameNav) or not you_:
+        return None
+    if GROUND[0] is None or (not GROUND[0].places and time.time() - GROUND[2] > 5.0) or (math.dist(GROUND[1][:2], you_[:2]) > 60.0 and time.time() - GROUND[2] > 10.0) or GROUND[0].nm is not NAV.nm:
+        import strollers
+        GROUND[:] = strollers.Ground(NAV.nm, tuple(you_[:3]), random), tuple(you_[:3]), time.time()
+    return GROUND[0].spot(tuple(near[:3]), reach)
+
+
+WORLD = [None, 0.0]     # strollers.Ground of the strangers: all floor that hangs together with where they came in, wherever you are; when it was asked for
+LIVE = [None]           # the hook of the run (actions.Actions), to ask the game for floor
+
+
+def world_spot(near, reach):
+    """A place for strangers to go to, anywhere in their world."""
+    if not isinstance(NAV, GameNav):
+        return None
+    if WORLD[0] is None or not WORLD[0].places and time.time() - WORLD[1] > 5.0:
+        from_ = next((POSES[i_] for i_ in ERRANDS if POSES.get(i_)), None)
+        if from_ is None:
+            return None
+        import strollers
+        WORLD[:] = strollers.Ground(NAV.nm, tuple(from_[:3]), random), time.time()
+    return WORLD[0].spot(tuple(near[:3]), reach)
+
+
+def loaded_floor(places):
+    """The first of these places where the game has its floor now: what lies far from you is not loaded, and who walks there falls out of the world."""
+    return safe_spots(LIVE[0], places) if places and LIVE[0] is not None else next(iter(places), None)
+
+
+FALLS = [None]          # edges.Falls of this world
+STEPS = [None]          # footsteps.Footsteps of this world, where the bots follow you
+
+
+def steps_watch(now):
+    if not FOLLOW:
+        return
+    if STEPS[0] is None:
+        STEPS[0], STEPS_AT[0] = footsteps.Footsteps(os.path.join(HERE, f'walked-{MAP_KEY}.json')), now
+    you_ = POSES.get(0)
+    STEPS[0].add(you_[:3] if you_ and not YOU_DOWN.get('since') else None, now)
+    if FALLS[0] is not None:
+        FALLS[0].harmless(you_[:3] if you_ and not YOU_DOWN.get('since') else None, now)
+    if now - STEPS_AT[0] > 5.0:
+        STEPS_AT[0] = now
+        try:
+            STEPS[0].save()
+        except OSError:
+            pass
+
+
+STEPS_AT = [0.0]
+
+
+def nav_mended(now, say):
+    """Take the map again when it was mended while you play (navmaps.py --mend, which leaves it built)."""
+    global NAV
+    w = NAV_WATCH
+    if not isinstance(NAV, GameNav) or now - w.get('looked', 0.0) < 5.0:
+        return
+    w['looked'] = now
+    mesh_ = os.path.join(HERE, f'navmesh-{MAP_KEY}.json')
+    try:
+        built_ = os.path.getmtime(built_at(mesh_))
+        was_, w['built'] = w.get('built', built_), built_
+        if built_ == was_ or built_ < os.path.getmtime(mesh_):
+            return
+        NAV_CACHE.pop(os.path.normcase(os.path.abspath(mesh_)), None)
+        n0_, NAV = len(NAV.c), game_nav(mesh_)
+        say(f'brains: the walking map was mended: {len(NAV.c)} polygons ({len(NAV.c) - n0_:+d})')
+    except OSError:
+        pass
+
+
 def nav_watch(now, say):
     global NAV
+    steps_watch(now)
+    nav_mended(now, say)
     if not isinstance(NAV, GameNav) or MAP_KEY == 'default' or NAV.complete:
         return
     w = NAV_WATCH
@@ -4893,6 +5410,113 @@ def nav_watch(now, say):
     say(f'brains: you are off the nav mesh at {[round(v) for v in you_[:3]]} (a new region): scanning the loaded world again')
 
 
+# What everybody wants, decided for all of them at once (scene.py: the picture, mind.py: the goals). CB_MIND=1, and only in strikes, missions and on patrol:
+# the raids have their own jobs (raid.py), arenas a leash, the Crucible its own rules. Without it every goal is None and nothing changes.
+MIND_ON = os.environ.get('CB_MIND', '0') == '1'
+MIND_KINDS = ('strike', 'story', 'patrol')
+MIND = [None]                 # mind.Mind while it decides
+MIND_ROAD = []                # your recorded walk through this place (brainsrun.py route=): the way on, nobody leads along it
+MIND_T = {'at': 0.0, 'said': 0.0, 'area': None, 'errors': 0}
+YOU_FIRED = [0.0]             # when you last held the trigger
+
+
+def mind_start(say, kind=None, name=''):
+    """Take a mind for this run, if there is to be one. kind: what is played (session.kind_of), looked up when it is not given."""
+    MIND[0] = None
+    MIND_T.update(at=0.0, said=0.0, area=None, errors=0)
+    if not MIND_ON:
+        return
+    if not (FOLLOW and PVE and PVE_ONLY) or RAID is not None or LEASH_M is not None or STRIKE_ROUTE:
+        say('mind: CB_MIND=1, but not here: no raids, no arenas, no Crucible' + (', and not where they lead along your route' if STRIKE_ROUTE else ''))
+        return
+    import mind
+    import scene
+    import session
+    if kind is None:
+        try:
+            hash_ = session.launched()[0]
+            kind, name = session.kind_of(MAP_KEY, hash_), session.activity_name(MAP_KEY, hash_)
+        except Exception as e_:  # noqa: BLE001 (the app's own files: another version may have them elsewhere)
+            say(f'mind: what is played here is not known ({e_!r})')
+    if kind not in MIND_KINDS:
+        say(f'mind: CB_MIND=1, but this is {kind or "unknown"}: they play as before')
+        return
+    floor_ = scene.Floor(NAV.nm) if hasattr(NAV, 'nm') else None
+    MIND_T['area'] = session.Area()
+    MIND[0] = mind.of(scene.Where(kind, name, MAP_KEY), floor_, WHO, say, MIND_ROAD, errands={i_: e_.goal for i_, e_ in ERRANDS.items()})
+    say(f'mind: on for {name or MAP_KEY} ({kind}){", your recorded walk shows the way on" if MIND_ROAD else ""}')
+
+
+def mind_look(brains, now):
+    """What the brains have read, as the picture wants it (scene.Look)."""
+    import scene
+    maxh_ = sorted(ENEMY_MAXH.values())
+    plain_ = maxh_[len(maxh_) // 2] if maxh_ else 0.0          # (what an ordinary one can take, of the kinds seen so far)
+    strong_ = lambda e_: 4.0 if e_.get('vehicle') else max(0.5, min(6.0, ENEMY_MAXH[e_['type']] / plain_)) if plain_ and e_.get('type') in ENEMY_MAXH else 1.0
+    try:
+        waits_ = wanted_types()                                # whom the script waits for (it needs CB_BUNDLES_DIR to know them by their squads)
+    except Exception:  # noqa: BLE001
+        waits_ = set()
+    foes_ = {k_: {'pos': e_['pos'], 'vel': e_.get('vel'), 'strong': strong_(e_), 'wanted': e_.get('type') in waits_} for k_, e_ in ENEMIES.items() if e_.get('pos') and now >= INVULN.get(k_, 0.0)}
+    hits_, rounds_ = {}, {}
+    for b_ in brains:
+        by_, shot_ = getattr(b_, 'hurt_by', None), b_.eyes.shot
+        full_ = max(getattr(b_, 'full_health', 0.0), 1.4 * SHIELD_BREAK)
+        hits_[b_.i] = (max((t_ for t_, _ in b_.dmg_taken), default=-99.0), by_[0] if by_ and now - by_[1] < 5.0 else None, min(1.0, b_.hurt(now) / full_),
+                       shot_[2] if shot_ and now < shot_[1] else None)
+        guns_, cap_ = [v_ for k_, v_ in b_.ammo_seen.items() if k_ in (0, 1) and None not in v_], b_.mag_caps.get(getattr(b_, 'cur_slot', 0), 0)
+        mag_ = getattr(b_, '_mag_prev', None)
+        rounds_[b_.i] = (min(1.0, mag_ / cap_) if mag_ is not None and cap_ else None, UNLIMITED or len(guns_) < 2 or any(sum(v_) > 0 for v_ in guns_))
+    struck_ = {}
+    for b_ in brains:
+        k_, t_ = getattr(b_, 'last_dmg', (None, 0.0))
+        if k_ is not None:
+            struck_[k_] = max(t_, struck_.get(k_, 0.0))
+    for k_, e_ in ENEMIES.items():
+        if e_.get('pool'):
+            struck_[k_] = max(e_['pool'][4], struck_.get(k_, 0.0))          # (anybody's hit, yours too)
+    # (what lies about to be picked up, things=: nothing here reads it. It wants the game's list of pickups and chests near you, each with its place and what
+    # it is: [{'at': (x, y, z), 'what': 'ammo'}]; mind.Take is ready for them. The bots' own ammunition is topped up as long as that is missing)
+    aim_ = P0_AIM[0]
+    use_ = interaction(BRAINS[0].g, 0) if BRAINS and BRAINS[0].g is not None else None
+    # (you and the bots who are played here; another person of your fireteam is neither, and is left out)
+    return scene.Look({i_: POSES.get(i_) for i_ in [0, *(b_.i for b_ in brains)]}, foes_, {b_.i: b_.los_seen for b_ in brains}, hits_, struck_, strangers=tuple(ERRANDS), down=YOU_DOWN.get('pos'), fired=YOU_FIRED[0],
+                      aims=math.atan2(aim_[1][1], aim_[1][0]) if aim_ else None, hands=bool(use_ and (use_['prompt'] or use_['held'] > 0.0)),
+                      area=MIND_T['area'].read(now) if MIND_T['area'] else None, spotted={e_: t_ for (team_, e_), t_ in SPOTTED.items() if team_ == 0}, rounds=rounds_,
+                      uses={USE_JOB['bot']: USE_JOB['spot']} if USE_JOB.get('bot') is not None and USE_JOB.get('spot') else None)
+
+
+def mind_tick(brains, now, say):
+    """A few times a second: the picture, and by it everybody's goal. When that goes wrong they play as before, and it says so."""
+    m_ = MIND[0]
+    if m_ is None:
+        return
+    import scene
+    if now - MIND_T['at'] < scene.EVERY:
+        return
+    MIND_T['at'] = now
+    try:
+        if m_.scene.floor is not None and getattr(NAV, 'nm', None) is not m_.scene.floor.nm:       # (the map was mended, or grew)
+            m_.scene.floor.nm = NAV.nm
+        m_.scene.renew(now, mind_look(brains, now))
+        helps_ = {d_['reviver']: j_ for j_, d_ in BOT_DOWN.items() if d_.get('reviver') is not None and not d_.get('done')}
+        if YOU_DOWN.get('reviver') is not None:
+            helps_[YOU_DOWN['reviver']] = 0
+        goals_ = m_.tick(now, helps_, tuple(HOLD_JOB.get('spots', {})), tuple(b_.i for b_ in brains if b_.state == 'disengage'))
+        for b_ in brains:
+            b_.goal = goals_.get(b_.i)
+        if now - MIND_T['said'] > 20.0:
+            MIND_T['said'] = now
+            say('mind: ' + m_.scene.line())
+    except Exception as e_:  # noqa: BLE001
+        for b_ in brains:
+            b_.goal = None
+        MIND_T['errors'] += 1
+        if MIND_T['errors'] <= 3:
+            import traceback
+            say(f'mind: went wrong ({e_!r}), they play as before for now: {traceback.format_exc()[-600:]}')
+
+
 BRAINS = []
 TRADE = {}             # team -> (enemy who just killed one of its players, time)
 SPAWN_OK = [None]     # 16 Dec 07:00: the spawn check (run_team sets it with smap.valid_fn), for FloorNav.near_spot
@@ -4926,6 +5550,15 @@ def body_object(game, i):
     import goto as _goto
     r = phantom_player_rec(game, i)
     return _goto._object(game.p, game.base, game.p.u(r + 0x644, 'I'))
+
+
+def throws_knives(game, i):
+    """A melee that reaches 6 to 20 m is the Gunslinger's Throwing Knife. Anybody else swings at the air there, and spoils the cooldown all of them learn (KNIFE)."""
+    import phantom as _ph
+    try:
+        return _ph.subclass(game, i) == GUNSLINGER
+    except OSError:
+        return False
 
 
 def phantom_player_rec(game, i):
@@ -5059,7 +5692,7 @@ class Learner:
         if self.m.get('crit_n', 0) >= 5:
             # the head height is measured, not tried
             k['HEAD_Z'], k['HEAD_LEARNED'] = self.m['crit_z'], True
-        b.k = k
+        b.k = b.who.knobs(k, now) if b.who else k
         self.trial[b.i] = {'t0': now, 'kills': 0, 'deaths': 0, 'hits': 0, 'crits': 0, 'shots0': b.shots}
 
     def hit(self, i, crit):
@@ -5087,6 +5720,9 @@ class Learner:
         # 19:05: hits come from the game's own damage events now (dmghook): accuracy and crits count, kills most
         score = (3 * tr['kills'] + 0.4 * tr['hits'] + 0.6 * tr['crits'] - 2 * (1 if died else 0) + 0.02 * life) / (life / 60.0) \
             + 4 * acc
+        if b.who:                                 # a person misses on purpose: nothing for the others to learn from
+            say(f'brains: {b.who.p.name} (bot {b.i}) life {life:.0f} s, kills {tr["kills"]}, hits {tr["hits"]}, died {died}')
+            return
         self.m['lives'] += 1
         n = self.m['lives']
         rate = 0.3 if score > self.m['best_score'] else 0.05
@@ -5122,6 +5758,12 @@ GOD_EYE, GOD_AIM_Z, GOD_LEAD, GOD_FWD = [EYE_STAND], float(os.environ.get('CB_GO
 GOD_FWD = float(os.environ.get('CB_GOD_FWD', GOD_FWD))   # A/B the eye point ahead of the head
 SELFHIT = []   # self-hit samples (see the damage loop)
 STAY_HIT_M = float(os.environ.get('CB_STAY_HIT_M', '14'))      # and so much more while its shots are hitting him
+STAY_S, THROAT_M = 2.0, 8.0         # s: whom it has just chosen it does not leave so soon (Brain.stays); m: unless another one stands so near
+SPOTTED, SPOTTED_S = {}, 12.0       # (fireteam, enemy) -> when one of them last saw him; s: so long they all know of him (Brain.knows_of)
+WITH_YOU_M = 45.0                   # m from you: further off an enemy is none of your crew's (Brain.leaves_you)
+HEARD_M, FLOOR_M = 18.0, 3.5        # m: an enemy nobody has seen is known of so near, on the same floor
+HIDDEN_S = 6.0                      # s: so long it counts that an enemy was behind a wall
+WATCH_S = 2.5                       # s: so long it watches where an enemy went out of sight; then it looks where it goes, and not at a wall
 STAY_M = float(os.environ.get('CB_STAY_M', '8'))      # m another AI enemy must be better by than the one a bot is on
 AIMLOG = [None, 0]      # the open trace of the aim (brainsrun.py opens it) and its lines
 BAD_PA = {}     # (body part's address, enemy) -> when it read as no real point (the transform is aimed at instead)
@@ -5145,8 +5787,16 @@ SC = {'react': [], 'shots_you': [0] * 5, 'hits_you': [0] * 5, 'crits_you': 0, 'h
       'fire_steps': 0, 'super_casts': 0, 'super_kills': 0}
 POSES = {}
 SHIELD_BREAK, SHIELD_REGEN, MELEE_LUNGE = 140.0, 5.0, 3.5
+# Against the game's own enemies outside the raids (Brain.careful): patrol, strikes, arenas. In the Crucible 140 damage in 3 s is a
+# lost duel; a pack takes the same health in small bites over ten seconds, so there it counts since the bot was last left alone.
+PVE_CARE = os.environ.get('CB_PVE_CARE', '1') != '0'     # 0: as before 27 Dec, for an A/B in the game
+PVE_SHARE = 0.5            # so much of its own health gone since it was last left alone for SHIELD_REGEN s, and it breaks off (ours)
+PVE_STAND_M = 18.0         # m: from here it stands and shoots at one of several, and does not walk in among them (ours)
+PVE_FAR_M = 40.0           # m: in sight of somebody further off is good enough a place to wait in (ours)
+PVE_HITS = {}              # how the hits enemies landed on players were read (enemy_hit_on) -> how many
 MAX_FIRE_M = 60.0
 KNIFE = {'cd': 30.0}       # throwing-knife cooldown estimate (s), learned; brain-memory '_knife'
+GUNSLINGER = 0x66553C4F    # (item hash, as in people.SUBCLASSES)
 TEAM_FOCUS = {}            # team -> {enemy: last time a bot of that team hit it} (team shooting)
 LOS_TURN = [0]             # 17:40: which bot asks for line of sight first this tick
 # An enemy more than LEASH_M from you (player 0) is not a target, unless it hit this bot in the last 5 s. The enemies waiting
@@ -5258,6 +5908,15 @@ def register_down(i, now, last_pose, poses, bots, say):
     """A bot went down: remember where, and send the nearest living teammate (within REVIVE_REACH) to revive it."""
     if COACH is not None and now - RUN_T0[0] >= 20.0:      # the coach counts every death (called once per death)
         COACH.on_death(i, now, last_pose.get(i))
+    if FALLS[0] is not None:
+        edge_ = FALLS[0].died(i)
+        if edge_:
+            FELL[i] = now
+        if edge_ and i in ERRANDS and loaded_floor([edge_]) is None:     # (the world was unloaded under them: that is no cliff)
+            FALLS[0].edges.remove(edge_)
+            edge_ = None
+        if edge_:
+            say(f'brains: bot {i} fell to its death from {edge_}: everybody keeps away from there now ({len(FALLS[0].edges)} such places)')
     if not REVIVE_MODE or i in BOT_DOWN or FOLLOW or now - RUN_T0[0] < 20.0:     # not the start-of-run spread (each bot is dropped once)
         return
     p_ = last_pose.get(i)
@@ -5270,6 +5929,8 @@ def register_down(i, now, last_pose, poses, bots, say):
               if j != i and j not in busy_ and poses.get(j) is not None and team_of(j) == team_of(i)
               and not HOLD_JOB.get('spots', {}).get(j)]      # a bot on a plate stays on it
     mates_ = [m_ for m_ in mates_ if m_[0] < REVIVE_REACH]
+    if WHO:                     # the one who cares, not just the nearest
+        mates_ = sorted(mates_, key=lambda m_: WHO[m_[1]].way_to_help(m_[0]) if m_[1] in WHO else m_[0])[:1]
     if mates_:
         BOT_DOWN[i]['reviver'] = min(mates_)[1]
         BOT_REVIVES['assigned'] += 1
@@ -5311,6 +5972,8 @@ def ray_tick(act, brains, poses, now):
                 ds_ = [round(r_[3] * 1.2, 2) if r_[0] else None for r_ in rr_[:3]]
                 ds_.append(round(rr_[3][3] * 5.0 - 1.0, 2) if rr_[3][0] else None)    # floor 1.5 m ahead: m below feet
                 b_.ray_ahead = (now, ds_)
+            elif kind_ == 'ground':
+                b_.ground_ahead = (now, tuple(round(r_[3] * 8.0 - 1.0, 2) if r_[0] else None for r_ in rr_), b_.edge_asked)
             elif kind_ == 'shot':
                 r_ = rr_[0]
                 b_.shot_ray = (now, bool(r_[0]), r_[4] if r_[0] else None, round(r_[3], 2) if r_[0] else None)
@@ -5359,6 +6022,15 @@ def ray_tick(act, brains, poses, now):
     if usual_:
         RAYQ['usual'] = now
     rays, items_ = [], []
+    for b_ in (brains if usual_ else ()):                 # the ground first, for everybody: with many bots there is not room for all they ask
+        me_, ed_ = poses.get(b_.i), getattr(b_, 'edge_dir', None)
+        if me_ is None or ed_ is None or now - ed_[2] > 0.3:
+            continue
+        for far_ in edges.PROBES:
+            x_, y_ = me_[0] + far_ * ed_[0], me_[1] + far_ * ed_[1]
+            rays.append(((x_, y_, me_[2] + 1.0), (x_, y_, me_[2] - 7.0)))
+        b_.edge_asked = math.atan2(ed_[1], ed_[0])
+        items_.append((b_, 'ground', len(edges.PROBES)))
     for b_ in (brains if usual_ else ()):
         me_ = poses.get(b_.i)
         if me_ is None:
@@ -5548,7 +6220,20 @@ AIM_JITTER = 0.006
 AIM_START = 1.0
 RELOAD_AFTER = 2.5
 MELEE_M = 2.8
-GAME_TEAM = {0: 0, 1: 1}   # brain team -> game team byte (you are 0: team A)
+GAME_TEAM = {0: 0, 1: 1}   # brain team -> game team byte (you are 0: team A), where the host names no teams
+CRUCIBLE_TEAM_BASE = 16    # and where it does: Alpha 16, Bravo 17 (d1-activity-host, scoreboard_rows.rs has the same number)
+YOUR_BYTE = [None]         # the team the game has you on, as last read (there is none while you are down)
+
+
+def game_team(team, yours):
+    """The game's number for one of the brain's teams, from the number it has for you. Your side is always yours: with 0 and 1 written over a
+    match whose teams are 16 and 17, everybody was your enemy (27 Dec, seen in a Skirmish)."""
+    if yours is None or yours < CRUCIBLE_TEAM_BASE:
+        return GAME_TEAM.get(team, team)
+    if team == team_of(0):
+        return yours
+    others = [CRUCIBLE_TEAM_BASE + k for k in range(16) if CRUCIBLE_TEAM_BASE + k != yours]
+    return others[team - 1]
 
 
 def is_local(game, i):
@@ -5614,19 +6299,26 @@ def match_report(i, incidents, say):
         f.write(f'crucible-bot-report {BOT_ID | i:#x} ' + ' '.join(str(t) for t in incidents) + '\n')
 
 
-_SHAD_LOG = os.environ.get('CB_SHAD_LOG') or os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
+_SHAD_LOG = os.environ.get('CB_SHAD_LOG')      # else the one the running client writes (guest.py), looked for once
+_USUAL_LOG = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
 
 
 def _game_state():
     """The client's last 'Entering state' from the emulator log (as hudtest.py reads it); None when unknown."""
-    try:
-        with open(_SHAD_LOG, 'rb') as f:
-            f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 400000))
-            d = f.read().replace(b'\0', b'')
-        i = d.rfind(b"Entering state '")
-        return d[i + 16:d.index(b"'", i + 16)].decode() if i >= 0 else None
-    except (OSError, ValueError):
-        return None
+    return _game_log()[0]
+
+
+def _game_log():
+    """(state, world, how many worlds were loaded) as the game's log has it (gamelog.py)."""
+    global _SHAD_LOG
+    if _SHAD_LOG is None:
+        _SHAD_LOG = guest.log_path(guest.find(), _USUAL_LOG)
+    if GAMELOG[0] is None or GAMELOG[0].path != _SHAD_LOG:
+        GAMELOG[0] = gamelog.GameLog(_SHAD_LOG)
+    return GAMELOG[0].read()
+
+
+GAMELOG = [None]
 
 
 CONTROL = None             # 15 Dec: ControlZones when CB_CONTROL is set (Control mode: take and hold zones)
@@ -5740,6 +6432,158 @@ class ControlZones:
         return (f'Control (simulated ownership): zones owned now {self.owner}; captures {self.caps}; zone-seconds held '
                 f'{ {k: round(v) for k, v in self.held_s.items()} }; seconds inside a zone per player '
                 f'{ {k: round(v) for k, v in sorted(self.time_in.items())} }')
+
+
+def enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses):
+    """(player, damage, (health and shield before, after) or None, how it was read) of a 'received damage' event that no other player dealt; None when a
+    player did, or nobody of ours was hit. An enemy is nobody's biped, so run_team dropped these hits, every one of them: the bots never knew
+    that they were being shot. Between players a hit is two events, one naming who was hit (pending) and one naming who did it; a hit on an
+    enemy is the first alone (who_shot), so an enemy's should be the second alone, and who was hit is known by where the hit lies. Seen on patrol
+    (56578, d1native on Windows, 27 Dec): 36 in two minutes, most by their place. PVE_HITS counts which way it went, and the run says so at its end."""
+    by_ = biped_of.get(u_[0x7C // 4])
+    if pending is not None and pending[0] is not None:
+        if by_ is not None and by_ != pending[0]:
+            return None
+        who_, how_ = pending[0], 'pair' if by_ is None else 'own'
+    elif by_ is not None:
+        return None
+    else:
+        who_, how_ = biped_of.get(u_[0x78 // 4]), 'handle'
+        dmg_ = sum(v for v in f_[14:16] if v == v and 0 < v < 1e5)
+        at_ = f_[4:7]
+        if who_ is None and all(math.isfinite(v) for v in at_) and any(at_):
+            near_ = min(((math.dist((p_[0], p_[1], p_[2] + 1.0), at_), j_) for j_, p_ in poses.items() if p_ is not None), default=(99.0, None))
+            who_, how_ = (near_[1] if near_[0] < 1.5 else None), 'place'          # (a hit lies on the body, its pose at the feet; 1.5 m: ours)
+        if who_ is None:
+            PVE_HITS['nobody'] = PVE_HITS.get('nobody', 0) + 1
+            return None
+    PVE_HITS[how_] = PVE_HITS.get(how_, 0) + 1
+    pool_ = f_[12:16]
+    pools_ = None
+    if all(v == v and 0.0 <= v < 1e5 for v in pool_) and pool_[0] + pool_[1] > 0:
+        pools_ = (pool_[0] + pool_[1], max(0.0, pool_[0] - pool_[2]) + max(0.0, pool_[1] - pool_[3]))
+    return who_, dmg_, pools_, how_
+
+
+def hit_taken(b_, hit_, by_handle, now, at=None, me=None):
+    """Writes such a hit down for the bot: always for its death line, and for its choices where it is careful. at: where it lies, me: where the bot stands.
+    From there, or from where the enemy is when that is known, the bot knows which way to look."""
+    _, dmg_, pools_, _how = hit_
+    b_.pve_taken = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 10.0] + [(now, dmg_, pools_ and pools_[1], by_handle, thing_at(b_.g, by_handle))]
+    if pools_:
+        b_.full_health = max(getattr(b_, 'full_health', 0.0), pools_[0])
+    if not b_.careful():
+        return
+    if dmg_ > 0:
+        b_.dmg_taken.append((now, dmg_)); del b_.dmg_taken[:-50]
+    eid_ = next((k_ for k_, e_ in ENEMIES.items() if e_.get('th') is not None and e_['th'] == by_handle), None)
+    if eid_ is not None:
+        b_.hurt_by = (eid_, now)
+    elif by_handle:                                  # somebody the list of enemies does not have (28 groups were about, and 11 enemies in it)
+        from_ = b_.pve_taken[-1][4]
+        if from_ is not None and (me is None or math.dist(from_, me[:3]) < 200.0):
+            b_.hurt_at = (from_, now)
+        who_is_it(b_, by_handle, from_, now)
+    if me is not None and eid_ is not None and ENEMIES[eid_].get('pos'):
+        b_.hit_from(now, me, ENEMIES[eid_]['pos'])
+    elif me is not None and at is not None and 0.08 < math.dist(at[:2], me[:2]) < 1.5:       # the side of the body it lies on
+        b_.hit_from(now, me, tuple(me[k_] + 30.0 * (at[k_] - me[k_]) for k_ in (0, 1)))
+
+
+def thing_at(g_, handle):
+    """Where the thing with that transform is, or None."""
+    try:
+        import goto as gt_
+        if handle in (0, 0xFFFFFFFF):
+            return None
+        at_ = g_.p.u(g_.base + gt_.TRANSFORM_BASE, 'Q') + (handle & 0x1FFF) * g_.p.u(g_.base + gt_.TRANSFORM_STRIDE, 'I') + 0xE0
+        got_ = struct.unpack('<3f', g_.p.read(at_, 12))
+        return got_ if all(math.isfinite(v) and abs(v) < 1e5 for v in got_) else None
+    except (OSError, AttributeError, struct.error, TypeError):
+        return None
+
+
+STRANGERS = {}             # transform -> what who_is_it found: enemies that hit a bot and are not in ENEMIES
+STRANGERS_MOST = 8         # looked up in a run: each takes a tenth of a second
+
+
+def who_is_it(b_, handle, at, now):
+    """Says once what it is that hits them and is on no list: its object's own tags name it (d1-pkg). Looked up by its transform while it is there."""
+    if handle in STRANGERS or len(STRANGERS) >= STRANGERS_MOST:
+        return
+    STRANGERS[handle] = None
+    try:
+        import goto as gt_
+        p_, table_ = b_.g.p, b_.g.base + gt_.OBJECT_TABLE
+        entries_, mask_ = p_.u(table_ + 8, 'Q'), p_.u(table_ + 0x28, 'i') & 0xFFFFFFFFFFFFFFFF
+        raw_ = p_.read(entries_, 0x2000 * 32)
+        for k_ in range(0x2000):
+            v_ = struct.unpack_from('<Q', raw_, k_ * 32 + 8)[0]
+            o_ = (entries_ + k_ * 32 - (mask_ & v_)) & 0xFFFFFFFFFFFFFFFF
+            if not v_ or o_ == entries_ + k_ * 32:
+                continue
+            try:
+                if p_.u(o_ + 0x2C, 'I') != handle:
+                    continue
+                words_ = struct.unpack('<128I', p_.read(o_, 0x200))
+            except OSError:
+                continue
+            STRANGERS[handle] = [f'{w_:08x}' for w_ in dict.fromkeys(words_) if 0x80800000 <= w_ < 0x81800000][:8]
+            break
+        where_ = ' at (%.0f, %.0f, %.0f)' % tuple(at) if at else ''
+        SAY(f'brains: a stranger hits bot {b_.i}: {handle:#x}{where_}, on no list of enemies; its tags: {STRANGERS[handle] or "no object has it"}')
+    except (OSError, AttributeError, struct.error, TypeError) as e_:
+        SC['stranger_err'] = repr(e_)[:80]
+
+
+def place_that_kills(b_, died_with, of, say):
+    """Nobody hit it, it did not fall, and it is dead: the place itself kills. All keep away from there. (Not when nearly all went at once: then you left.)"""
+    died, at = b_.died
+    if at is None or FALLS[0] is None or died_with > max(2, of // 2) or now_fell(b_.i, died) \
+            or any(-5.0 < h_[0] - died < 2.0 for h_ in getattr(b_, 'pve_taken', [])):
+        return
+    n_ = FALLS[0].of_nothing(at)
+    say('brains: bot %d died at (%.0f, %.0f, %.0f) of nothing that could be seen: ways go round that place now%s' % (
+        b_.i, *at[:3], f', and nobody steps in ({n_} have died there)' if n_ >= FALLS[0].SURE else ''))
+
+
+def now_fell(i, died):
+    return abs(FELL.get(i, -99.0) - died) < 3.0
+
+
+FELL = {}                  # bot -> when it fell to its death
+
+
+def killer_line(b_, at, died):
+    """Who dealt the last hits before a death, a moment after it (one shot that kills is read after the body is gone), known enemy or not: how much, from
+    where, and how far above it. (The user saw them killed by something invisible, "like a laser from the sky".)"""
+    last_ = [h_ for h_ in getattr(b_, 'pve_taken', []) if -5.0 < h_[0] - died < 2.0][-3:]
+    if not last_:
+        return f'brains: killer: bot {b_.i}: no hit came in, before or after'
+    out_ = []
+    for t_, dmg_, left_, by_, from_ in last_:
+        kind_ = next((e_.get('type') for e_ in ENEMIES.values() if e_.get('th') == by_ and by_), None)
+        far_ = f', {math.dist(from_[:2], at[:2]):.0f} m off and {from_[2] - at[2]:+.0f} m up at ({from_[0]:.0f}, {from_[1]:.0f}, {from_[2]:.0f})' if from_ and at else ', nobody knows where'
+        out_.append(f'{dmg_:.0f} damage {t_ - died:+.1f} s by {by_:#x} ({kind_ or "no enemy on the list"}){far_}')
+    return f'brains: killer: bot {b_.i}: ' + '; '.join(out_)
+
+
+def death_line(b_, at, mates, now):
+    """One line per death: how it stood when it died, for the next look at why."""
+    hits_ = [h_ for h_ in getattr(b_, 'pve_taken', []) if now - h_[0] < 5.0]
+    said_ = 'no hit read'
+    if hits_:
+        left_ = 'health not read' if hits_[-1][2] is None else f'{hits_[-1][2]:.0f} of {b_.full_health:.0f} left'
+        said_ = f'{len(hits_)} hits {sum(h_[1] for h_ in hits_):.0f} damage in 5 s, {left_} after the last {now - hits_[-1][0]:.1f} s ago'
+    near_ = sorted(math.dist(e_['pos'][:2], at[:2]) for e_ in ENEMIES.values() if e_.get('pos')) if at else []
+    see_ = sum(1 for k_, v_ in b_.los_seen.items() if k_ in ENEMIES and v_[0] != 0 and now - v_[1] < 1.0)
+    tr_ = b_.trail[-15:]
+    v_ = math.dist(tr_[0][1], tr_[-1][1]) / (tr_[-1][0] - tr_[0][0]) if len(tr_) > 1 and tr_[-1][0] > tr_[0][0] else 0.0
+    where_ = ' at (%.0f, %.0f, %.0f)' % tuple(at[:3]) if at else ''
+    want_ = f' ({b_.goal})' if getattr(b_, 'goal', None) is not None else ''
+    return (f'brains: death: bot {b_.i}{where_}{want_} in {b_.state} for {now - (b_.state_since or now):.1f} s, {said_}; {see_} saw it, {sum(1 for d_ in near_ if d_ < 25.0)} enemies in 25 m, '
+            f'nearest {f"{near_[0]:.0f} m" if near_ else "-"}, {mates} friends in 20 m; {v_:.1f} m/s, magazine {getattr(b_, "_mag_prev", None)}'
+            f'{", reloading" if now < b_.reload_until else ""}')
 
 
 def who_shot(brains, eid, now, window=0.6):
@@ -5969,7 +6813,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     except (OSError, ValueError):
         memory = {}
     aim_again(memory)
-    act = actions.Actions(game, bots)
+    act = LIVE[0] = actions.Actions(game, bots)
     los_map, pent, pent_t, los_stat = [], {}, [0.0], [0, 0]
     brains = [Brain(game, i, act, memory.setdefault(str(i), {})) for i in bots]
     BOT_ORDER[:] = list(bots)
@@ -5999,6 +6843,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 f'{" (your place)" if k0_ is not None else ""}')
         except OSError:
             pass
+    FALLS[0] = edges.Falls(os.path.join(HERE, f'falls-{MAP_KEY}.json'))
     BRAINS[:] = brains                      # 16 Dec 10:30: teammates' state for target choice (cover a revive)
     # (BOT-DESIGN.md layer 2): the teacher watches every bot on a strike route (teacher.py)
     global TEACHER
@@ -6147,9 +6992,13 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     def apply_teams():
         if not game_teams:
             return
+        try:
+            YOUR_BYTE[0] = game.p.u(firetest.body_team_slot(game, 0), 'B')
+        except Exception:  # noqa: BLE001 (you are down)
+            pass
         for b_ in brains:
             try:
-                t_ = GAME_TEAM.get(team_of(b_.i), team_of(b_.i))
+                t_ = game_team(team_of(b_.i), YOUR_BYTE[0])
                 if FOLLOW:   # 06:00 strike: YOUR own team byte here (not 0 as in Crucible: team 0 showed as enemies)
                     t_ = game.p.u(firetest.body_team_slot(game, 0), 'B')
                 if firetest.set_body_team(game, b_.i, t_):
@@ -6294,6 +7143,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             except Exception:  # noqa: BLE001
                 pass
             return
+    mind_start(say)
     say(f'brains: eboot base {game.base:#x} (a crash rip minus this = the eboot offset)')
     if SPARE_YOU:
         say('brains: CB_SPARE_YOU: you are left out of the bots\' targets (unattended run)')     # 04:05: crashes need it
@@ -6345,7 +7195,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             except Exception:  # noqa: BLE001
                 pass
     kills_by = {}
-    you_fired = [0.0]
+    you_fired = YOU_FIRED
+    you_fired[0] = 0.0
     p0_state = [None]
     act_seen = {}
     ammo_log = []
@@ -6357,7 +7208,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     ammo_cache, last_refill = {}, 0.0      # bot -> (unit handle, ammo slots); refilled every 3 s (08:59: they ran dry)
     import firetest
     ctl = os.path.join(HERE, 'brain-control.txt')     # write 'stop' into it to end a run early
-    _state_check = [0.0, None]
+    _state_check = [0.0, None, _game_log()[2]]
     _drops, _teardown = [], [0.0]
     try:
         if not JOINED_EARLY[0]:
@@ -6385,7 +7236,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 # them then made salt-less bodies (handle 0xN), which crashed the game before. Stop the brains.
                 if now >= _state_check[0]:
                     _state_check[0] = now + 2.0
-                    st_ = _game_state()
+                    st_, _, loads_ = _game_log()
+                    if loads_ != _state_check[2]:
+                        say('brains: you left the map, and are in another (or back): brains stop')
+                        break
                     if st_ is not None and st_ != 'activity:in_world':
                         if _state_check[1] is None:
                             _state_check[1] = now
@@ -6508,11 +7362,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             # the nearest bot
             # now does the armed use with you playing too (bot_use: it walks to the recorded spot, holds, and reports
             # its use to the script runner). Your Guardian is never sent (use_interaction) while you play.
-            if STRIKE_ROUTE and script_use_waiting() and (not WITH_YOU[0] or os.environ.get('CB_BOT_USES', '1') == '1'):
+            if (STRIKE_ROUTE or MIND[0] is not None) and script_use_waiting() and (not WITH_YOU[0] or os.environ.get('CB_BOT_USES', '1') == '1'):
                 if not WITH_YOU[0]:
                     use_interaction(say)
                 bot_use(say, brains, now)
-            elif STRIKE_ROUTE and USE_JOB.get('bot') is not None:
+            elif USE_JOB.get('bot') is not None:
                 USE_JOB.update(bot=None, held=0.0)
             if RAID is not None:
                 try:
@@ -6634,6 +7488,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     for b_ in brains:
                         if team_of(b_.i) != team_of(j) and now - b_.fired_at.get(j, 0) < 2.0:
                             learner.kill(b_.i)
+                            if b_.who:
+                                b_.who.kill(now)
                             kills_by[b_.i] = kills_by.get(b_.i, 0) + 1
                             say(f'brains: player {j} down; credit bot {b_.i}')
                             TRADE[team_of(j)] = (b_.i, now)      # 16 Dec 10:35 (B13 trading): who just killed a teammate
@@ -6649,7 +7505,19 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             match_report(max(hit_)[1], [INC_KILL], say)
                     for b_ in brains:
                         if b_.i == j:
+                            if b_.who:
+                                b_.who.death(now)
                             learner.end(b_, now, True, say)
+                            if PVE:
+                                at_ = last_pose.get(j)
+                                say(death_line(b_, at_, sum(1 for k_, p_ in poses.items() if at_ and k_ != j and p_ is not None and team_of(k_) == b_.team
+                                                            and math.dist(p_[:2], at_[:2]) < 20.0), now))
+                                b_.died, b_.died_at = (now, at_), now
+            for b_ in brains:
+                if getattr(b_, 'died', None) and now - b_.died[0] > 1.5:
+                    say(killer_line(b_, b_.died[1], b_.died[0]))
+                    place_that_kills(b_, sum(1 for o_ in brains if getattr(o_, 'died_at', -99.0) > b_.died[0] - 1.0), len(brains), say)
+                    b_.died = None
             for b_ in brains:                 # what the game really holds in each bot's action (diagnostic)
                 try:
                     a_ = game.p.read(game.base + actions.UPDATE + 0x20 + b_.i * 0xE0, 0xE0)
@@ -6671,6 +7539,9 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     snap = game.snapshot()
                 except Exception:  # noqa: BLE001
                     snap = {'unavailable': 'error'}
+                if act.hand is not None and now - getattr(run_team, '_tuned', 0) > 2.0:
+                    run_team._tuned = now
+                    act.hand.tune(now)
                 if now - getattr(run_team, '_pve_diag', 0) > 20:
                     run_team._pve_diag = now
                     say(f"brains: PVE squad reader: {snap.get('unavailable') or str(len(snap.get('targets', []))) + ' targets'}; "
@@ -6994,7 +7865,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             if COACH is not None:
                                 COACH.on_damage(bb.i, dmg_, now)
                             continue
-                    elif tag == 2 and pending:
+                    if tag == 2 and PVE:
+                        eh_ = enemy_hit_on(u_, f_, pending, dmg_, biped_of, poses)
+                        if eh_ is not None and by_index.get(eh_[0]) is not None:
+                            hit_taken(by_index[eh_[0]], eh_, u_[0x7C // 4], now, f_[4:7], poses.get(eh_[0]))
+                    if tag == 2 and pending:
                         victim, hpos, crit = pending
                         attacker = biped_of.get(u_[0x7C // 4])
                         pending = None
@@ -7066,6 +7941,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         vb_ = by_index.get(victim)
                         if vb_ is not None:
                             vb_.hurt_by = (attacker, time.time())   # 14 Dec 17:40 lock-on: shoot back at who hit you
+                            if poses.get(attacker) is not None and poses.get(victim) is not None:
+                                vb_.hit_from(now, poses[victim], poses[attacker])
                         if vb_ is not None and dmg_ > 0:
                             vb_.dmg_taken.append((now, dmg_))
                             del vb_.dmg_taken[:-50]
@@ -7155,6 +8032,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     dead_since.setdefault(b.i, now)
                     continue
                 if alive:
+                    if FALLS[0] is not None:
+                        FALLS[0].see(b.i, now, alive[0])
                     if b.i in dead_since:
                         say(f'brains: bot {b.i} has a body again after {now - dead_since[b.i]:.1f} s')
                     if b.i in BOT_DOWN and not BOT_DOWN[b.i].get('done'):
@@ -7241,6 +8120,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         if STRIKE_ROUTE and poses.get(0) is not None and math.dist(p0_[:2], poses[0][:2]) > 60.0:
                             p0_ = poses.get(0)
                             SC['respawn_at_you'] = SC.get('respawn_at_you', 0) + 1
+                        # a stranger: somewhere else, not beside you. And anybody, while you stand off the map (on the ledge you land on
+                        # with a patrol they walked straight off the cliff): on the floor nearest to it
+                        if b.i in ERRANDS or poses.get(0) and not STRIKE_ROUTE and isinstance(NAV, GameNav) and not NAV.nm.locate_all(*poses[0][:3], 3.0, 1):
+                            p0_ = ERRANDS[b.i].back(now, poses.get(0)) if b.i in ERRANDS else poses.get(0) and errand_spot(poses[0], 60.0)
                         if RAID is not None and p0_ is not None:
                             p0_ = RAID.comes_back(b.i, p0_)            # out there, when it has to open the way home
                         if p0_ is None or NAV is None or not hasattr(NAV, 'near_spot'):
@@ -7334,6 +8217,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 res_ = act.los_results(len(los_map))
                 for (bb_, tid_), r_ in zip(los_map, res_):
                     bb_.los_seen[tid_] = (r_, now)
+                    if r_:
+                        SPOTTED[FIRETEAM.get(bb_.i, 0), tid_] = now
                     if r_ and bb_.target and bb_.target[0] == tid_:
                         bb_.seen_t = now                # 17:40: when this bot last saw its target
                     los_stat[r_ and 1 or 0] += 1
@@ -7379,7 +8264,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     if PVE and mp_ is not None and ENEMIES:
                         tid0_ = b_.target[0] if b_.target else None
                         near_ = sorted((k_ for k_, e_ in ENEMIES.items() if e_.get('pos') and e_.get('th') and k_ != tid0_),
-                                       key=lambda k_: math.dist(mp_[:2], ENEMIES[k_]['pos'][:2]))[:2]
+                                       key=lambda k_: math.dist(mp_[:2], ENEMIES[k_]['pos'][:2]))
+                        if b_.careful() and len(near_) > 2:      # the nearest, and all others by turns: one in plain sight further off was never found
+                            b_.los_n = getattr(b_, 'los_n', 0) + 1
+                            near_ = [near_[0], near_[1 + b_.los_n % (len(near_) - 1)]]
+                        near_ = near_[:2]
                         # in the raid the ones its job ranks first, not the nearest (a Hobgoblin on a ledge 50 m off
                         # was its target, found hidden, dropped, forgotten a second later and its target again), and the Templar
                         # while he only shoots
@@ -7430,6 +8319,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     TEACHER.errors += 1
                     if TEACHER.errors <= 3:
                         say(f'brains: TEACHER error: {e_!r}')
+            mind_tick(brains, now, say)
             for b in brains:
                 if CONTROL is not None:
                     OBJECTIVE = CONTROL.goal(b.i)        # each bot's own zone for its step (None: fight as usual)
@@ -7478,6 +8368,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         ps = [s['pos'] for s in log if s.get('bot') == b and 'pos' in s]
         if len(ps) > 1:
             moved[b] = round(sum(math.dist(ps[n][:2], ps[n + 1][:2]) for n in range(len(ps) - 1)), 1)
+    if MIND[0] is not None:
+        say(f'mind: changes of goal per bot {MIND[0].changes}, enemies left alone {SC.get("mind_skip", 0)} times')
     say(f'brains: game-team writes per bot {team_writes}')
     for b_ in brains:
         learner.end(b_, time.time(), False, say)
@@ -7544,7 +8436,15 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         say(f'brains: ENEMY crit height per type (median, n): ' + str({k_: (round(enemy_head(k_), 2), len(v_)) for k_, v_ in ENEMY_CRIT.items()}))
         say(f'brains: WEAPON per kind of enemy and range (slot: shots, hits, damage per s of trigger): {WEAP.table()}'); say(f'brains: AIM HEIGHT per kind (m over the part: shots, damage a shot): {AIMZ.table()}')
         say(f'brains: WEAK SPOT per enemy (where from its body part; critical hits of all): {WEAK.table()}')
+        say(f"brains: hits taken from enemies, by how they were read: {PVE_HITS}; fell back {SC.get('fall_backs', 0)} times, "
+            f"stood instead of walking in {SC.get('pve_stands', 0)} steps; careful {'on' if PVE_CARE else 'off'}")
         say(f"brains: hits on enemies {SC.get('pve_hits', 0)}, critical {SC.get('pve_crits', 0)} = {100 * SC.get('pve_crits', 0) / max(1, SC.get('pve_hits', 0)):.0f} %")
+    for b_ in brains:
+        if b_.who:
+            r_ = sorted(SC.get('person_react', {}).get(b_.i, []))
+            h_ = sum(getattr(b_, 'hits_by_slot', {}).values())
+            say(f'people: bot {b_.i} team {b_.team} {b_.who}: {b_.who.kills} kills, {b_.who.deaths} deaths, hit with {h_} of {b_.real_shots} real shots, '
+                f'reaction {_med(r_)} s over {len(r_)} sights ({r_[:1]} to {r_[-1:]}), mood {b_.who.mood:+.2f}')
     rs_ = sum(b_.real_shots for b_ in brains); hs_ = sum(v_[0] for v_ in hit_stats.values())
     say(f'brains: hits on YOU (player 0) per bot: {HIT_YOU}')
     say(f'brains: explore {EXPLORE}: frontier goals {SC.get("frontiers", 0)}; wall-hug re-goals {SC.get("wall_hugs", 0)}')

@@ -57,6 +57,7 @@ use tracing::{info, warn};
 mod discord_status; // D1_DISCORD_STATUS_FILE: sign-on / orbit for the emulator's Discord presence
 mod character_user_data; // D1_CHARACTER_USER_DATA: investment 702's character data (seen items), kept and served in the profile
 mod account_user_data; // D1_ACCOUNT_USER_DATA: investment 701's account data, kept and served back
+mod messages_seen; // D1_MESSAGES_SEEN: the game's one-time messages (user data), and the user data put into a sign-in
 mod oracle_proc; // D1_ORACLE_SERVE: one long-running d1-oracle instead of a process per call
 mod perks; // native Rust perk, subclass ability, and derived armor stat derivation
 mod custom_items; // D1_CUSTOM_ITEMS: models, colours and perks a player gave single items
@@ -86,6 +87,7 @@ mod vendors;
 mod social_hooks;
 mod age_of_triumph; // D1_AOT_STUB: logs the record-book progression rows (Age of Triumph is data only)
 mod bot_cards; // what the other games are told of a bot in the fireteam: its look, gear and name
+mod bot_friends; // D1_BOT_FRIENDS: the bots in the roster of the one player of a server on this PC
 mod chat; // D1_CHAT: the chat mod's server side (needs D1_MP=1)
 mod mp; // MP(H): multiplayer services, D1_MP=1
 mod players; // stream O3: which player each connection and op is for (D1_MP=1)
@@ -1301,7 +1303,8 @@ async fn deliver_pushes(
     // Another player's gear or activity changed: the games that follow its card get the new one.
     while let Some((family, account, version)) = players::take_due_card() {
         // A player who signed off still has a roster card to send, without an activity.
-        let Some(owner) = players::of_account(account).or_else(|| players::signed_off(account).filter(|_| family == 2)) else { continue };
+        let friend = bot_friends::is_friend(account).then(players::primary);
+        let Some(owner) = players::of_account(account).or_else(|| players::signed_off(account).filter(|_| family == 2)).or(friend) else { continue };
         let Some(b) = card_delta(family, account, owner, version) else { continue };
         match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, *server_seq, &b) {
             Ok(push) => {
@@ -1322,7 +1325,11 @@ async fn deliver_pushes(
 /// `owner`'s stored card (peer 0/1 or roster 2/1) as a delta for a game that follows it.
 fn card_delta(family: u8, account: u64, owner: player_store::Identity, version: u32) -> Option<Vec<u8>> {
     let &(_, instance) = ROSTER_INSTANCE_TYPES.iter().find(|&&(k, _)| k == (family.into(), 1))?;
-    let cards = if players::is_off(account) { off_cards(owner) } else { players::run_as(Some(owner), player_store::roster_cards) };
+    let cards = match bot_friends::cards(account) {
+        Some(cards) => Some(cards),
+        None if players::is_off(account) => off_cards(owner),
+        None => players::run_as(Some(owner), player_store::roster_cards),
+    };
     let (key, card) = cards?.into_iter().find_map(|(name, card)| {
         let key = name.strip_prefix(&format!("f{family}t1-"))?.strip_suffix(".bin")?;
         Some((u64::from_str_radix(key, 16).ok()?, card))
@@ -2342,9 +2349,13 @@ fn build_family_body_sel(family: u32, acct: u64, chr: u64, probe: &str, select: 
         warn!("      ⭐⭐ QUEUEZ family 4: account with **0** characters and **NO PROFILE OBJECT** \
                (account+0x08 count = 0, account+0x68 ABSENT) - this is what makes the client run \
                character CREATION *and stay in it*");
-        return d1_bap::queuez_family4_account_only_body(acct);
+        return messages_seen::serve(d1_bap::queuez_family4_account_only_body(acct));
     }
-    let full = build_family_body_inner(family, acct, chr, probe);
+    let mut full = build_family_body_inner(family, acct, chr, probe);
+    // `D1_ACCOUNT_RSAT` is a verbatim payload.
+    if family == d1_bap::QUEUEZ_FAMILY_ACCOUNT && std::env::var("D1_ACCOUNT_RSAT").is_err() {
+        full = messages_seen::serve(full);
+    }
     // ⭐ D1_CHARACTER_SELECT: the sign-in delivery of a returning account withholds the profile
     // (see `SelectState`). Everything sign-in delivers goes through here, so this is the one gate.
     match select {
@@ -2619,8 +2630,7 @@ fn build_family_body_inner(family: u32, acct: u64, chr: u64, probe: &str) -> Vec
                                                                                 // file cannot follow.
                                                                                 let account = player_store::view(|s| s.record.account.payload.clone())
                                                                                     .unwrap_or_else(|| std::env::var("D1_ACCOUNT_FILE").ok().and_then(|p| std::fs::read(&p).ok()))
-                                                                                    .filter(|_| prof != 0)
-                                                                                    .map(account_user_data::serve); // D1_ACCOUNT_USER_DATA
+                                                                                    .filter(|_| prof != 0);
                                                                                 match account {
                                                                                     Some(a) => {
                                                                                         warn!("      ⭐ account from {} ({} B, oracle-encoded full object)",
@@ -2629,14 +2639,12 @@ fn build_family_body_inner(family: u32, acct: u64, chr: u64, probe: &str) -> Vec
                                                                                             acct, prof, &a, &raw, unlocks.as_deref(), &extras)
                                                                                     }
                                                                                     None => {
-                                                                                        account_user_data::note_unserved("the sign-in without a stored or D1_ACCOUNT_FILE account payload");
                                                                                         d1_bap::queuez_family4_baseline_body_raw_profile_with_unlocks(
                                                                                             acct, chars, prof, &raw, unlocks.as_deref(), &extras)
                                                                                     }
                                                                                 }
                                                                             }
                                                                             None => {
-                                                                                account_user_data::note_unserved("the sign-in without a profile payload");
                                                                                 d1_bap::queuez_family4_baseline_body_with_unlocks(
                                                                                     acct, chars, prof, dest, unlocks.as_deref(), &extras)
                                                                             }
@@ -2958,13 +2966,22 @@ fn without_emblem((name, payload): (String, Vec<u8>)) -> (String, Vec<u8>) {
     }
 }
 
+/// Whether a family rooted at `root` is not the player's (`own`) but somebody else's: another player's, or a bot's.
+fn anothers_card(root: u64, own: u64) -> bool {
+    players::of_account(root).is_some_and(|o| o.account != own) || bot_cards::bot_of(root).is_some()
+}
+
 /// The cards served for `root_soid`'s roster: its own, on or off ([`offline_cards`]).
 fn roster_cards_of(root_soid: u64) -> Option<Vec<(String, Vec<u8>)>> {
+    if let Some(cards) = bot_friends::cards(root_soid) {
+        return Some(cards);
+    }
     match players::of_account(root_soid) {
         Some(owner) => players::run_as(Some(owner), player_store::roster_cards),
         // A bot that plays along wears what the server's own player wears, under its own keys and name.
         None => match bot_cards::bot_of(root_soid).filter(|_| std::env::var("D1_BOT_CARDS").is_ok_and(|v| v.trim() == "1")) {
-            Some(n) => players::run_as(Some(players::primary()), player_store::roster_cards).and_then(|c| bot_cards::cards(n, &c)),
+            Some(n) => players::run_as(Some(players::primary()), player_store::roster_cards)
+                .and_then(|c| bot_cards::cards(n, &bot_cards::Look::numbered(n), &c)),
             None if players::is_off(root_soid) => offline_cards(root_soid),
             None => player_store::roster_cards(),
         },
@@ -3234,7 +3251,7 @@ fn details_enabled() -> bool {
 /// Only for a player who is on: one who is off is in no activity.
 fn details_family_body(root: u64) -> Option<Vec<u8>> {
     let own = root == env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
-    if !own && players::of_account(root).is_none() {
+    if !own && players::of_account(root).is_none() && !bot_friends::doing(root).is_some_and(|f| f.online) {
         return None;
     }
     let object = [root.to_le_bytes(), card_key(&roster_cards_of(root)?)?.to_le_bytes()].concat();
@@ -3496,6 +3513,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_ROSTER_CARDS_PROFILE_SOID", "<unset>", "1 = serve the roster cards (peer view 0/1, roster card 2/1) under the character's profile SOID, with the contacts linked to it, and push an equip's peer card under it too. The character screen's nameplate looked the peer view up by the profile SOID and found nothing under the fixtures' link key. Based on one observation (10 Dec), unverified in game. Needs D1_EBOOT and the player store. Unset/0 = cards as stored, as before"),
     ("D1_CHARACTER_USER_DATA", "<unset>", "1 = keep the character user data the client saves with investment 702 (what the inventory remembers, such as the items already looked at; player store) and write it into the profile's field [7] at sign-in. Needs D1_EBOOT and the player store. Unset/0 = off, as before"),
     ("D1_ACCOUNT_USER_DATA", "<unset>", "1 = keep the account user data the client saves with investment 701 (the Settings choices; player store, else session memory per account) and serve it back in the account's field [5] at sign-in and on account pushes. Needs D1_EBOOT. Unset/0 = off, as before"),
+    ("D1_MESSAGES_SEEN", "<unset>", "1 = a Guardian signs on with the game's one-time messages already seen: the row of windows on the first arrival in orbit and the vendor banners (Eververse, Silver Dust) in orbit and the Tower (ps4/fixtures/56578/progression/one-time-messages.tsv: every window, and the banners shown on arriving). Sets their \"seen\" bits in the user data of the account and the profile at sign-in, nothing else: no unlock flag and no progress. The client saves them with its own (701, 702), so they stay seen. Needs D1_EBOOT. Unset/0 = off: each message is shown, and comes once with D1_ACCOUNT_USER_DATA and D1_CHARACTER_USER_DATA"),
     ("D1_ORBIT_DESTINATION", "2468353467", "last_orbited_destination; 0 = unset"),
     ("D1_PUSH_CHARACTER", "1", "push the character family at the trigger"),
     ("D1_PUSH_AT", "relay", "push trigger: relay | investment | echo"),
@@ -3561,6 +3579,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_ROSTER_ACTIVITY", "0", "MP(H): 1 = a player's roster card names the activity it is in, and the server answers its friends' Player Details page, which shows it"),
     ("D1_MP_FRIENDS", "<unset>", "MP(H): TSV of accepted friend pairs (name<TAB>name) the in-game roster lists; unset = every player of the set"),
     ("D1_BOT_CARDS", "0", "1 = answer for the accounts of fireteam bots (the lab's together.py) with the cards of the server's own player, named Bot N"),
+    ("D1_BOT_FRIENDS", "<unset>", "JSON file the lab's friends.py writes: with D1_MP=1, the friends nobody plays whom it lists are in the roster of this server's one player, and can be invited. Refused unless every address of the server is this machine's loopback; gone when a second player comes"),
     ("D1_CHAT", "0", "1 (with D1_MP): the chat mod's channels, commands and moderation; needs shadnet-server --mod-forward; chat.rs"),
     ("D1_CHAT_BIND", "<unset>", "with D1_CHAT: the loopback UDP address shadnet-server's --mod-forward sends to"),
     ("D1_CHAT_VOUCHED", "0", "with D1_CHAT: 1 = only connections the relay vouches for may chat (set for the hosted shared sets)"),
@@ -3894,13 +3913,14 @@ fn run_controls() -> usize {
     check("P1a empty-roster family 4: NO family-4/type-1 profile object", !has_profile,
           format!("[{} bytes, 0x{:08x} {}]", f4.len(), d1_bap::profile_instance_type(),
                   if has_profile { "PRESENT" } else { "absent" }));
-    // The account payload's field 3 must be ABSENT, not zero. 93 bits -> 12 bytes; the
-    // present-with-value form is 157 bits -> 20 bytes and is indistinguishable at `+0x68` once
-    // decoded, which is precisely why the length is the thing to assert here and the DECODE is
-    // asserted out of process by `d1-oracle object --tag 0x808018c7 --decode`.
-    let paylen = f4.get(37..41).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
-    check("P1a account payload is the field-3-ABSENT form (12 B, 93 bits)", paylen == Some(12),
-          format!("[payload {paylen:?} B; the present-with-zero form would be 20]"));
+    // The account payload's field 3 must be ABSENT, not zero: the two are indistinguishable at `+0x68`
+    // once decoded, so look at the wire. Its first nine bytes are fields 0 to 3 (the SOID, an empty list,
+    // no field 2), and field 3's presence bit is the last one. Later fields may follow (the user data).
+    // The DECODE is asserted out of process by `d1-oracle object --tag 0x808018c7 --decode`.
+    let head = f4.get(41..50);
+    check("P1a account payload is the field-3-ABSENT form",
+          head == d1_bap::account_rsat_no_profile(acct, &[]).get(..9) && head != d1_bap::account_rsat(acct, &[], 0).get(..9),
+          format!("[{head:02x?}; the present-with-zero form ends in an odd byte]"));
     // ⭐ THE INVERSION, run rather than promised: the builder we replaced is still reachable and
     // still emits the profile, so this control can be SEEN to discriminate.
     let old = d1_bap::queuez_family4_baseline_body_with_unlocks(
@@ -4295,6 +4315,9 @@ async fn main() -> Result<()> {
     let mut tasks = Vec::new();
 
     let mut http_addrs: Vec<SocketAddr> = args.webapi_bind.into_iter().collect();
+    // A `--bind` that is no address counts as one that others reach.
+    let own: std::net::IpAddr = args.bind.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+    bot_friends::start(&http_addrs.iter().map(SocketAddr::ip).chain([own]).collect::<Vec<_>>());
     for p in args.http_ports.split(',').filter(|s| !s.is_empty()) {
         let port: u16 = p.trim().parse().with_context(|| format!("bad port {p}"))?;
         http_addrs.push(format!("{}:{port}", args.bind).parse()?);
@@ -6058,7 +6081,7 @@ async fn main() -> Result<()> {
                                                                     }
                                                                 };
                                                                 // Another player's cards are not a baseline of this one's.
-                                                                if !players::of_account(root).is_some_and(|o| o.account != acct) {
+                                                                if !anothers_card(root, acct) {
                                                                     reset_loadout_version(class as u32);
                                                                 }
                                                                 if matches!(class, 0 | 2) {

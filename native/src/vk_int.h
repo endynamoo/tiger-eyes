@@ -85,6 +85,8 @@ int d1vk_min_lod(void);  // shaders can clamp a sample's LOD (shaderResourceMinL
 int d1vk_dual_src_blend(void);  // the dualSrcBlend device feature is on
 int d1vk_vs_features(void);      // GCN_VS_*: what vertex shaders may output besides position and parameters
 int d1vk_storage_write(void);    // D1_COMPUTE=1 and shaderStorageImageWriteWithoutFormat
+int d1vk_multiview(void);        // D1_VR=3: one draw can make two pictures, with geometry shaders too
+int d1_draw_display_eyes(u64 addr);
 int d1vk_feedback_loop(void);    // D1_FEEDBACK_LOOP=1 and VK_EXT_attachment_feedback_loop_layout
 // a switch that is off unless set: unset, empty and 0 are off
 static inline int d1_switch(const char* name) {

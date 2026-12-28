@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -52,6 +53,55 @@ class Watcher(unittest.TestCase):
                 sleep.assert_called_once_with(5.0)
                 self.assertIn(str(wrong), self.log.read_text(encoding='utf-8'))
 
+    def helper(self, name, code):
+        (self.folder / name).write_text(code, encoding='utf-8')
+
+    def test_a_helper_that_takes_too_long_does_not_stop_the_bots(self):
+        self.helper('slow.py', 'import time; time.sleep(60)')
+        with mock.patch.object(matchbots, 'MOD', str(self.folder)):
+            rc, said = matchbots.py('slow.py', timeout=0.5)
+        self.assertIsNone(rc)
+        self.assertIn('slow.py took longer than', said)
+
+    def match(self, world='pvp_x'):
+        """ensure_mesh as at the start of a match: what it said."""
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(matchbots, 'MOD', str(self.folder)):
+            matchbots.ensure_mesh(world, world)
+        return out.getvalue()
+
+    def test_a_map_that_takes_too_long_goes_on_beside_the_match(self):
+        self.helper('navmaps.py', "import pathlib, sys, time\nh = pathlib.Path(__file__).parent\nwhile not (h / 'go').exists(): time.sleep(0.05)\n"
+                                  "(h / f'navmesh-{sys.argv[2]}.json').write_text('{}')")
+        with mock.patch.object(matchbots, 'MAP_WAIT_S', 0.5), mock.patch.object(matchbots, 'py') as scan:
+            self.assertIn('for the next match', self.match())
+        self.assertFalse(scan.called, 'nor is the memory looked through for minutes')
+        mesh = self.folder / 'navmesh-pvp_x.json'
+        self.assertFalse(mesh.exists())
+        (self.folder / 'go').touch()
+        end = time.monotonic() + 20
+        while not mesh.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertTrue(mesh.exists(), 'it was not ended')
+        self.assertEqual(self.match(), '', 'the next match has it')
+        for _ in range(100):                                       # (its last output goes to a file in the folder)
+            try:
+                (self.folder / 'navmaps.txt').unlink()
+                break
+            except PermissionError:
+                time.sleep(0.05)
+
+    def test_a_map_that_is_there_or_says_what_it_is(self):
+        self.helper('navmaps.py', "import pathlib, sys\n(pathlib.Path(__file__).parent / f'navmesh-{sys.argv[2]}.json').write_text('{}')\nprint('one\\n5 pieces of floor')")
+        self.assertIn('walking map: 5 pieces of floor', self.match())
+
+    def test_a_scan_that_took_too_long_is_not_made_again(self):
+        ran = []
+        with mock.patch.object(matchbots, 'py_beside', return_value=(1, 'none')), \
+                mock.patch.object(matchbots, 'py', side_effect=lambda *a, **k: (ran.append(a[0]), (None, 'navscan.py took longer than 600 s'))[1]):
+            self.match()
+            self.match()
+        self.assertEqual(ran, ['navscan.py'])
+
     def test_it_does_not_start_over_against_a_newer_watcher(self):
         def goes_wrong():
             Path(matchbots.WATCHER_FILE).write_text('1', encoding='utf-8')
@@ -69,7 +119,8 @@ class Watcher(unittest.TestCase):
             runs.append(subprocess.Popen([sys.executable, str(folder / 'brainsrun.py')], **matchbots.NO_WINDOW))
             self.addCleanup(runs[-1].wait)
             self.addCleanup(runs[-1].kill)
-        got = matchbots.older_runs()
+        with mock.patch.object(matchbots.guest, 'find', return_value=None):       # (a game that runs while you test is older than these)
+            got = matchbots.older_runs()
         self.assertIn(runs[0].pid, got)
         self.assertNotIn(runs[1].pid, got)
 

@@ -9,6 +9,9 @@
 //     next left frame gets it. That needs interpolation (d1interp.c), which draws frames between the simulation's ticks.
 // The headset is only given whole pairs (d1xr.c), with the pose they were drawn for.
 //
+// D1_VR=3 needs neither: every frame is a pair. The game draws once, from the middle of the head, and the renderer makes
+// both eyes' pictures of the same draws (eyes.h, draw.c).
+//
 // Head and aim. The aim follows the head: the head's turn goes into the game's own look input (d1mouse.c), so the game's
 // camera, its crosshair and what is sent to the server agree. The picture doesn't wait for that. It is drawn from
 // where the head is now:
@@ -16,8 +19,13 @@
 // The bracket is where the stick has turned the body, and recoil. Pitch and roll are the head's alone, so nothing but the
 // player's own neck tilts the horizon. The aim's pitch settles back to the head's after recoil.
 //
-// A game unit is a metre: a Guardian's eyes are 1.6 above the ground and it walks 5.1 a second. Not checked in the game yet:
-// the projection matrix's place and layout. The matrix is tested before it is believed, and without it the game stays on the flat screen.
+// A game unit is a metre: a Guardian's eyes are 1.6 above the ground and it walks 5.1 a second.
+//
+// The gun. With a controller in the hand the aim is the hand's (d1vrgun.c): the game's camera and its look go on following the
+// head as above, and the first-person model is drawn at the hand instead of before the face.
+//
+// Not checked in the game yet: the projection matrix's place and layout. The matrix is tested before it is believed, and
+// without it the game stays on the flat screen.
 #include "d1vr.h"
 #include "d1vrroom.h"
 
@@ -37,7 +45,8 @@ static const float k_to_eye = 0.2f;             // seconds: about as long as the
 static const u64 k_pair_ns = 250000000ull;      // a right eye later than this starts a new pair
 static const u64 k_away_ns = 1000000000ull;     // no stereo for this long: the player may be sitting elsewhere by now
 
-enum { PAIRS = 8, FRAMES = 16 };
+enum { PAIRS = 8, FRAMES = 16, FLAT_FRAMES = 4 };  // FLAT_FRAMES: more than the renderer can be behind the game's camera
+enum { SCALE, MAX_FOV, TURN, LEAN, SNAP, GUN_PITCH, MUZZLE, GUN_AHEAD, GUN_LEFT, GUN_UP, SIGHT, KNOBS };
 typedef struct {
     u32 id;
     D1VrHead head;
@@ -46,6 +55,11 @@ typedef struct {
     float tan[2][4];      // per eye, the picture's edges as drawn (as in D1VrHead); all 0: its projection made no sense
     int cut[2];           // d1_vr_frustum gave that eye's view its own edges
     float at_eye;         // 0 to 1: the weapon's way from the middle of the head to the aiming eye
+    int armed;            // the gun is drawn at the hand:
+    D1VrPose hand;        // the way it points, OpenXR's axes
+    float kick;
+    int both;             // one frame for both eyes; mid: the edges it was drawn with, depth: how its matrices make depth
+    float mid[4], depth[2][2];
     u64 ns;
 } Pair;
 
@@ -66,18 +80,23 @@ static struct {
     u32 npacket, nrecord;
     u32 pairs, moved;     // for the log
     u64 log_ns;
+    float knob[KNOBS];
+    struct { int in_hand; float kick, far; u64 ns; } gun;  // d1_vr_gun's last word
+    float kick_shown;
+    struct { u32 slot, nodes; float pos[3]; } part[8];
+    int nparts, parts_said;
     int have_knobs, own_edges;
     int cut_said;
-    float knob[5];
+    u32 flat;             // frames since the last one drawn from the head
 } V;                      // under g_m
-static atomic_int g_ready, g_clock_ok, g_hold;
+static atomic_int g_ready, g_clock_ok, g_hold, g_both;
 static _Atomic(D1VrSource) g_source;
+static _Atomic(D1VrHandSource) g_hands;
 static float g_carry;     // the game's main thread only, as are the next two
 static float g_look_pitch;
-static int g_have_look;
+static int g_have_look, g_snapped;
 static atomic_uint g_game_pitch;
 
-enum { SCALE, MAX_FOV, TURN, LEAN, SIGHT };
 static float knob(int i) {  // under g_m
     if (!V.have_knobs) {
         V.knob[SCALE] = d1_vr_env("D1_VR_WORLD_SCALE", 1.0f, 0.05f, 20.0f);  // game units in a metre
@@ -87,6 +106,18 @@ static float knob(int i) {  // under g_m
         const char* e = getenv("D1_VR_FRUSTUM");  // both: straight ahead in the middle, wide enough for both eyes; eye: each eye's own
         V.own_edges = e && !strcmp(e, "eye");
         V.knob[SIGHT] = d1_vr_env("D1_VR_SIGHT_EYE", 2.0f, 0.0f, 2.0f);       // the eye that looks along the sights: 1 left, 2 right, 0 neither
+        V.knob[SNAP] = d1_vr_env("D1_VR_SNAP", 0.0f, 0.0f, 90.0f);            // degrees a push of the stick turns at once, from 15; 0: smooth
+        if (V.knob[SNAP] > 0 && V.knob[SNAP] < 15) {
+            d1_log("[vr] D1_VR_SNAP=%g is less than 15 degrees: turning is smooth", V.knob[SNAP]);
+            V.knob[SNAP] = 0;
+        }
+        V.knob[GUN_PITCH] = d1_vr_env("D1_VR_GUN_PITCH", 0.0f, -60.0f, 60.0f);  // the barrel over the controller's own pointing line, degrees
+        V.knob[MUZZLE] = d1_vr_env("D1_VR_MUZZLE", 0.3f, 0.0f, 1.5f);         // from the hand to the barrel's end, metres
+        // The point of the first-person model that lies in the hand, from the game's camera: metres ahead, left, up. A guess for a gun
+        // held at the hip; the log names the model's parts.
+        static const char* const name[3] = {"D1_VR_GUN_AHEAD", "D1_VR_GUN_LEFT", "D1_VR_GUN_UP"};
+        static const float def[3] = {0.32f, -0.13f, -0.14f};
+        for (int k = 0; k < 3; k++) V.knob[GUN_AHEAD + k] = d1_vr_env(name[k], def[k], -1.0f, 1.0f);
         V.have_knobs = 1;
     }
     return V.knob[i];
@@ -111,8 +142,19 @@ static u64 vr_now(void) {
 
 int d1_vr_wanted(void) {
     const char* e = getenv("D1_VR");
-    return e && !strcmp(e, "2");
+    return e && (!strcmp(e, "2") || !strcmp(e, "3"));
 }
+int d1_vr_both_wanted(void) {
+    const char* e = getenv("D1_VR");
+    return e && !strcmp(e, "3");
+}
+void d1_vr_both_eyes(int can, const char* why) {
+    if (!d1_vr_both_wanted()) return;
+    atomic_store(&g_both, can);
+    if (can) d1_log("[vr] both eyes are drawn in every frame (D1_VR=3)");
+    else d1_log("[vr] D1_VR=3 is not possible here (%s): the eyes take turns, as with D1_VR=2", why);
+}
+int d1_vr_both(void) { return atomic_load_explicit(&g_both, memory_order_relaxed); }
 // D1_VR_EYE=<width>x<height>: the size of an eye's picture, in the sixteens the game's tiled targets come in.
 int d1_vr_eye_size(u32* w, u32* h) {
     const char* e = getenv("D1_VR_EYE");
@@ -139,6 +181,14 @@ static int headset(D1VrHead* out) {
     return s && s(out);
 }
 int d1_vr_on(void) { return atomic_load_explicit(&g_ready, memory_order_relaxed); }
+void d1_vr_hand_source(D1VrHandSource hands) { atomic_store(&g_hands, hands); }
+static int gun_hand(D1VrPose* aim) {  // where the gun's hand points
+    D1VrHandSource s = atomic_load(&g_hands);
+    D1VrHands h;
+    if (!s || !s(&h) || !h.hand[h.gun].placed) return 0;
+    *aim = h.hand[h.gun].aim;
+    return 1;
+}
 
 // ---- axes ----
 static void to_game(const float v[3], float yaw, float out[3]) {  // OpenXR's axes to the game's, for a body turned by yaw
@@ -172,6 +222,18 @@ static void middle(const D1VrHead* h, D1VrPose* m) {
     len = sqrtf(len);
     for (int i = 0; i < 4; i++) m->q[i] = len > 1e-6f ? m->q[i] / len : i == 3;
     for (int i = 0; i < 3; i++) m->pos[i] = (h->eye[0].pos[i] + h->eye[1].pos[i]) * 0.5f;
+}
+void d1_vr_between(const D1VrPose* a, const D1VrPose* b, float t, D1VrPose* out) {
+    float dot = 0, len = 0, q[4], pos[3];
+    for (int i = 0; i < 4; i++) dot += a->q[i] * b->q[i];
+    for (int i = 0; i < 4; i++) {
+        q[i] = a->q[i] + ((dot < 0 ? -b->q[i] : b->q[i]) - a->q[i]) * t;
+        len += q[i] * q[i];
+    }
+    len = sqrtf(len);
+    for (int i = 0; i < 3; i++) pos[i] = a->pos[i] + (b->pos[i] - a->pos[i]) * t;
+    for (int i = 0; i < 4; i++) out->q[i] = len > 1e-6f ? q[i] / len : a->q[i];
+    memcpy(out->pos, pos, sizeof pos);
 }
 static float wrap(float a) {
     a = fmodf(a, 2 * k_pi);
@@ -213,25 +275,122 @@ void d1_vr_recenter(void) {
     V.have_base = 0;
     pthread_mutex_unlock(&g_m);
 }
+void d1_vr_recenter_at(const D1VrHead* h, D1VrPose* at) {
+    float yaw, pitch;
+    head_angles(h, &yaw, &pitch);
+    middle(h, at);
+    at->q[0] = at->q[2] = 0;
+    at->q[1] = sinf(yaw * 0.5f);
+    at->q[3] = cosf(yaw * 0.5f);
+    pthread_mutex_lock(&g_m);
+    to_game(at->pos, 0, V.org);
+    memcpy(V.last, V.org, sizeof V.last);
+    pthread_mutex_unlock(&g_m);
+}
 
 // Under g_m. The head's place from the game's camera. Turning with the stick must turn the world around the player, not
-// around the middle of the room, so the room is moved to keep the head where it was.
-static void head_place(const D1VrPose* mid, float base, int again, float lean[3]) {
+// around the middle of the room, so the room is moved to keep the head where it was. org and last: V's, or copies to only look.
+static void head_place(const D1VrPose* mid, float base, int start, float org[3], float last[3], float lean[3]) {
     float c[3], d[3];
     to_game(mid->pos, 0, c);
     if (V.have_base && base != V.base) {
         float a = V.base - base, s = sinf(a), k = cosf(a);
-        for (int i = 0; i < 2; i++) d[i] = V.last[i] - V.org[i];
-        V.org[0] = V.last[0] - (d[0] * k - d[1] * s);
-        V.org[1] = V.last[1] - (d[0] * s + d[1] * k);
+        for (int i = 0; i < 2; i++) d[i] = last[i] - org[i];
+        org[0] = last[0] - (d[0] * k - d[1] * s);
+        org[1] = last[1] - (d[0] * s + d[1] * k);
     }
-    d1_vr_room(V.org, V.last, c, again || !V.have_base, knob(LEAN), d);
-    V.base = base;
-    V.have_base = 1;
+    d1_vr_room(org, last, c, start || !V.have_base, knob(LEAN), d);
     float s = sinf(base), k = cosf(base);
     lean[0] = d[0] * k - d[1] * s;
     lean[1] = d[0] * s + d[1] * k;
     lean[2] = d[2];
+}
+
+// Under g_m. The gun's axes in a hand that points along q, for a body turned by base.
+static void gun_axes(const float q[4], float base, float kick, float fwd[3], float up[3]) {
+    float f[3], u[3], a = knob(GUN_PITCH) * k_deg + kick, c = cosf(a), s = sinf(a);
+    face(q, base, f, u);
+    for (int i = 0; i < 3; i++) {
+        fwd[i] = f[i] * c + u[i] * s;
+        up[i] = u[i] * c - f[i] * s;
+    }
+}
+int d1_vr_barrel(float base, float kick, D1VrBarrel* out) {
+    D1VrHead head;
+    D1VrPose hand, mid;
+    if (!headset(&head) || !gun_hand(&hand)) return 0;
+    middle(&head, &mid);
+    float d[3], rel[3], up[3], org[3], last[3], lean[3];
+    for (int i = 0; i < 3; i++) d[i] = hand.pos[i] - mid.pos[i];
+    pthread_mutex_lock(&g_m);
+    base -= d1_vr_turn_left(&V.turn, vr_now());  // the player aims by the picture, and it hasn't turned that far yet
+    to_game(d, base, rel);
+    memcpy(org, V.org, sizeof org);
+    memcpy(last, V.last, sizeof last);
+    head_place(&mid, base, 0, org, last, lean);
+    gun_axes(hand.q, base, kick, out->dir, up);
+    for (int i = 0; i < 3; i++) out->muzzle[i] = knob(SCALE) * (lean[i] + rel[i] + out->dir[i] * knob(MUZZLE));
+    pthread_mutex_unlock(&g_m);
+    return 1;
+}
+void d1_vr_gun(int in_hand, float kick, float far) {
+    pthread_mutex_lock(&g_m);
+    V.gun.in_hand = in_hand;
+    V.gun.kick = kick;
+    V.gun.far = far;
+    V.gun.ns = vr_now();
+    pthread_mutex_unlock(&g_m);
+}
+float d1_vr_scale(void) {
+    pthread_mutex_lock(&g_m);
+    float k = knob(SCALE);
+    pthread_mutex_unlock(&g_m);
+    return k;
+}
+int d1_vr_first_person(void) {
+    pthread_mutex_lock(&g_m);
+    int on = V.id && V.pair[V.id % PAIRS].id == V.id && vr_now() - V.pair[V.id % PAIRS].ns < k_pair_ns;
+    pthread_mutex_unlock(&g_m);
+    return on;
+}
+int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* size) {
+    static const float ahead[3] = {0, 0, -1}, above[3] = {0, 1, 0};
+    float f[3], u[3], d2 = 0;
+    D1VrPose mid;
+    middle(head, &mid);
+    pthread_mutex_lock(&g_m);
+    int on = V.gun.in_hand && V.gun.far > 0 && vr_now() - V.gun.ns < k_pair_ns;
+    float a = knob(GUN_PITCH) * k_deg + V.kick_shown, far = V.gun.far + knob(MUZZLE);
+    pthread_mutex_unlock(&g_m);
+    if (!on) return 0;
+    turn(aim->q, ahead, f);
+    turn(aim->q, above, u);
+    for (int i = 0; i < 3; i++) {
+        at->pos[i] = aim->pos[i] + (f[i] * cosf(a) + u[i] * sinf(a)) * far;
+        d2 += (at->pos[i] - mid.pos[i]) * (at->pos[i] - mid.pos[i]);
+    }
+    memcpy(at->q, mid.q, sizeof at->q);  // it faces the player
+    *size = sqrtf(d2) * 0.006f;          // a third of a degree, however far
+    return 1;
+}
+void d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3]) {
+    if (!d1_vr_on()) return;
+    int say = 0;
+    pthread_mutex_lock(&g_m);
+    int i = 0;
+    while (i < V.nparts && (V.part[i].slot != slot || V.part[i].nodes != nodes)) i++;
+    float moved = 0;
+    if (i < V.nparts) for (int k = 0; k < 3; k++) moved = fmaxf(moved, fabsf(V.part[i].pos[k] - pos[k]));
+    if ((i == V.nparts || moved > 0.05f) && V.parts_said < 60) {
+        if (i == V.nparts) V.nparts < 8 ? V.nparts++ : (i = (int)(slot % 8));
+        V.part[i].slot = slot;
+        V.part[i].nodes = nodes;
+        memcpy(V.part[i].pos, pos, sizeof V.part[i].pos);
+        V.parts_said++;
+        say = 1;
+    }
+    pthread_mutex_unlock(&g_m);
+    if (say) d1_log("[vr] first-person model: part %u, %u bones, %.3f ahead, %.3f left, %.3f up from the eye", slot, nodes, pos[0], pos[1], pos[2]);
 }
 
 // Under g_m. The field of view, in the game's unit, whose picture covers both eyes.
@@ -250,16 +409,19 @@ static float cover(const D1VrHead* h, float unit_of) {
 u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D1VrCam* aim, float shift[3]) {
     if (!d1_vr_on()) return 0;
     D1VrHead head;
-    int tracked = first_person && headset(&head);
+    D1VrPose hand;
+    int tracked = first_person && headset(&head), armed = tracked && gun_hand(&hand);
     u64 now = vr_now();
     pthread_mutex_lock(&g_m);
     if (!tracked || V.k == 0) {  // the first view with a headset on is the game's own: its projection is what we learn from
         V.right_next = 0;
+        V.flat++;
         pthread_mutex_unlock(&g_m);
         return 0;
     }
+    V.flat = 0;
     Pair* p = &V.pair[V.id % PAIRS];
-    int eye = V.right_next && now - p->ns < k_pair_ns;
+    int both = d1_vr_both(), eye = !both && V.right_next && now - p->ns < k_pair_ns;
     if (!eye) {
         u64 since = now - V.pair[V.id % PAIRS].ns;
         int again = since > k_away_ns;
@@ -275,15 +437,25 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
         p->base = wrap(yaw_of(game->fwd, game->up) + late_yaw - ref_yaw - d1_vr_turn_left(&V.turn, now));
         D1VrPose mid;
         middle(&head, &mid);
-        head_place(&mid, p->base, again, p->lean);
-        if (atomic_load(&g_clock_ok)) atomic_store(&g_hold, 1);
+        head_place(&mid, p->base, again, V.org, V.last, p->lean);
+        V.base = p->base;
+        V.have_base = 1;
+        p->armed = armed && V.gun.in_hand && now - V.gun.ns < k_pair_ns;
+        if (p->armed) p->hand = hand;
+        const Pair* last = &V.pair[(V.id - 1) % PAIRS];  // the simulation says how far it kicked, 30 times a second: shown evenly
+        float dt = last->id == V.id - 1 ? (float)(now - last->ns) * 1e-9f : 1.0f;
+        V.kick_shown += (V.gun.kick - V.kick_shown) * (1 - expf(-dt / 0.02f));
+        p->kick = V.kick_shown;
+        p->both = both;
+        if (both) V.pairs++;
+        else if (atomic_load(&g_clock_ok)) atomic_store(&g_hold, 1);
     } else {
         // Did the clock hold? Counted, not repaired: the right eye keeps the left one's camera either way.
         V.pairs++;
         for (int i = 0; i < 3; i++)
             if (fabsf(p->game.pos[i] - game->pos[i]) > 1e-3f) { V.moved++; break; }
     }
-    V.right_next = !eye;
+    V.right_next = !both && !eye;
 
     D1VrPose mid;
     float d[3], scale = knob(SCALE);
@@ -291,16 +463,23 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
     *aim = p->game;
     face(mid.q, p->base, aim->fwd, aim->up);
     *game = p->game;
-    face(p->head.eye[eye].q, p->base, game->fwd, game->up);
-    for (int i = 0; i < 3; i++) d[i] = p->head.eye[eye].pos[i] - mid.pos[i];
+    if (both) { memcpy(game->fwd, aim->fwd, 12); memcpy(game->up, aim->up, 12); }
+    else face(p->head.eye[eye].q, p->base, game->fwd, game->up);
+    for (int i = 0; i < 3; i++) d[i] = both ? 0 : p->head.eye[eye].pos[i] - mid.pos[i];
     to_game(d, p->base, shift);
     for (int i = 0; i < 3; i++) {
         game->pos[i] = p->game.pos[i] + scale * (p->lean[i] + shift[i]);
         shift[i] *= -scale;
     }
-    int sight = (int)knob(SIGHT);
-    if (sight && p->at_eye > 0) {  // sights line up for one eye, not for the point between the two
-        for (int i = 0; i < 3; i++) d[i] = p->head.eye[sight - 1].pos[i] - mid.pos[i];
+    if (p->armed) {  // the model lies in the hand: turned as the gun is, and moved so that its grip is where the hand is
+        const float *f = aim->fwd, *u = aim->up;
+        gun_axes(p->hand.q, p->base, p->kick, aim->fwd, aim->up);
+        float left[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]}, held[3];
+        for (int i = 0; i < 3; i++) d[i] = p->hand.pos[i] - mid.pos[i];
+        to_game(d, p->base, held);
+        for (int i = 0; i < 3; i++) shift[i] += scale * (held[i] - f[i] * knob(GUN_AHEAD) - left[i] * knob(GUN_LEFT) - u[i] * knob(GUN_UP));
+    } else if (knob(SIGHT) > 0 && p->at_eye > 0) {  // sights line up for one eye, not for the point between the two
+        for (int i = 0; i < 3; i++) d[i] = p->head.eye[(int)knob(SIGHT) - 1].pos[i] - mid.pos[i];
         float to[3];
         to_game(d, p->base, to);
         for (int i = 0; i < 3; i++) shift[i] += scale * p->at_eye * to[i];
@@ -326,7 +505,22 @@ static Pair* pair_of(u32 tag) {  // under g_m
 
 // The game's matrix has x' = m0 x + m8 z, y' = m5 y + m9 z and w' = -z (row vectors): its middle needn't be straight
 // ahead, and across and up are separate, so the edges can be any four. The picture keeps its size in pixels.
-int d1_vr_frustum(u32 tag, float m[16]) {
+// Straight ahead in the middle, wide and high enough for both eyes: what is drawn in the middle of the screen (the
+// crosshair) must be straight ahead for both of them.
+static void edges_both(const D1VrHead* h, float t[4]) {
+    float x = 0, y = 0;
+    for (int i = 0; i < 2; i++) {
+        x = fmaxf(x, fmaxf(fabsf(h->tan[i][0]), fabsf(h->tan[i][1])));
+        y = fmaxf(y, fmaxf(fabsf(h->tan[i][2]), fabsf(h->tan[i][3])));
+    }
+    t[0] = -x; t[1] = x; t[2] = y; t[3] = -y;
+}
+static int edges_limit(float t[4]) {  // under g_m
+    float max = tanf(knob(MAX_FOV) * 0.5f * k_deg);
+    for (int i = 0; i < 4; i++) t[i] = fmaxf(-max, fminf(max, t[i]));
+    return t[1] - t[0] > 0.1f && t[2] - t[3] > 0.1f;
+}
+int d1_vr_frustum(u32 tag, float m[16], int weapon) {
     if (!d1_vr_on() || !tag) return 0;
     if (m[1] != 0 || m[2] != 0 || m[3] != 0 || m[4] != 0 || m[6] != 0 || m[7] != 0 || m[11] != -1 || !(m[0] > 0) || !(m[5] > 0)) return 0;
     int e = d1_vr_eye(tag), say = 0;
@@ -334,18 +528,10 @@ int d1_vr_frustum(u32 tag, float m[16]) {
     pthread_mutex_lock(&g_m);
     Pair* p = pair_of(tag);
     if (p) {
-        float max = tanf(knob(MAX_FOV) * 0.5f * k_deg);
-        memcpy(t, p->head.tan[e], sizeof t);
-        if (!V.own_edges) {  // what is drawn in the middle of the screen (the crosshair) must be straight ahead for both eyes
-            float x = 0, y = 0;
-            for (int i = 0; i < 2; i++) {
-                x = fmaxf(x, fmaxf(fabsf(p->head.tan[i][0]), fabsf(p->head.tan[i][1])));
-                y = fmaxf(y, fmaxf(fabsf(p->head.tan[i][2]), fabsf(p->head.tan[i][3])));
-            }
-            t[0] = -x; t[1] = x; t[2] = y; t[3] = -y;
-        }
-        for (int i = 0; i < 4; i++) t[i] = fmaxf(-max, fminf(max, t[i]));
-        if (!(t[1] - t[0] > 0.1f) || !(t[2] - t[3] > 0.1f)) p = NULL;
+        // (with one frame for both eyes this is what the game draws, and leaves out, for the two of them)
+        if (V.own_edges && !p->both) memcpy(t, p->head.tan[e], sizeof t);
+        else edges_both(&p->head, t);
+        if (!edges_limit(t)) p = NULL;
     }
     if (p) {
         m[0] = 2 / (t[1] - t[0]);
@@ -353,6 +539,12 @@ int d1_vr_frustum(u32 tag, float m[16]) {
         m[8] = (t[1] + t[0]) / (t[1] - t[0]);
         m[9] = (t[2] + t[3]) / (t[2] - t[3]);
         p->cut[e] = 1;
+        if (p->both) {
+            p->cut[1] = 1;
+            memcpy(p->mid, t, sizeof t);
+            p->depth[weapon != 0][0] = m[10];
+            p->depth[weapon != 0][1] = m[14];
+        }
         say = !V.cut_said++;
     }
     pthread_mutex_unlock(&g_m);
@@ -382,6 +574,13 @@ void d1_vr_projection(u32 tag, float fov, const float m[16]) {
             V.aspect = aspect;
         }
         if (p) memcpy(p->tan[d1_vr_eye(tag)], edge, sizeof edge);
+        if (p && p->both) {  // the two pictures have the edges the renderer is told below
+            memcpy(p->tan[1], edge, sizeof edge);
+            for (int i = 0; V.own_edges && i < 2; i++) {
+                memcpy(p->tan[i], p->head.tan[i], sizeof p->tan[i]);
+                edges_limit(p->tan[i]);
+            }
+        }
     }
     pthread_mutex_unlock(&g_m);
     if (say == 1) d1_log("[vr] no stereo: the view's projection makes no sense (%g, %g for a field of view of %g)", m[0], m[5], fov);
@@ -409,6 +608,40 @@ int d1_vr_drawn(u32 pair, D1VrPose eye[2], float tan[2][4], u64* ns) {
     }
     pthread_mutex_unlock(&g_m);
     return ok;
+}
+
+int d1_vr_cams(EyeCams* out, int max) {
+    int n = 0;
+    if (!d1_vr_both()) return 0;
+    pthread_mutex_lock(&g_m);
+    for (u32 k = 0; V.flat < FLAT_FRAMES && k < PAIRS && n < max && k < V.id; k++) {
+        const Pair* p = &V.pair[(V.id - k) % PAIRS];
+        if (!p->both || !(p->mid[1] > 0)) continue;
+        EyeCams* c = &out[n++];
+        D1VrPose mid;
+        middle(&p->head, &mid);
+        *c = (EyeCams){.id = p->id};
+        face(mid.q, p->base, c->fwd, c->up);
+        memcpy(c->edge, p->mid, sizeof c->edge);
+        memcpy(c->depth, p->depth, sizeof c->depth);
+        float in[4] = {-mid.q[0], -mid.q[1], -mid.q[2], mid.q[3]}, scale = knob(SCALE);
+        for (int e = 0; e < 2; e++) {
+            const D1VrPose* q = &p->head.eye[e];
+            float d[3];
+            for (int i = 0; i < 3; i++) d[i] = q->pos[i] - mid.pos[i];
+            turn(in, d, c->off[e]);  // OpenXR's axes are a camera's: right, up, back
+            for (int i = 0; i < 3; i++) {
+                float a[3] = {i == 0, i == 1, i == 2};
+                c->off[e][i] *= scale;
+                turn(q->q, a, d);
+                turn(in, d, &c->axes[e][3 * i]);
+            }
+            memcpy(c->eye_edge[e], V.own_edges ? p->head.tan[e] : p->mid, sizeof c->eye_edge[e]);
+            if (V.own_edges) edges_limit(c->eye_edge[e]);
+        }
+    }
+    pthread_mutex_unlock(&g_m);
+    return n;
 }
 
 // ---- which frame a flip shows ----
@@ -440,7 +673,7 @@ float d1_vr_packet_apart(u64 packet) {
     pthread_mutex_lock(&g_m);
     u32 tag = packet ? packet_tag(packet) : V.npacket ? V.packet[(V.npacket - 1) % FRAMES].tag : 0;
     const Pair* p = &V.pair[d1_vr_pair(tag) % PAIRS];
-    if (tag && p->id == d1_vr_pair(tag)) {
+    if (tag && p->id == d1_vr_pair(tag) && !p->both) {  // (one picture for both eyes can't be moved apart)
         for (int i = 0; i < 3; i++) {
             float d = p->head.eye[1].pos[i] - p->head.eye[0].pos[i];
             apart += d * d;
@@ -503,6 +736,7 @@ float d1_vr_game_pitch(void) {
     return v;
 }
 
+float d1_vr_head_pitch(void) { return g_look_pitch; }  // (the same thread as d1_vr_look)
 int d1_vr_look(int have_ref, float* ref_yaw, float game_pitch, float dt, float stick_x, D1VrLook* out) {
     D1VrHead h;
     *out = (D1VrLook){0};
@@ -516,9 +750,18 @@ int d1_vr_look(int have_ref, float* ref_yaw, float game_pitch, float dt, float s
     const float dead = 0.2f;
     float s = fabsf(stick_x) <= dead ? 0 : (stick_x - copysignf(dead, stick_x)) / (1 - dead);
     pthread_mutex_lock(&g_m);
-    out->turn = -s * knob(TURN) * k_deg * dt;
-    if (out->turn != 0) d1_vr_turn_add(&V.turn, vr_now(), out->turn, dt);
+    float snap = knob(SNAP);
+    out->turn = snap > 0 ? 0 : -s * knob(TURN) * k_deg * dt;
+    if (out->turn != 0) d1_vr_turn_add(&V.turn, vr_now(), out->turn, dt);  // (a step isn't spread)
     pthread_mutex_unlock(&g_m);
+    // Once a push, and the next one only after the stick was back. All of it at once is what the camera code takes it for: like a mouse's
+    // turn it is in the next picture whole (late_yaw in d1_vr_view), and d1interp.c doesn't spread it between two ticks.
+    if (snap > 0 && fabsf(stick_x) > 0.7f && !g_snapped) {
+        out->turn = -copysignf(snap, stick_x) * k_deg;
+        g_snapped = 1;
+    } else if (fabsf(stick_x) < 0.4f) {
+        g_snapped = 0;
+    }
     float moved = g_have_look ? pitch - g_look_pitch : 0;
     out->pitch = moved + (pitch - game_pitch - moved) * (1 - expf(-dt / k_pitch_settle));
     g_look_pitch = pitch;

@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1vr.c src/d1vrfx.c src/d1hud.c
+SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1xrinput.c src/d1vr.c src/d1vrfx.c src/d1hud.c src/d1vrgun.c src/d1auto.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -72,11 +72,11 @@ build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c
 
 build/event_queue_test: tools/event_queue_test.c src/hle_kernel.c src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c -pthread -lm
 
 build/kernel_hle_test: tools/kernel_hle_test.c src/hle_kernel.c src/d1.h src/guest_time.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c -pthread -lm
 
 build/np_id_test: tools/np_id_test.c src/hle_net.c src/d1.h
 	@mkdir -p build
@@ -92,7 +92,7 @@ build/video_gamma_test: tools/video_gamma_test.c src/hle_gpu.c src/d1.h src/rend
 
 build/render_guard_test: tools/render_guard_test.c src/loader.c src/d1guard.c src/detour.c src/trampoline.h src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/detour.c -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c src/detour.c -pthread -ldl -lm
 
 build/display_cap_test: tools/display_cap_test.c src/settings.c src/settings.h src/d1.h
 	@mkdir -p build
@@ -109,7 +109,7 @@ build/display_pacer_test: tools/display_pacer_test.c src/d1rate.c src/d1ticks.h 
 build/input_latency_test: tools/input_latency_test.c src/d1mouse.c
 build/interp_test: tools/interp_test.c
 build/audio_port_lifetime_test: tools/audio_port_lifetime_test.c src/hle_av.c
-build/interp_test build/input_latency_test build/audio_port_lifetime_test build/wx_trampoline_test build/controls_replay_test build/mouse_device_test: src/d1vr.c src/d1vr.h
+build/interp_test build/input_latency_test build/audio_port_lifetime_test build/wx_trampoline_test build/controls_replay_test build/mouse_device_test: src/d1vr.c src/d1vr.h src/d1vrroom.h
 build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/trampoline.h src/d1.h src/d1preview.h src/input_timing.h src/settings.h src/ui.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c src/d1vr.c -pthread -lm
@@ -205,11 +205,11 @@ xlate_vktest: tools/xlate_vktest.c $(XLATE) src/gcn_translate.h src/spirv.h src/
 
 build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse.c src/settings.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1vr.c -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c src/d1vr.c -pthread -ldl -lm
 
 build/mods_glue_test: tools/mods_glue_test.c src/input.c src/d1mouse.c src/settings.c src/d1mods.c src/d1mods.h src/ui.h $(MOD_OBJS)
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -DD1MOD_DEV -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(MOD_OBJS) -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -DD1MOD_DEV -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c $(MOD_OBJS) -pthread -ldl -lm
 
 build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -217,7 +217,7 @@ build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1.h src/se
 
 build/sdl_lookup_test: tools/sdl_lookup_test.c src/input.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1auto.c -pthread -ldl -lm
 
 build/swapchain_test: tools/swapchain_test.c src/vk.c src/vk_int.h src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -225,10 +225,10 @@ build/swapchain_test: tools/swapchain_test.c src/vk.c src/vk_int.h src/d1.h src/
 
 # A test room in the headset (D1_VR=2 without the game); needs the OpenXR headers, a headset and its runtime.
 # Windows: make vr_room.exe CC=gcc CPPFLAGS="-I<Vulkan headers> -I<OpenXR headers>"
-VR_ROOM := tools/vr_room.c src/d1vr.c src/d1xr.c
-vr_room: $(VR_ROOM) src/d1vr.h src/d1xr.h src/vk_int.h
+VR_ROOM := tools/vr_room.c src/d1vr.c src/d1xr.c src/d1xrinput.c
+vr_room: $(VR_ROOM) src/d1vr.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fopenmp -o $@ $(VR_ROOM) -pthread -ldl -lm
-vr_room.exe: $(VR_ROOM) src/d1vr.h src/d1xr.h src/vk_int.h src/win32.c
+vr_room.exe: $(VR_ROOM) src/d1vr.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h src/win32.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/win32 -include d1_win.h -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    -fopenmp -static -o $@ $(VR_ROOM) src/win32.c -pthread -lshell32 -lws2_32 -lm
 
@@ -252,7 +252,7 @@ CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
 # clock_hooks_test maps the executable at its own address, which a test program on Windows doesn't get.
-CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test clock_hooks_test pass_merge_test direct_vsharp_test staging_spill_test copy_spare_test $(filter-out kernel_hle_test preview_test win_compat_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test clock_hooks_test pass_merge_test direct_vsharp_test staging_spill_test copy_spare_test draw_shortcuts_test shader_epoch_test $(filter-out kernel_hle_test preview_test win_compat_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -271,8 +271,12 @@ ifeq ($(CHECK_PLATFORM),linux)
 check: $(if $(filter fsr_test,$(CHECK_NAMES)),build/check/fsr_test) check-interp check-settings
 endif
 check: $(CHECK_RUNS)
-$(filter-out run-offline-xlate_vktest run-offline-settings_path_test,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
+$(filter-out run-offline-xlate_vktest run-offline-settings_path_test run-offline-eyes_vktest,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
 	./$<
+
+run-offline-eyes_vktest: build/check/eyes_vktest$(CHECK_SUFFIX)
+	./$<
+	./$< one
 
 run-offline-xlate_vktest: xlate_vktest
 	./$<
@@ -316,10 +320,10 @@ ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
 build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
-build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
+build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h src/eyes.h src/d1vr.h
 # Same-translation-unit tests retain only the offline functions they exercise.
-build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
-build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: CHECK_LIBS := -pthread
+build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test: CHECK_LIBS := -pthread
 # the flat loads take 40-bit pointers: the test's tables must lie low
 build/check/direct_vsharp_test: CHECK_EXTRA += -fno-pie -no-pie
 build/check/discord_test$(CHECK_SUFFIX): src/d1discord.c src/d1.h
@@ -332,13 +336,13 @@ build/check/code_poke_test.exe: CHECK_SOURCES := src/win32.c
 endif
 build/check/kernel_hle_test.exe: src/hle_kernel.c src/d1.h src/guest_time.h src/win32.c
 build/check/kernel_hle_test.exe: CHECK_EXTRA := -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
-build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c
-build/check/render_guard_test: CHECK_SOURCES := src/detour.c
+build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c src/d1auto.c
+build/check/render_guard_test: CHECK_SOURCES := src/detour.c src/d1auto.c
 build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
-build/check/shader_reuse_test: CHECK_LIBS := -pthread
-build/check/shader_reuse_test: src/render.c src/render_int.h src/d1.h
-XLATE_TESTS := build/check/shader_reuse_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
+build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_LIBS := -pthread
+build/check/shader_reuse_test build/check/shader_epoch_test: src/render.c src/render_int.h src/d1.h
+XLATE_TESTS := build/check/shader_reuse_test build/check/shader_epoch_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
 $(XLATE_TESTS): CHECK_SOURCES := $(TEST_XLATE)
 $(XLATE_TESTS): src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_EXTRA := -DGCN_TILE_REFERENCE
@@ -349,18 +353,32 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
-VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test vr_stereo_test vr_warp_test vr_effects_test hud_test))
-$(VR_TESTS): src/d1xr.c src/d1xr.h src/d1vr.c src/d1vr.h src/d1vrroom.h src/vk_int.h src/d1.h
-$(VR_TESTS): CHECK_LIBS := -pthread
-$(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_warp_test vr_effects_test hud_test auto_test))
+build/check/auto_test$(CHECK_SUFFIX): src/d1auto.c src/d1auto.h
+$(VR_TESTS): src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/d1vrroom.h src/eyes.h src/vk_int.h src/d1.h
 build/check/vr_warp_test$(CHECK_SUFFIX): src/d1interp.c src/d1mouse.c
 build/check/vr_effects_test$(CHECK_SUFFIX): src/d1vrfx.c
 build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/ui.h
 HOOK_TESTS := build/check/vr_effects_test$(CHECK_SUFFIX) build/check/hud_test$(CHECK_SUFFIX)
 $(HOOK_TESTS): tools/game_code.h src/detour.c src/trampoline.h
+build/check/eyes_test$(CHECK_SUFFIX): src/eyes.h
+# The renderer with a device of its own: it says SKIP where there is none that can draw two views at once.
+EYES_VK := build/check/eyes_vktest$(CHECK_SUFFIX)
+$(EYES_VK): src/draw.c src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
+$(EYES_VK): CHECK_SOURCES := src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE)
+$(EYES_VK): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables -Wno-unused-function -Wno-address
+$(EYES_VK): CHECK_LIBS := -pthread -ldl
+ifeq ($(CHECK_PLATFORM),windows)
+$(EYES_VK): CHECK_SOURCES += src/win32.c
+$(EYES_VK): CHECK_LIBS := -pthread
+endif
+$(VR_TESTS): CHECK_LIBS := -pthread
+$(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
 $(HOOK_TESTS): CHECK_SOURCES := src/detour.c
+build/check/vr_gun_test: CHECK_SOURCES := src/d1vr.c
 ifeq ($(CHECK_PLATFORM),windows)
 $(VR_TESTS): CHECK_SOURCES := src/win32.c
+build/check/vr_gun_test.exe: CHECK_SOURCES := src/d1vr.c src/win32.c
 $(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
 $(HOOK_TESTS): CHECK_SOURCES := src/detour.c src/win32.c
 endif

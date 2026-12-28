@@ -1,0 +1,9 @@
+# From the title to orbit, and a look around there (D1_AUTO, src/d1auto.c). Cross also answers the title and the character screen.
+never the graphics card stopped responding
+until 300 first frame drawn by the renderer is on screen
+tap cross 5 900 Entering state 'setup:orbit'
+wait 25
+shot orbit
+hold right 0.6 0 1.5
+shot orbit, turned
+wait 15

@@ -350,10 +350,15 @@ int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, cha
 // Nothing that can take a lock runs while the thread is stopped.
 // D1_PROF=2: also adds every sampled address of those 10 s to prof.txt in the user folder, for tools/prof_report.py
 // (names functions and lines in the normal build too, where link-time optimisation leaves no unwind tables).
+// D1_PROF=3: the same for up to four threads in turn: the one that reads the command buffers, one of the game's job threads and the
+// headset's thread go to prof-reader.txt, prof-job.txt and prof-headset.txt (the game's code as eboot+address).
 #define PROF_SLOTS 8192
 #define PROF_STACK 2048
-static struct { u64 fn, from; u32 n; } g_prof[PROF_SLOTS];
-static HANDLE g_prof_target;
+#define PROF_THREADS 4
+typedef struct { u64 fn, from; u32 n; } ProfSlot;
+static struct { HANDLE h; const char* name; ProfSlot* slot; u32 total, lost; } g_profs[PROF_THREADS];  // [0]: the recording thread
+static _Atomic int g_nprof = 1;
+static ProfSlot* g_prof;  // the one being logged
 static int g_prof_raw;
 
 // the code before a return address is a call
@@ -368,7 +373,9 @@ static void prof_name(u64 a, char* out, size_t n) {
     char path[MAX_PATH] = "?";
     if (!a) { snprintf(out, n, "-"); return; }
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)a, &m)) {
-        snprintf(out, n, "0x%llx", (unsigned long long)a);
+        Module* g = d1_module_by_addr(a);
+        if (g && a - 0x400000 < g->size && g->base == 0x400000) snprintf(out, n, "eboot+0x%llx", (unsigned long long)(a - 0x400000));
+        else snprintf(out, n, "0x%llx", (unsigned long long)a);
         return;
     }
     if (m == GetModuleHandleA(NULL)) {  // as linked (ImageBase 0x140000000), whatever address it loaded at
@@ -403,9 +410,9 @@ static void prof_modules(u32 total) {
     d1_log("[prof] by module:%s", line);
 }
 
-static void prof_write(u32 total) {
+static void prof_write(u32 total, const char* name) {
     char path[600], a[96], b[96];
-    snprintf(path, sizeof path, "%s/prof.txt", g_userdir);
+    snprintf(path, sizeof path, "%s/prof%s%s.txt", g_userdir, *name ? "-" : "", name);
     FILE* f = fopen(path, "a");
     if (!f) return;
     fprintf(f, "# %u samples\n", total);
@@ -424,16 +431,17 @@ static DWORD WINAPI prof_thread(LPVOID arg) {
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);
     u64 lo = (u64)(uintptr_t)exe, hi = lo + nt->OptionalHeader.SizeOfImage;
     u64 text = lo + nt->OptionalHeader.BaseOfCode + 8, text_end = lo + nt->OptionalHeader.BaseOfCode + nt->OptionalHeader.SizeOfCode;
-    u32 total = 0, lost = 0;
     ULONGLONG t0 = GetTickCount64();
     (void)arg;
-    for (;;) {
+    for (int turn = 0;; turn++) {
         Sleep(1);
+        int who = turn % atomic_load(&g_nprof);
+        g_prof = g_profs[who].slot;
         CONTEXT c;
         c.ContextFlags = CONTEXT_CONTROL;
         size_t have = 0;
-        HANDLE target = __atomic_load_n(&g_prof_target, __ATOMIC_ACQUIRE);
-        if (SuspendThread(target) == (DWORD)-1) continue;
+        HANDLE target = __atomic_load_n(&g_profs[who].h, __ATOMIC_ACQUIRE);
+        if (!target || SuspendThread(target) == (DWORD)-1) continue;
         BOOL ok = GetThreadContext(target, &c);
         if (ok) {
             MEMORY_BASIC_INFORMATION mi;
@@ -455,31 +463,37 @@ static DWORD WINAPI prof_thread(LPVOID arg) {
             f = RtlLookupFunctionEntry(from, &base, NULL);
             if (f) from = base + f->BeginAddress;
         }
-        total++;
+        g_profs[who].total++;
         u32 h = (u32)(((fn ^ (from << 1)) * 0x9E3779B97F4A7C15ull) >> 51), k;
         for (k = 0; k < PROF_SLOTS; k++) {
             u32 i = (h + k) & (PROF_SLOTS - 1);
             if (!g_prof[i].n) { g_prof[i].fn = fn; g_prof[i].from = from; }
             if (g_prof[i].fn == fn && g_prof[i].from == from) { g_prof[i].n++; break; }
         }
-        if (k == PROF_SLOTS) lost++;
+        if (k == PROF_SLOTS) g_profs[who].lost++;
         if (GetTickCount64() - t0 < 10000) continue;
-        d1_log("[prof] recording thread: %u samples in %.1f s (%u not counted)", total, (GetTickCount64() - t0) / 1000.0, lost);
-        prof_modules(total);
-        if (g_prof_raw) prof_write(total);
-        for (int r = 0; r < 25; r++) {
-            int best = -1;
-            for (int i = 0; i < PROF_SLOTS; i++)
-                if (g_prof[i].n && (best < 0 || g_prof[i].n > g_prof[best].n)) best = i;
-            if (best < 0) break;
-            char a[96], b[96];
-            prof_name(g_prof[best].fn, a, sizeof a);
-            prof_name(g_prof[best].from, b, sizeof b);
-            d1_log("[prof] %5.1f%% %s from %s", 100.0 * g_prof[best].n / total, a, b);
-            g_prof[best].n = 0;
+        for (int p = 0, np = atomic_load(&g_nprof); p < np; p++) {
+            u32 total = g_profs[p].total;
+            g_prof = g_profs[p].slot;
+            if (!total) continue;
+            d1_log("[prof] %s thread: %u samples in %.1f s (%u not counted)", *g_profs[p].name ? g_profs[p].name : "recording", total,
+                   (GetTickCount64() - t0) / 1000.0, g_profs[p].lost);
+            prof_modules(total);
+            if (g_prof_raw) prof_write(total, g_profs[p].name);
+            for (int r = 0; r < (p ? 8 : 25); r++) {
+                int best = -1;
+                for (int i = 0; i < PROF_SLOTS; i++)
+                    if (g_prof[i].n && (best < 0 || g_prof[i].n > g_prof[best].n)) best = i;
+                if (best < 0) break;
+                char a[96], b[96];
+                prof_name(g_prof[best].fn, a, sizeof a);
+                prof_name(g_prof[best].from, b, sizeof b);
+                d1_log("[prof] %5.1f%% %s from %s", 100.0 * g_prof[best].n / total, a, b);
+                g_prof[best].n = 0;
+            }
+            memset(g_prof, 0, PROF_SLOTS * sizeof *g_prof);
+            g_profs[p].total = g_profs[p].lost = 0;
         }
-        memset(g_prof, 0, sizeof g_prof);
-        total = lost = 0;
         t0 = GetTickCount64();
     }
     return 0;  // not reached
@@ -492,15 +506,34 @@ static HANDLE this_thread(void) {
     return me;
 }
 
+// D1_PROF=3: call on another thread to be sampled as well, once.
+void d1w_prof_add(const char* name) {
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    const char* e = getenv("D1_PROF");
+    if (!e || *e != '3') return;
+    HANDLE me = this_thread();
+    ProfSlot* slot = calloc(PROF_SLOTS, sizeof *slot);
+    pthread_mutex_lock(&m);
+    int n = atomic_load(&g_nprof);
+    if (me && slot && n < PROF_THREADS) {
+        g_profs[n].name = name;
+        g_profs[n].slot = slot;
+        __atomic_store_n(&g_profs[n].h, me, __ATOMIC_RELEASE);
+        atomic_store(&g_nprof, n + 1);
+    } else free(slot);
+    pthread_mutex_unlock(&m);
+}
 // Call on the thread to be sampled from now on.
 void d1w_prof_start(void) {
     static int running;
     const char* e = getenv("D1_PROF");
-    if (!e || (*e != '1' && *e != '2')) return;
-    g_prof_raw = *e == '2';
+    if (!e || (*e != '1' && *e != '2' && *e != '3')) return;
+    g_prof_raw = *e != '1';
     HANDLE me = this_thread();
     if (!me) return;
-    __atomic_store_n(&g_prof_target, me, __ATOMIC_RELEASE);
+    if (!g_profs[0].slot && !(g_profs[0].slot = calloc(PROF_SLOTS, sizeof(ProfSlot)))) return;
+    g_profs[0].name = "";
+    __atomic_store_n(&g_profs[0].h, me, __ATOMIC_RELEASE);
     if (running) return;
     running = 1;
     HANDLE t = CreateThread(NULL, 0, prof_thread, NULL, 0, NULL);
@@ -536,49 +569,81 @@ void d1w_timer_init(void) {
     if (query) query(&mn, &mx, &now);
     d1_log("[timer] resolution now %.3f ms (finest %.3f, coarsest %.3f); power-throttling opt-out %s", now / 10000.0, mx / 10000.0, mn / 10000.0, pok ? "ok" : "failed");
 }
-// A core of its own for the thread that records the draws: it is the busiest by far, and shares its core's other half with
-// whatever Windows puts there. The rest of the process keeps to the other cores. CPU sets are a preference, not a hard mask.
-// Called on that thread; the one that had the core before gives it up. D1_GPU_CORE=0: off.
+// A core of its own for the thread that records the draws, and one for the thread that reads the command buffers for it: they are the
+// busiest by far, and would share their cores' other halves with whatever Windows puts there. The rest of the process keeps to the
+// other cores. CPU sets are a preference, not a hard mask. D1_GPU_CORE=0: neither has one; 1: only the recording thread.
 typedef struct { DWORD Size, Type, Id; WORD Group; BYTE LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass, AllFlags; DWORD Sched; ULONG64 Tag; } CpuSet;
 typedef BOOL(WINAPI* GetSets)(void*, ULONG, PULONG, HANDLE, ULONG);
 typedef BOOL(WINAPI* SetSets)(HANDLE, const ULONG*, ULONG);
-void d1w_own_core(void) {
-    const char* e = getenv("D1_GPU_CORE");
-    if (e && !strcmp(e, "0")) return;
+static struct {
+    pthread_mutex_t m;
+    int asked, core[2];  // the recorder's, the reader's; -1: this processor has none to give
+    HANDLE holder[2];
+    ULONG64 buf[2048];
+    ULONG len;
+    SetSets thread, process;
+} g_cores = {.m = PTHREAD_MUTEX_INITIALIZER};
+static void cores_find(void) {
     HMODULE k = GetModuleHandleA("kernel32.dll");
     GetSets get = (GetSets)(void*)GetProcAddress(k, "GetSystemCpuSetInformation");
-    SetSets set_thread = (SetSets)(void*)GetProcAddress(k, "SetThreadSelectedCpuSets");
-    SetSets set_process = (SetSets)(void*)GetProcAddress(k, "SetProcessDefaultCpuSets");
-    static ULONG64 buf[2048];
-    ULONG len = 0;
-    if (!get || !set_thread || !set_process || !get(buf, sizeof buf, &len, GetCurrentProcess(), 0)) return;
-    // One of the fastest cores that share the first core's cache, but not the first (Windows' own interrupts land there). Only
+    g_cores.thread = (SetSets)(void*)GetProcAddress(k, "SetThreadSelectedCpuSets");
+    g_cores.process = (SetSets)(void*)GetProcAddress(k, "SetProcessDefaultCpuSets");
+    g_cores.asked = 1;
+    g_cores.core[0] = g_cores.core[1] = -1;
+    const char* e = getenv("D1_GPU_CORE");
+    if (e && !strcmp(e, "0")) return;
+    if (!get || !g_cores.thread || !g_cores.process || !get(g_cores.buf, sizeof g_cores.buf, &g_cores.len, GetCurrentProcess(), 0)) return;
+    // Two of the fastest cores that share the first core's cache, but not the first (Windows' own interrupts land there). Only
     // with 8 of those: with fewer the game's own threads need them all. Measured on such a processor only.
-    int best = -1, eff = -1, cores = 0, last = -1, llc = ((CpuSet*)buf)->LastLevelCacheIndex;
-    for (ULONG o = 0; o + sizeof(CpuSet) <= len; o += ((CpuSet*)((u8*)buf + o))->Size) {
-        CpuSet* c = (CpuSet*)((u8*)buf + o);
+    int best = -1, second = -1, eff = -1, cores = 0, last = -1, llc = ((CpuSet*)g_cores.buf)->LastLevelCacheIndex;
+    for (ULONG o = 0; o + sizeof(CpuSet) <= g_cores.len; o += ((CpuSet*)((u8*)g_cores.buf + o))->Size) {
+        CpuSet* c = (CpuSet*)((u8*)g_cores.buf + o);
         if (c->Group) return;  // more than 64 processors: left to Windows
         if (c->LastLevelCacheIndex != llc || c->CoreIndex == last || c->EfficiencyClass < eff) continue;
-        if (c->EfficiencyClass > eff) { eff = c->EfficiencyClass; cores = 0; }
+        if (c->EfficiencyClass > eff) { eff = c->EfficiencyClass; cores = 0; best = -1; }
+        second = best;
         best = last = c->CoreIndex;
         cores++;
     }
     if (cores < 8) return;
-    ULONG own_id[8], rest_id[256];
-    ULONG own_n = 0, rest_n = 0;
-    for (ULONG o = 0; o + sizeof(CpuSet) <= len; o += ((CpuSet*)((u8*)buf + o))->Size) {
-        CpuSet* c = (CpuSet*)((u8*)buf + o);
-        if (c->CoreIndex == best && own_n < 8) own_id[own_n++] = c->Id;
-        else if (rest_n < 256) rest_id[rest_n++] = c->Id;
-    }
-    static HANDLE holder;
-    if (holder) set_thread(holder, NULL, 0);
-    if (!set_thread(GetCurrentThread(), own_id, own_n)) return;
-    int first = !holder;
-    holder = this_thread();
-    if (set_process(GetCurrentProcess(), rest_id, rest_n)) { if (first) d1_log("[core] the drawing thread has a core to itself (D1_GPU_CORE=0: shared)"); }
-    else set_thread(GetCurrentThread(), NULL, 0);
+    g_cores.core[0] = best;
+    if (!e || strcmp(e, "1")) g_cores.core[1] = second;
 }
+// Each thread that holds a core gets it, the process the ones nobody holds.
+static int cores_apply(void) {
+    ULONG own[2][8], rest[256], own_n[2] = {0}, rest_n = 0;
+    for (ULONG o = 0; o + sizeof(CpuSet) <= g_cores.len; o += ((CpuSet*)((u8*)g_cores.buf + o))->Size) {
+        CpuSet* c = (CpuSet*)((u8*)g_cores.buf + o);
+        int who = g_cores.holder[0] && c->CoreIndex == g_cores.core[0] ? 0 : g_cores.holder[1] && c->CoreIndex == g_cores.core[1] ? 1 : 2;
+        if (who < 2 && own_n[who] < 8) own[who][own_n[who]++] = c->Id;
+        else if (rest_n < 256) rest[rest_n++] = c->Id;
+    }
+    int ok = 1;
+    for (int i = 0; i < 2; i++) if (g_cores.holder[i]) ok &= g_cores.thread(g_cores.holder[i], own[i], own_n[i]);
+    return ok && g_cores.process(GetCurrentProcess(), rest, rest_n);
+}
+static void core_hold(int role, HANDLE h) {  // h: NULL gives the core up
+    pthread_mutex_lock(&g_cores.m);
+    if (!g_cores.asked) cores_find();
+    if (g_cores.core[role] >= 0 && g_cores.holder[role] != h) {
+        static int said[2];
+        if (g_cores.holder[role]) g_cores.thread(g_cores.holder[role], NULL, 0);
+        if (h && g_cores.holder[!role] == h) g_cores.holder[!role] = NULL;  // one thread does both now
+        g_cores.holder[role] = h;
+        if (!cores_apply()) {
+            for (int i = 0; i < 2; i++) if (g_cores.holder[i]) { g_cores.thread(g_cores.holder[i], NULL, 0); g_cores.holder[i] = NULL; }
+            g_cores.process(GetCurrentProcess(), NULL, 0);
+            g_cores.core[0] = g_cores.core[1] = -1;
+        } else if (h && !said[role]++)
+            d1_log(role ? "[core] the thread that reads the command buffers has a core to itself, too (D1_GPU_CORE=1: shared)"
+                        : "[core] the drawing thread has a core to itself (D1_GPU_CORE=0: shared)");
+    }
+    pthread_mutex_unlock(&g_cores.m);
+}
+// Called on the thread that records the draws from now on; the one that had the core before gives it up.
+void d1w_own_core(void) { core_hold(0, this_thread()); }
+// Called on the thread that reads the command buffers, while another one records.
+void d1w_reader_core(int on) { core_hold(1, on ? this_thread() : NULL); }
 // a high-resolution waitable timer per thread (1 ms granularity of Sleep is too coarse for 16 ms frames)
 static __thread HANDLE sleep_timer;
 static void sleep_100ns(s64 rel) {

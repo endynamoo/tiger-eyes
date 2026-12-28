@@ -45,6 +45,13 @@ static double g_next_tick;
 
 typedef void (*HeadAt)(double t, float* yaw, float* pitch, float pos[3]);
 static HeadAt g_head_at;
+static int set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    return _putenv_s(name, value);
+#else
+    return setenv(name, value, 1);
+#endif
+}
 static int headset_now(D1VrHead* out) {  // the pose for the moment a frame is seen: a frame from now
     float y, p, pos[3], q[4];
     g_head_at(g_time, &y, &p, pos);
@@ -59,6 +66,18 @@ static int headset_now(D1VrHead* out) {  // the pose for the moment a frame is s
     }
     return 1;
 }
+
+// A gun held out to the right of where the player looks
+static int g_armed;
+static const float k_hand_yaw = -0.4f;
+static int hands_now(D1VrHands* out) {
+    memset(out, 0, sizeof *out);
+    out->gun = 1;
+    out->hand[1].placed = g_armed;
+    out->hand[1].aim = (D1VrPose){{0.2f, -0.3f, -0.3f}, {0, sinf(k_hand_yaw / 2), 0, cosf(k_hand_yaw / 2)}};
+    return g_armed;
+}
+static float g_barrel;  // the way the last tick's shots go, as a yaw in the game
 
 static void write_camera(void) {
     float cy = cosf(g_game.yaw), sy = sinf(g_game.yaw), cp = cosf(g_game.pitch), sp = sinf(g_game.pitch), fov = 1.2f, fp = 0.9f;
@@ -83,6 +102,9 @@ static void tick(void) {
     g_game.yaw = wrap(g_game.yaw + axes[0] * rates[0]);
     g_game.pitch -= axes[2] * rates[1];
     on_restore_look(r, NULL);
+    // the players' update comes right after the look pass (the game's list of steps, 0x1944380), and asks for the barrel (d1vrgun.c)
+    D1VrBarrel gun;
+    if (g_armed && d1_vr_barrel(wrap(g_game.yaw - g_vr_ref), 0, &gun)) g_barrel = atan2f(gun.dir[1], gun.dir[0]);
     write_camera();
     g_ticks++;
     queue_dir_run(1, 0, g_ticks);
@@ -117,7 +139,7 @@ static const Pair* frame(void) {
 static void start(HeadAt head) {
     memset(&V, 0, sizeof V);
     memset(&g_game, 0, sizeof g_game);
-    g_have_look = g_vr_have_ref = g_cam_have = 0;
+    g_have_look = g_vr_have_ref = g_cam_have = g_snapped = 0;
     g_vr_ref = g_in_flight_yaw = g_in_flight_pitch = 0;
     g_stick_x = 128;
     g_head_at = head;
@@ -201,6 +223,43 @@ static void stick_speeds(float* least, float* most, float* behind) {
     float aim = wrap(g_game.yaw - g_vr_ref);  // where the simulation has the body: the picture must end there
     *behind = fabsf(deg(wrap(p->base - aim)));
 }
+// A shot while the stick turns: how far beside the barrel in the next picture it goes, at worst
+static float shot_beside(void) {
+    start(still);
+    g_armed = 1;
+    g_stick_x = 255;
+    for (int f = 0; f < 30; f++) frame();
+    float worst = 0;
+    u32 ticks = g_ticks;
+    for (int f = 0; f < 720; f++) {
+        const Pair* p = frame();
+        if (g_ticks != ticks) worst = fmaxf(worst, fabsf(wrap(g_barrel - k_hand_yaw - p->base)));
+        ticks = g_ticks;
+    }
+    g_armed = 0;
+    return deg(worst);
+}
+// Turning in steps: how many pictures the turn was spread over, and the most it was off otherwise
+static int snap_pictures(float* turned, float* off) {
+    set_env("D1_VR_SNAP", "30");
+    start(still);
+    const Pair* p = frame();
+    float last = p->base, from = last;
+    int steps = 0;
+    *off = 0;
+    g_stick_x = 255;
+    for (int f = 0; f < 200; f++) {
+        if (f == 20) g_stick_x = 128;
+        p = frame();
+        float d = deg(wrap(p->base - last));
+        last = p->base;
+        if (fabsf(d) > 1) steps++;
+        else *off = fmaxf(*off, fabsf(d));
+    }
+    *turned = deg(wrap(last - from));
+    set_env("D1_VR_SNAP", "");
+    return steps;
+}
 // Swaying: how much of the head's 20 cm the picture's eye makes
 static float sway_seen(void) {
     g_t0 = g_time;
@@ -215,24 +274,9 @@ static float sway_seen(void) {
     return hi - lo;
 }
 
-int main(int argc, char** argv) {
-    (void)argv;
-    int measure = argc > 1;  // any argument: print the numbers and judge nothing
-    // the game's data these functions read: from its main view to its film player
-    u64 from = (EB + VA_MAIN_VIEW) & ~0xFFFFull, to = EB + VA_VIDEO_PLAYER + 0x1000;
-    if (mmap((void*)from, to - from, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != (void*)from) {
-        printf("vr_warp_test: SKIPPED, the game's addresses are taken in this process\n");
-        return 0;
-    }
-#ifdef _WIN32
-    _putenv_s("D1_VR", "2");
-#else
-    setenv("D1_VR", "2", 1);
-#endif
-    g_native_look_ok = g_phase2_fp_ok = g_late_latch_on = 1;
-    d1_vr_source(headset_now);
-    d1_vr_ready(1);
-
+static int g_measure;
+static void run(void) {
+    int measure = g_measure;
     float moved = body_moved_by_head();
     printf("looking around at up to 144 deg/s: the world turned with the head by %.3f deg\n", moved);
     assert(measure || moved < 0.05f);
@@ -242,19 +286,49 @@ int main(int argc, char** argv) {
     assert(measure || (tutorial >= 0 && tutorial < 0.05f && film < 0 && menu < 0));
     static const struct { double fps, uneven; float least, most; } runs[] = {{90, 0, 115, 125}, {120, 0, 115, 125}, {72, 0, 80, 160}, {80, 0.3, 80, 160}};
     for (unsigned i = 0; i < sizeof runs / sizeof *runs; i++) {
-        float least, most, behind;
+        float least, most, behind, turned, off;
         g_frame = 1 / runs[i].fps;
         g_uneven = runs[i].uneven;
         stick_speeds(&least, &most, &behind);
         printf("stick held at 120 deg/s, %.0f frames/s, frame times +-%.0f%%: the picture turns at %.0f to %.0f deg/s, %.3f deg off after letting go\n",
                runs[i].fps, runs[i].uneven * 100, least, most, behind);
         assert(measure || (least > runs[i].least && most < runs[i].most && behind < 0.05f));
+        int steps = snap_pictures(&turned, &off);
+        printf("  in steps of 30 deg: %.3f deg in %d picture%s, %.3f deg off otherwise", turned, steps, steps == 1 ? "" : "s", off);
+        assert(measure || (steps == 1 && fabsf(turned + 30) < 0.05f && off < 0.05f));
+        float beside = shot_beside();
+        printf("; a shot goes at most %.1f deg beside the barrel seen\n", beside);
+        assert(measure || beside < 0.05f);
     }
     g_frame = 1 / 90.0;
     g_uneven = 0;
     float seen = sway_seen();
     printf("swaying 20 cm, a metre from where the play space began: the picture's eye moved %.1f cm\n", seen * 100);
     assert(measure || fabsf(seen - 0.2f) < 0.005f);
-    if (!measure) printf("vr_warp_test: ok\n");
+}
+
+int main(int argc, char** argv) {
+    (void)argv;
+    g_measure = argc > 1;  // any argument: print the numbers and judge nothing
+    // the game's data these functions read: from its main view to its film player
+    u64 from = (EB + VA_MAIN_VIEW) & ~0xFFFFull, to = EB + VA_VIDEO_PLAYER + 0x1000;
+    if (mmap((void*)from, to - from, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != (void*)from) {
+        printf("vr_warp_test: SKIPPED, the game's addresses are taken in this process\n");
+        return 0;
+    }
+    set_env("D1_VR", "2");
+    g_native_look_ok = g_phase2_fp_ok = g_late_latch_on = 1;
+    d1_vr_source(headset_now);
+    d1_vr_ready(1);
+
+    d1_vr_hand_source(hands_now);
+    puts("the eyes in turn:");
+    run();
+    set_env("D1_VR", "3");
+    d1_vr_both_eyes(1, "");
+    assert(d1_vr_both());
+    puts("both eyes in one frame:");
+    run();
+    if (!g_measure) printf("vr_warp_test: ok\n");
     return 0;
 }

@@ -104,6 +104,8 @@ for a_ in sys.argv[2:]:
         brain.PVE_LOCK = False
     if a_.startswith('fwd='):       # eye point this far ahead of the head (A/B for bots hitting themselves)
         brain.GOD_FWD = float(a_[4:])
+if brain.MIND_ON and brain.WITH_YOU[0] and brain.STRIKE_ROUTE:      # (CB_MIND=1, mind.py) nobody leads: your walk only says where the way goes on
+    brain.MIND_ROAD[:], brain.STRIKE_ROUTE[:] = list(brain.STRIKE_ROUTE), []
 if 'mixed' in sys.argv[2:]:       # 01:15 team A pro, team B normal
     brain.MIXED_SKILL = True
 if 'mixedb' in sys.argv[2:]:      # 02:00 team B pro (the idle player 0 is on team A and feeds team B kills)
@@ -204,4 +206,34 @@ if os.environ.get('CB_AIMLOG') == '1' and ('pveonly' in sys.argv[2:] or brain.PV
         say(f'aim trace: {os.path.basename(_al)}')
     except OSError as _e:
         say(f'no aim trace: {_e}')
-brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)
+ROSTER = None
+if 'people' in sys.argv[2:]:       # each bot is somebody (people.py): a character, a mood, and what they remember of you
+    import people
+    ROSTER = people.Roster(people.home())
+    names = {i: n for i, n in people.seated().items() if i in BOTS}         # who they were added as; by hand nobody was asked yet
+    brain.WHO.update(ROSTER.seat(names) if names else ROSTER.cast(BOTS, brain.team_of, 'pve' if brain.PVE_ONLY else 'pvp'))
+    for i, who in sorted(brain.WHO.items()):
+        say(f'people: bot {i} is {who}, on {"your" if brain.team_of(i) == brain.team_of(0) else "the other"} side')
+for a_ in sys.argv[2:]:
+    if a_.startswith('strangers=') and ROSTER is not None:       # on patrol: these are not with you (strollers.Errand)
+        import random
+        import strollers
+        rng_, here_, teams_ = random.Random(), {}, []
+        out_there = [i for i in map(int, a_[10:].split(',')) if i in brain.WHO]
+        for i in out_there:
+            try:
+                pose_ = brain.actions.pose(g, i)
+                if pose_:
+                    here_[i] = tuple(pose_[0][:2])
+            except OSError:
+                pass
+        for n_, bots_ in enumerate(strollers.fireteams(out_there, rng_, here_), 1):
+            team_ = strollers.Fireteam({i: brain.WHO[i] for i in bots_}, rng_, brain.world_spot, teams_, brain.camps, brain.loaded_floor)
+            for i in bots_:
+                brain.ERRANDS[i], brain.FIRETEAM[i] = strollers.Errand(team_, i), n_
+        say('people: strangers about: ' + '; '.join(' + '.join(brain.WHO[i].p.name for i in sorted(t_.who)) for t_ in teams_))
+try:
+    brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)
+finally:
+    if ROSTER is not None:
+        ROSTER.remember(brain.WHO, brain.team_of)

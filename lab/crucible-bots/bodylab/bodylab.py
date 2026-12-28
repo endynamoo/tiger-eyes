@@ -61,6 +61,8 @@ def say(m=''):
 
 
 def variants():
+    if not os.path.exists(os.path.join(VDIR, 'variants.json')):     # the lab's own files, for the enemy bodies alone: never in the repository
+        return []
     meta = json.load(open(os.path.join(VDIR, 'variants.json')))
     out = []
     for name in sorted(meta):
@@ -262,6 +264,8 @@ def main():
     sampler.start(game, 'body lab')
     vs = variants()
     try:   # the enemy definition matters only for the enemy-body commands; the Guardian commands work without it
+        if not vs:
+            raise SystemExit('there are no variants here')
         obj = def_object(game)
         open(os.path.join(HERE, 'live-def.bin'), 'wb').write(game.p.read(obj, len(vs[0][1])))
         cur, info = current(game, vs)
@@ -291,6 +295,8 @@ def main():
         try:
             if cmd[0] == 'q':
                 break
+            elif cmd[0] in ('v', 'use', 's', 't') and not vs:
+                say(f'{cmd[0]}: an enemy-body command, and there are no variants here (bodylab/variants)')
             elif cmd[0] == 'v':
                 cur, _ = current(game, vs)
                 for i, (name, _, meta) in enumerate(vs):
@@ -675,7 +681,11 @@ def main():
                             if os.environ.get('CB_MAP_KEY') and not os.environ.get('CB_TEAM_MODE'):
                                 try:
                                     import floorspot
-                                    for i2_, q_ in enumerate(floorspot.ring(me_, n_, os.environ['CB_MAP_KEY'], r_), 1):
+                                    if os.environ.get('CB_SPREAD') == '1':                         # CB_WITH_YOU of them come beside you
+                                        put_ = floorspot.about(me_, n_, int(os.environ.get('CB_WITH_YOU', '0')), os.environ['CB_MAP_KEY'])
+                                    else:
+                                        put_ = floorspot.ring(me_, n_, os.environ['CB_MAP_KEY'], r_)
+                                    for i2_, q_ in enumerate(put_, 1):
                                         spots_[i2_] = q_
                                     say('bots: each on floor of the walking map: ' + ' '.join('[%.1f, %.1f, %.1f]' % tuple(q_) for q_ in spots_.values()))
                                 except (OSError, KeyError, ValueError, IndexError) as exc_:

@@ -44,10 +44,16 @@ RAY_LOS_FILTER = 0x20000080  # 56578 collision filter value, unverified
 RAY_NOIGNORE = 0x02FFF000  # 56578 collision ignore value, unverified
 
 
+def page_for(bodies):
+    """Bytes for the data of that many: one page held 15, and the sixteenth's words went past its end."""
+    return (0x40 + bodies * 0x100 + 0xFFF) & ~0xFFF
+
+
 class Actions:
     def __init__(self, game, index):
         self.g, self.p, self.base, self.index = game, game.p, game.base, index
-        self.data = self.p.alloc(0x1000)
+        self.hand = None
+        self.data = self.p.alloc(page_for(len(index) if isinstance(index, (list, tuple)) else 1))
         self.code = self.p.alloc(0x1000, code=True)
         if not self.data or not self.code:
             raise OSError('no memory in the game')
@@ -65,7 +71,14 @@ class Actions:
             # 16 Dec 08:45: the ray cave runs after the line-of-sight cave, then the players update as before
             self.ray_data = self.p.alloc(0x4000)
             self.ray_code = self.p.alloc(0x1000, code=True)
-            nxt_ = self.base + TARGET
+            nxt_ = self.goes_on = self.base + TARGET      # what comes after our caves; godaim.py goes between
+            # the very last: the bots' hands, which bring every view there at a person's speed (hand.py)
+            try:
+                import hand
+                self.hand = hand.Hand(self.g, nxt_)
+                nxt_ = self.goes_on = self.hand.cave
+            except OSError as exc:
+                print(f'actions: no page for the hands ({exc}); views jump')
             # and last a single call of our own, when one is asked for (call()): while this hook is in, phantom.call_live has no
             # place of its own to run one (every body's damage team failed on it: "site 0x74c092 is not call 0x914a80")
             # and what the tools change in a body, looked up and written by the game's own thread (bodyops.py)

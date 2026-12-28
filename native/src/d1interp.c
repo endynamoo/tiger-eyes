@@ -1718,6 +1718,26 @@ static void read_cam(u64 cam, CamPose* p) {
     memcpy(p->dof, (const void*)(cam + CAM_DOF), 12);
 }
 
+// Where the game's camera looks now, with interpolation or without. From any thread: a direction half written is told by its length.
+int d1_camera_facing(float fwd[3]) {
+    u64 cam;
+    if (!d1_mem_valid(EB + VA_CAMERA_PTR, 8)) return 0;
+    memcpy(&cam, (const void*)(EB + VA_CAMERA_PTR), 8);
+    if (!cam || !d1_mem_valid(cam + CAM_FWD, 12)) return 0;
+    memcpy(fwd, (const void*)(cam + CAM_FWD), 12);
+    return fabsf(dot3(fwd, fwd) - 1.0f) < 0.01f;  // false for what is no number, too
+}
+
+int d1_camera_place(float pos[3]) {
+    float fwd[3];
+    u64 cam;
+    if (!d1_camera_facing(fwd)) return 0;
+    memcpy(&cam, (const void*)(EB + VA_CAMERA_PTR), 8);
+    if (!cam || !d1_mem_valid(cam + CAM_POS, 12)) return 0;
+    memcpy(pos, (const void*)(cam + CAM_POS), 12);
+    return isfinite(pos[0]) && isfinite(pos[1]) && isfinite(pos[2]);
+}
+
 static int cam_finite(const CamPose* p) {
     const float* v = (const float*)p;
     for (unsigned i = 0; i < sizeof *p / sizeof(float); i++)
@@ -1955,11 +1975,11 @@ static void stereo_frustum(void) {
     if (!tl_vr.tag || !tl_vr.served) return;
     float *world = (float*)(EB + VA_MAIN_VIEW + VIEW_PROJECTION), *weapon = (float*)(EB + VA_WEAPON_VIEW + VIEW_PROJECTION), was[16];
     memcpy(was, world, sizeof was);
-    if (!d1_vr_frustum(tl_vr.tag, world)) return;
+    if (!d1_vr_frustum(tl_vr.tag, world, 0)) return;
     if (!memcmp(world + 16, was, sizeof was)) memcpy(world + 16, world, sizeof was);
     if (!memcmp(weapon + 16, was, sizeof was)) memcpy(weapon + 16, world, sizeof was);
     static int said;
-    if (!d1_vr_frustum(tl_vr.tag, weapon) && !said++) d1_log("[vr] the weapon's projection makes no sense: it will not be at its real depth");
+    if (!d1_vr_frustum(tl_vr.tag, weapon, 1) && !said++) d1_log("[vr] the weapon's projection makes no sense: it will not be at its real depth");
 }
 
 static void on_view_fp(void) {
@@ -2195,6 +2215,7 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         if (dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] == 0.0f || !xform_finite(root)) return;
         local = *root;
         rotate_root(fp.inv_live, &local);
+        d1_vr_gun_part(slot, count, local.ps);
         // 0x896D40 derives nodes 1..n-1 from the already blended parent
         // when +0x79 is set. Otherwise all nodes come from the raw FP packet.
         u64 parent = *(const u64*)(r->rbp - 0x50);

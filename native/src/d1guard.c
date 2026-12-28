@@ -38,7 +38,7 @@
 //                  table is clear. A map-placed door (the Exclusion Zone's garage, the first door of The Coming War)
 //                  stays shut for good that way. The jumps become nops: the order reaches every device.
 //                  D1_DEVICE_ORDERS_ALL=0 keeps the skip.
-// D1_CRASH_GUARDS=0 leaves them all out. Each logs the first time and every 100th time it catches one.
+// D1_CRASH_GUARDS=0 leaves them all out. Each logs the first time it catches one, and each time the count has doubled.
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>
@@ -276,7 +276,7 @@ void d1_guards_poll(void) {
     if (!g_counts) return;
     for (int i = 0; i < NGUARDS; i++) {
         u64 n = __atomic_load_n(&g_counts[i], __ATOMIC_RELAXED);
-        if (n == g_seen[i] || (g_seen[i] && n / 100 == g_seen[i] / 100)) continue;
+        if (n == g_seen[i] || n < 2 * g_seen[i]) continue;  // (the stale node one catches hundreds a second in a patrol)
         g_seen[i] = n;
         if (i == 4)
             d1_log("[guard] %s: skipped %llu stale handles so far", k_names[i], (unsigned long long)n);

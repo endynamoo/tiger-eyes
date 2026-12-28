@@ -168,5 +168,5 @@ void d1_hud_boot(void) {
         d1_log("[hud] the interface has %ux%u in the middle of the %ux%u picture", w, high, w, h);
     }
     if (g_size == 0) d1_log("[hud] no interface in stereo (D1_VR_HUD=0)");
-    else if (vr) d1_log("[hud] in stereo at %.0f%% of its size, %s", g_size * 100, g_distance > 0 ? "at a distance of its own" : "far away");
+    else if (vr) d1_log("[hud] in stereo at %.0f%% of its size, %s", g_size * 100, g_distance <= 0 ? "far away" : d1_vr_both_wanted() ? "far away: with D1_VR=3 it can't be nearer" : "at a distance of its own");
 }

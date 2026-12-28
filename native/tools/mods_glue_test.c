@@ -8,6 +8,7 @@
 #endif
 #include <sys/stat.h>
 #include "../src/input.c"
+_Atomic u32 d1_ab_off;  // draw.c
 #include "../src/d1mouse.c"
 #include "../src/settings.c"
 #include "../src/d1mods.c"

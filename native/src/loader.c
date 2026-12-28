@@ -25,6 +25,7 @@
 #include <x86intrin.h>
 
 #include "d1.h"
+#include "d1auto.h"
 #include "settings.h"
 #include "d1vr.h"
 #include "ui.h"
@@ -64,6 +65,16 @@ void d1_log(const char* fmt, ...) {
         fflush(g_report);
     }
     pthread_mutex_unlock(&log_lock);
+    if (d1_auto_on()) {
+        char l[1024];
+        va_start(ap, fmt);
+        int n = vsnprintf(l, sizeof l - 1, fmt, ap);
+        va_end(ap);
+        if (n < 0) return;
+        if ((size_t)n > sizeof l - 2) n = (int)sizeof l - 2;
+        l[n] = '\n';
+        d1_auto_log(0, l, (size_t)n + 1);
+    }
 }
 
 // Every way out ends here. On Windows _exit stops the other threads and then runs every DLL's own clean-up, which can wait for one
@@ -1284,7 +1295,7 @@ static void usage(void) {
             "            set D1_BASE=<dir> if the base game's files are in a separate folder\n"
             "  user-dir: writable folder for /data, /temp0, /download0, saves\n"
             "            (default ~/.local/share/d1native)\n"
-            "env: D1_VERBOSE=2 logs every call, D1_TIMEOUT=<seconds> stops the run after that long\n");
+            "env: D1_VERBOSE=2 logs every call, D1_TIMEOUT=<seconds> stops the run after that long, D1_AUTO=<file> plays a script (src/d1auto.c)\n");
     exit(2);
 }
 
@@ -1457,6 +1468,7 @@ int main(int argc, char** argv) {
 #ifdef D1_PGO_GEN
     pgo_start();
 #endif
+    d1_auto_start();
     if (getenv("D1_TIMEOUT")) {
         pthread_t wd;
         pthread_create(&wd, NULL, watchdog, (void*)(uintptr_t)atoi(getenv("D1_TIMEOUT")));

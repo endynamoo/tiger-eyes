@@ -87,8 +87,9 @@ fn tags_at(d: &[u8], o: usize) -> Vec<u32> {
 
 // ─── the world ──────────────────────────────────────────────────────────────────────
 
-/// The bubble tags of the static world with this hash, by bubble index.
-pub fn bubbles(tags: &mut impl Tags, manifests: &[u32], world_hash: u32) -> Option<Vec<u32>> {
+/// The bubble tags of the static world with this hash, by bubble index. `packages`: only a world in one of these (their ids); a hash
+/// is not one Crucible map's alone.
+pub fn bubbles(tags: &mut impl Tags, manifests: &[u32], world_hash: u32, packages: Option<&[u16]>) -> Option<Vec<u32>> {
     for &m in manifests {
         let Some(manifest) = tags.read(m) else {
             continue;
@@ -96,7 +97,8 @@ pub fn bubbles(tags: &mut impl Tags, manifests: &[u32], world_hash: u32) -> Opti
         if u32at(&manifest, 0xC) != Some(WORLD) {
             continue;
         }
-        let Some(world) = u32at(&manifest, 0x10).and_then(|t| tags.read(t)) else {
+        let ours = |t: &u32| packages.is_none_or(|p| p.iter().any(|&id| i32::from(id) == crate::tag_pkg(*t)));
+        let Some(world) = u32at(&manifest, 0x10).filter(ours).and_then(|t| tags.read(t)) else {
             continue;
         };
         let layout = u32at(&world, 8).and_then(|t| tags.read(t));
@@ -439,6 +441,7 @@ impl<T: Tags> Builder<'_, T> {
             return c;
         }
         let mut found = None;
+        let mut textured = false;
         let textures: Vec<(u32, u32)> = self
             .tags
             .read(tag)
@@ -459,6 +462,7 @@ impl<T: Tags> Builder<'_, T> {
             if format >> 10 != 9 {
                 continue;
             }
+            textured = true;
             let data_format = (format >> 4) & 0x3F;
             found = stream(self.tags, texture).and_then(|s| average(data_format, &s.data));
             if found.is_none() {
@@ -475,10 +479,18 @@ impl<T: Tags> Builder<'_, T> {
             .unwrap_or(if terrain { TERRAIN_GREY } else { STATIC_GREY })
             .map(|c| c & 0xFC);
         let colours = &mut self.scene.colours;
-        let c = *self.colour.entry(rgb).or_insert_with(|| {
-            colours.push(rgb);
-            colours.len() - 1
-        });
+        // (a colour of their own, though it is the grey of textures that could not be read)
+        let c = if textured || terrain {
+            *self.colour.entry(rgb).or_insert_with(|| {
+                colours.push(rgb);
+                colours.len() - 1
+            })
+        } else {
+            *self.scene.untextured.get_or_insert_with(|| {
+                colours.push(rgb);
+                colours.len() - 1
+            })
+        };
         self.material.insert((tag, terrain), c);
         c
     }

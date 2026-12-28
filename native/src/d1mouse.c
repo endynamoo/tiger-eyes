@@ -227,6 +227,14 @@ void d1_mouse_add(float dx, float dy) {
     pthread_mutex_unlock(&g_mm);
 }
 
+void d1_mouse_turn(float left, float up) {
+    pthread_mutex_lock(&g_mm);
+    int aiming = g_last_aiming;
+    pthread_mutex_unlock(&g_mm);
+    float rad = k_rad_per_count * g_set.look_sens * (aiming ? g_set.ads_mult : 1.0f);
+    d1_mouse_add(-left / rad, (g_set.invert_y ? up : -up) / rad);
+}
+
 // Focus or capture lost. Leave the game's raw counts and look state alone.
 void d1_mouse_focus_lost(void) {
     pthread_mutex_lock(&g_mm);
