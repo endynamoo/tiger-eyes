@@ -13,7 +13,8 @@ until the client leaves the world (the brains stop themselves when it does). The
         keys    gives each bot a key of its own: the match host credits and scores each of them
         people  makes each bot somebody (people.py), who comes back another day; with keys. With mod.json "friends" some of them are in the
                 game's own friends list, and come when you invite them (friends.py)
-Env: CB_MAX_BOTS (cap, default 11), CB_HUMANS (players who are people, default 1).
+Env: CB_MAX_BOTS (cap, default 11), CB_HUMANS (players who are people, default 1), CB_SETTINGS (a JSON file whose "crew", "match_people",
+"tower_people", "patrol_strangers", "pve_fill" and "pve_kinds" go over mod.json's: mod_cfg).
 Log: bodylab/matchbots.txt
 
 Strikes,
@@ -115,11 +116,19 @@ def launched():
         return None
 
 
+CHOICES = ('crew', 'match_people', 'tower_people', 'patrol_strangers', 'pve_fill', 'pve_kinds')      # what CB_SETTINGS may say
+
+
 def mod_cfg():
-    try:
-        return json.load(open(os.path.join(MOD, 'mod.json'), encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
+    """mod.json, and over it the file CB_SETTINGS names: what somebody chose in a launcher, for its own sessions. Only CHOICES count in there."""
+    def read(path):
+        try:
+            with open(path, encoding='utf-8') as f:
+                return dict(json.load(f))
+        except (OSError, ValueError, TypeError):
+            return {}
+    chosen = read(os.environ.get('CB_SETTINGS') or '')
+    return {**read(os.path.join(MOD, 'mod.json')), **{k: chosen[k] for k in CHOICES if k in chosen}}
 
 
 def map_follow(state):
@@ -340,7 +349,7 @@ def one_match(world):
         say(f'in {world}: launched {h if h is None else hex(h)} is not a Crucible playlist; no bots')
         return
     humans = int(os.environ.get('CB_HUMANS', '1'))
-    n = max(0, min(int(mode['max_players']) - humans, int(os.environ.get('CB_MAX_BOTS', '11'))))
+    n = max(0, min(int(mode['max_players']) - humans, int(os.environ.get('CB_MAX_BOTS', '11')), int(mod_cfg().get('match_people', 11))))
     ffa = int(mode['teams']) == 0
     key = 'default' if world == 'pvp_factory' else world          # Rusted Lands kept its old key (navmesh-factory.json)
     env = dict(os.environ, CB_MAP_KEY=key, CB_TEAM_MODE='ffa' if ffa else 'two')

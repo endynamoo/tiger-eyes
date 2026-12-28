@@ -2,6 +2,7 @@
 """Your friends list: a few of the bots are in the game's own roster, on or off, doing something, and come when you invite them.
 
     python friends.py                    who they are, and what they do as far as the running session knows
+    python friends.py json               the same as JSON, for a launcher
     python friends.py come NAME          as if you had invited NAME and they had said yes
     python friends.py leave NAME | all   out of your fireteam
 
@@ -476,9 +477,20 @@ def main(words):
             f.write(f'{words[0]} {name}\n')
         print('told; bodylab/matchbots.txt says what became of it')
         return 0
-    if words:
+    if words not in ([], ['json']):
         print(__doc__)
         return 2
+    rows = listing(roster)
+    if words:
+        print(json.dumps({'friends': rows}))
+        return 0
+    for r in rows:
+        print(f'{r["name"]} ({r["kind"]}{", crew" if r["crew"] else ""}), {r["with_you"]} times with you' + (f': {r["doing"]}' if r['doing'] else ''))
+    return 0
+
+
+def listing(roster):
+    """Everybody in your friends list, for a terminal and for a launcher: who they are, and what they do just now where a session is on."""
     crew, doing = {p.name for p in roster.crew()}, {}
     try:
         with open(server_file() or '', encoding='utf-8') as f:
@@ -488,9 +500,8 @@ def main(words):
                  for r in shown['friends']}
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    for p in roster.friends():
-        print(f'{p.name} ({p.kind}{", crew" if p.name in crew else ""}), {p.m["with_you"]} times with you' + (f': {doing[p.name]}' if p.name in doing else ''))
-    return 0
+    return [{'name': p.name, 'kind': p.kind, 'guardian': people.guardian(vars(p)), 'crew': p.name in crew, 'with_you': p.m['with_you'], 'doing': doing.get(p.name, '')}
+            for p in roster.friends()]
 
 
 if __name__ == '__main__':

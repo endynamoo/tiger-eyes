@@ -55,6 +55,19 @@ FRIENDS_MET = 5                  # of them, at most, are there because you have 
 MIX = {'pvp': {'grinder': 3, 'sherpa': 1, 'sweat': 3, 'casual': 3}, 'pve': {'grinder': 5, 'sherpa': 3, 'sweat': 1, 'casual': 2},
        'social': {'grinder': 4, 'sherpa': 2, 'sweat': 2, 'casual': 4}}
 
+
+def mix(mode):
+    """MIX for a mode, with what CB_PEOPLE_MIX says over it: "sweat:3,casual:0.3" and so many times as many of them turn up (0 to 20). A kind it
+    does not name stays; if nobody were left, it does not count."""
+    by = {}
+    for part in os.environ.get('CB_PEOPLE_MIX', '').split(','):
+        kind, _, times = part.partition(':')
+        with contextlib.suppress(ValueError):
+            by[kind.strip()] = min(20.0, max(0.0, float(times)))
+    out = {k: w * by.get(k, 1.0) for k, w in MIX[mode].items()}
+    return out if any(out.values()) else dict(MIX[mode])
+
+
 # What each kind likes to carry: [(primary, special, heavy), ...] by item hash, as the game knows them (ps4/fixtures/56578/items). A sweat has what
 # won in the Crucible, a sherpa what works in a raid, a grinder what dropped, a casual whatever looked nice.
 GUNS = {
@@ -309,8 +322,9 @@ class Roster:
         hour = time.localtime(now).tm_hour
         now_on = lambda p: 1.0 if p.on_at(hour) else 0.1
         # those you have met by how well you know them, the others by how often their kind turns up
-        met = {p: MIX[mode][p.kind] * (0.1 + p.bond) * now_on(p) for p in self.people if p.m['matches'] and p not in mates}
-        new = {p: MIX[mode][p.kind] / len(NAMES[p.kind]) * now_on(p) for p in self.people if p not in met and p not in mates}
+        often = {k: max(w, 1e-6) for k, w in mix(mode).items()}                  # (never quite nobody: a match has more seats than two kinds have people on)
+        met = {p: often[p.kind] * (0.1 + p.bond) * now_on(p) for p in self.people if p.m['matches'] and p not in mates}
+        new = {p: often[p.kind] / len(NAMES[p.kind]) * now_on(p) for p in self.people if p not in met and p not in mates}
         old_faces = OLD_FACES * min(1.0, len(met) / ENOUGH)
         came = []
         for _ in range(min(len(bots), len(self.people)) - len(mates)):

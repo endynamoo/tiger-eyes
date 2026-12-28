@@ -96,6 +96,10 @@ is found through the file the running game writes to, else in `D1_DATA`.
 The match HUD, clock and scores in a native Private Match come from the activity host (#1009), not from here,
 and the `crucible-bot-join` / `crucible-bot-report` control lines only do something on a host with #1009.
 
+A launcher can choose for its own sessions without changing `mod.json`: `CB_SETTINGS` names a JSON file whose `crew`, `match_people` (the most in a match),
+`tower_people`, `patrol_strangers`, `pve_fill` and `pve_kinds` go over it, and `CB_PEOPLE_MIX=sweat:3,casual:0.3` says how much more or less often a kind turns
+up. `friends.py json` lists your friends for a program.
+
 This is a lab tool: every bot lives inside your one client, so a match simulates a 6v6 rather than exercising
 Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would test that, later.
 

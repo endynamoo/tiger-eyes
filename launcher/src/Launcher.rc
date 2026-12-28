@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Who made the program and what it is (Properties > Details). The words come from Name.cmake; the icon is drawn by tools/MakeIcon.cpp.
+#include <winver.h>
+#include "name.h"
+
+1 ICON "own.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION OWN_RC_VERSION
+PRODUCTVERSION OWN_RC_VERSION
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", OWN_WHOSE
+            VALUE "FileDescription", OWN_NAME " launcher"
+            VALUE "FileVersion", OWN_VERSION
+            VALUE "InternalName", OWN_SHORT
+            VALUE "LegalCopyright", "Copyright (c) 2026 " OWN_WHOSE ". GPL-2.0-or-later."
+            VALUE "OriginalFilename", OWN_SHORT ".exe"
+            VALUE "ProductName", OWN_NAME
+            VALUE "ProductVersion", OWN_VERSION
+            VALUE "Comments", "Unofficial and free. Source: " OWN_SOURCE
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

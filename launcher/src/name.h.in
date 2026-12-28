@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Made by CMakeLists.txt out of Name.cmake. Do not edit.
+#pragma once
+#define OWN_NAME "@OWN_NAME@"
+#define OWN_SHORT "@OWN_SHORT@"
+#define OWN_WHOSE "@OWN_WHOSE@"
+#define OWN_SOURCE "@OWN_SOURCE@"
+#define OWN_STAGE "@OWN_STAGE@"
+#define OWN_UPSTREAM "@OWN_UPSTREAM@"
+#define OWN_UPSTREAM_SOURCE "@OWN_UPSTREAM_SOURCE@"
+#define OWN_VERSION "@OWN_VERSION@"
+#define OWN_COMMIT "@OWN_COMMIT@"
+#define OWN_RC_VERSION @OWN_RC_VERSION@
+#ifndef RC_INVOKED
+#define OWN_WIDE2(x) L##x
+#define OWN_WIDE(x) OWN_WIDE2(x)
+namespace app::own {
+inline constexpr const wchar_t* kName = OWN_WIDE(OWN_NAME);
+inline constexpr const wchar_t* kShort = OWN_WIDE(OWN_SHORT);
+inline constexpr const wchar_t* kSource = OWN_WIDE(OWN_SOURCE);
+inline constexpr const wchar_t* kStage = OWN_WIDE(OWN_STAGE);
+inline constexpr const wchar_t* kUpstream = OWN_WIDE(OWN_UPSTREAM);
+inline constexpr const wchar_t* kVersion = OWN_WIDE(OWN_VERSION);
+inline constexpr const wchar_t* kCommit = OWN_WIDE(OWN_COMMIT);
+}  // namespace app::own
+#endif

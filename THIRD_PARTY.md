@@ -191,6 +191,12 @@ Unless `D1L_WEBVIEW2_SDK` or `-WebView2Sdk` supplies an existing package, the sa
 Its headers and static loader are used to host the UI; its `LICENSE.txt` is in that downloaded package.
 The WebView2 Evergreen Runtime is supplied by Windows, not downloaded by this build.
 
+## The launcher of its own (`launcher/`)
+
+- [RubiconVR](https://github.com/endynamoo/rubiconvr) (MIT, copyright 2026 endynamoo): the drawing kit, the window, the report's cleaner
+  and zip writer and their tests, adapted from its `src/launcher/` at `2f44cb2`. Each such file says so and is marked
+  `SPDX-License-Identifier: MIT`; the notice is in `launcher/LICENSE-MIT.txt`.
+
 ## The mod runtime (`mods/runtime/`)
 
 - [quickjs-ng](https://github.com/quickjs-ng/quickjs) 0.19.0 (MIT; Fabrice Bellard, Charlie Gordon, Ben Noordhuis,

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// What a player can choose, in one list: its name, its line in launcher.ini, what it may be and what it is without a line. The pages draw it
+// (SettingsPage.h), Plan.h turns it into the game's own settings. The way of keeping it is the model's (RubiconVR, src/launcher/Settings.h):
+// a choice that says what would be so anyway is taken out again, so a better default reaches everybody later. No Windows code:
+// tests/settings_selftest.cpp, and tests/plan_selftest.cpp for what comes of each.
+//
+// There is no setting for a server of somebody else's: AI players and a changed game belong on this PC, and nowhere here is a way to say otherwise.
+#pragma once
+
+#include <algorithm>
+#include <climits>
+#include <iterator>
+#include <string>
+#include <string_view>
+
+#include "kit/Ini.h"
+
+namespace app::settings {
+
+enum class On { Play, Players, Vr, Graphics, Controls, Guardian };
+enum class Kind { Switch, Choice, List, Number };
+
+enum class Id {
+    Mode, Begin, Language, Discord,                                        // Play
+    Who, Skill, Match, Crew, Strangers, Tower, Friends, Goals,             // Players
+    Turning, Turn, Snap, Vibration, Hand, Pads,                            // Vr: the controllers
+    ScreenWidth, ScreenDistance, Lean, World, Shows, EyeShape,             // Vr: the picture
+    Size, Window, Rate, Smooth, Enlarge, Sharpness, Overlay,               // Graphics
+    Look, Aim, Invert, Prompts,                                            // Controls
+    Guardian,                                                              // Guardian
+    Count
+};
+
+struct Setting {
+    Id id;
+    On page;
+    const wchar_t* name;
+    const char* key;                 // in launcher.ini
+    Kind kind;
+    int normal;                      // a switch: 0 or 1; a choice: which one; a number: itself
+    const wchar_t* line;             // what it does, one sentence
+    const wchar_t* words[7] = {};    // of a choice, as they are read
+    const char* values[7] = {};      // and as they are written
+    int least = 0, most = 100, step = 1;
+    const wchar_t* unit = L"";
+    bool test = false;               // the flask: not proven in the game yet
+    bool waits = false;              // the runner of this tree does not read it yet: the page says so. tests/test_own_launcher.py tells when the mark can go
+};
+
+inline constexpr Setting kSettings[] = {
+    // --- Play
+    {Id::Mode, On::Play, L"Play mode", "play.mode", Kind::Choice, 0, L"", {L"Monitor", L"Cinema", L"Stereo"}, {"monitor", "cinema", "stereo"}},
+    {Id::Begin, On::Play, L"Begin", "play.begin", Kind::Choice, 0, L"In orbit, as the game does, or with the short way to the Tower.", {L"Orbit", L"Tower"}, {"orbit", "tower"}},
+    {Id::Language, On::Play, L"Language", "play.language", Kind::List, 0, L"The game's texts, and its voices where your copy has them.",
+     {L"English", L"Deutsch", L"Espa\u00F1ol", L"Fran\u00E7ais", L"Italiano", L"\u65E5\u672C\u8A9E", L"Portugu\u00EAs"}, {"1", "4", "3", "2", "5", "0", "17"}},
+    {Id::Discord, On::Play, L"Discord", "play.discord", Kind::Switch, 0, L"The game tells the Discord program on this PC what you play. Off, it tells it nothing."},
+
+    // --- AI players
+    {Id::Who, On::Players, L"AI players", "players.who", Kind::Choice, 0, L"", {L"Off", L"Friends", L"Everywhere"}, {"off", "friends", "all"}},
+    {Id::Skill, On::Players, L"Skill", "players.skill", Kind::Choice, 1, L"Who turns up: more who play for fun, a mix, or more who play to win.", {L"Calm", L"Mixed", L"Hard"}, {"calm", "mixed", "hard"}},
+    {Id::Match, On::Players, L"In a match", "players.match", Kind::Number, 11, L"The most of them in one Crucible match. The game type may take fewer.", {}, {}, 1, 11, 1},
+    {Id::Crew, On::Players, L"Crew", "players.crew", Kind::Number, 2, L"So many of your crew come along where there is room for more than a fireteam.", {}, {}, 0, 5, 1},
+    {Id::Strangers, On::Players, L"On patrol", "players.patrol", Kind::Number, 9, L"Others who are out there when you are.", {}, {}, 0, 9, 1},
+    {Id::Tower, On::Players, L"In the Tower", "players.tower", Kind::Number, 15, L"People who walk about, look round and shop.", {}, {}, 0, 15, 1},
+    {Id::Friends, On::Players, L"Friends list", "players.friends", Kind::Switch, 1, L"Twelve of them are in the game's own roster, and come when you invite them.", {}, {}, 0, 1, 1, L"", true},
+    {Id::Goals, On::Players, L"Goals", "players.goals", Kind::Switch, 0, L"In strikes and on patrol they decide for themselves what matters most just now.", {}, {}, 0, 1, 1, L"", true},
+
+    // --- VR (native/README.md, "VR headsets"). Smooth turning at 120 and vibration at 100 are what was played with and found good (27 Dec). Not here, because
+    // they are for measuring: D1_VR_MAX_FOV and D1_VR_FRUSTUM.
+    {Id::Turning, On::Vr, L"Turning", "vr.turning", Kind::Choice, 0, L"Smooth follows the stick. Snap turns you in steps, which is easier on the stomach.", {L"Smooth", L"Snap"}, {"smooth", "snap"}},
+    {Id::Turn, On::Vr, L"Speed", "vr.turn", Kind::Number, 120, L"Of smooth turning, in degrees a second.", {}, {}, 30, 360, 10, L"\u00B0"},
+    {Id::Snap, On::Vr, L"Step", "vr.snap", Kind::Choice, 1, L"How far one push of the stick turns you.", {L"30\u00B0", L"45\u00B0", L"60\u00B0", L"90\u00B0"}, {"30", "45", "60", "90"}, 0, 0, 1, L"", true, true},
+    {Id::Vibration, On::Vr, L"Vibration", "vr.vibration", Kind::Number, 100, L"Of the headset's controllers. 0 is off.", {}, {}, 0, 400, 25, L" %"},
+    {Id::Hand, On::Vr, L"Gun hand", "vr.hand", Kind::Choice, 0, L"Left swaps everything the two controllers do.", {L"Right", L"Left"}, {"right", "left"}, 0, 0, 1, L"", true},
+    {Id::Pads, On::Vr, L"Headset's controllers", "vr.controllers", Kind::Switch, 1, L"Off, they do nothing in the game. A gamepad, mouse and keyboard work either way."},
+    {Id::ScreenWidth, On::Vr, L"Width", "vr.width", Kind::Number, 300, L"How wide the screen is.", {}, {}, 100, 1000, 25, L" cm"},
+    {Id::ScreenDistance, On::Vr, L"Distance", "vr.distance", Kind::Number, 250, L"How far away it stands.", {}, {}, 100, 1000, 25, L" cm"},
+    {Id::Lean, On::Vr, L"Leaning", "vr.lean", Kind::Number, 50, L"How far your head may move away from the game's camera.", {}, {}, 0, 150, 10, L" cm", true},
+    {Id::World, On::Vr, L"World", "vr.world", Kind::Number, 100, L"Larger or smaller than life, if people and doors look wrong.", {}, {}, 50, 200, 5, L" %", true},
+    {Id::Shows, On::Vr, L"Your monitor shows", "vr.window", Kind::Choice, 0, L"One eye is steady enough to record. Whole is all of it, stretched. Both flickers between the eyes.",
+     {L"Eye", L"Whole", L"Both"}, {"left", "full", "eyes"}},
+    {Id::EyeShape, On::Vr, L"Picture in an eye's shape", "vr.eye", Kind::Switch, 0, L"2688 x 2880 in place of the resolution: nothing is drawn that nobody sees. Menus get the same shape.", {}, {}, 0, 1, 1, L"", true},
+
+    // --- Graphics
+    {Id::Size, On::Graphics, L"Resolution", "graphics.size", Kind::Choice, 0, L"How large the game draws its picture. This costs the most.",
+     {L"Auto", L"1080p", L"1440p", L"4K"}, {"auto", "1920x1080", "2560x1440", "3840x2160"}},
+    {Id::Window, On::Graphics, L"Window", "graphics.window", Kind::Choice, 0, L"F11 changes it while you play.", {L"Window", L"Full"}, {"off", "borderless"}},
+    {Id::Rate, On::Graphics, L"Frame rate", "graphics.rate", Kind::Choice, 1, L"The most pictures a second.", {L"30", L"60", L"72", L"120", L"144", L"Max"}, {"30", "60", "72", "120", "144", "0"}},
+    {Id::Smooth, On::Graphics, L"In-between pictures", "graphics.smooth", Kind::Switch, 0,
+     L"The game thinks 30 times a second as on the console, and more pictures are drawn between its steps.", {}, {}, 0, 1, 1, L"", true},
+    {Id::Enlarge, On::Graphics, L"FSR", "graphics.fsr", Kind::Switch, 1, L"Keeps edges clean where the window is larger than the picture."},
+    {Id::Sharpness, On::Graphics, L"Sharpness", "graphics.sharpness", Kind::Number, 80, L"Of FSR.", {}, {}, 0, 100, 10, L" %"},
+    {Id::Overlay, On::Graphics, L"Numbers", "graphics.overlay", Kind::Switch, 0, L"Frame rate and frame times in the corner of the picture."},
+
+    // --- Controls
+    {Id::Look, On::Controls, L"Looking", "controls.look", Kind::Number, 100, L"How far the mouse turns you.", {}, {}, 10, 400, 10, L" %"},
+    {Id::Aim, On::Controls, L"Aiming", "controls.aim", Kind::Number, 75, L"The same while you aim, as a part of it.", {}, {}, 10, 200, 5, L" %"},
+    {Id::Invert, On::Controls, L"Inverted", "controls.invert", Kind::Switch, 0, L"Mouse forward looks down."},
+    {Id::Prompts, On::Controls, L"Key pictures", "controls.prompts", Kind::Switch, 0, L"The game's hints show your keys when you touch the keyboard, and the controller's buttons when you touch that."},
+
+    // --- Guardian
+    {Id::Guardian, On::Guardian, L"Guardian", "guardian.who", Kind::Choice, 0, L"", {L"Yours", L"Geared", L"Fresh"}, {"own", "geared", "new"}},
+};
+static_assert(std::size(kSettings) == static_cast<size_t>(Id::Count));
+
+inline const Setting& Of(Id id) {
+    for (const Setting& s : kSettings) {
+        if (s.id == id) return s;
+    }
+    return kSettings[0];
+}
+
+inline int Words(const Setting& s) {
+    int n = 0;
+    while (n < static_cast<int>(std::size(s.words)) && s.words[n]) ++n;
+    return n;
+}
+
+// What is so now. A line that says nothing sensible does not count.
+inline int Now(std::string_view ini, const Setting& s) {
+    const auto line = ini::Get(ini, s.key);
+    if (!line) return s.normal;
+    if (s.kind == Kind::Switch) return *line == "on" ? 1 : *line == "off" ? 0 : s.normal;
+    if (s.kind == Kind::Number) {
+        const int n = ini::GetInt(ini, s.key, INT_MIN);
+        return n < s.least || n > s.most ? s.normal : n;
+    }
+    for (int i = 0; i < Words(s); ++i) {
+        if (*line == s.values[i]) return i;
+    }
+    return s.normal;
+}
+inline int Now(std::string_view ini, Id id) { return Now(ini, Of(id)); }
+inline bool IsOn(std::string_view ini, Id id) { return Now(ini, id) != 0; }
+inline const char* Value(std::string_view ini, Id id) { return Of(id).values[Now(ini, id)]; }  // of a choice
+
+inline std::string Choose(std::string_view ini, const Setting& s, int value) {
+    if (value == s.normal) return ini::Unset(ini, s.key);
+    if (s.kind == Kind::Switch) return ini::Set(ini, s.key, value ? "on" : "off");
+    if (s.kind == Kind::Number) return ini::Set(ini, s.key, std::to_string(std::clamp(value, s.least, s.most)));
+    return value >= 0 && value < Words(s) ? ini::Set(ini, s.key, s.values[value]) : std::string(ini);
+}
+inline std::string Choose(std::string_view ini, Id id, int value) { return Choose(ini, Of(id), value); }
+
+inline std::string Defaults(std::string_view ini, On page) {
+    std::string out(ini);
+    for (const Setting& s : kSettings) {
+        if (s.page == page) out = ini::Unset(out, s.key);
+    }
+    return out;
+}
+
+// --- The three ways to play, and who plays with you -----------------------------------------------------------------------------------------
+
+enum Mode { kMonitor, kCinema, kStereo };
+inline constexpr const wchar_t* kModeLine[] = {L"The game on your monitor.", L"The same game on a large screen in your headset.", L"You are inside, in 3D. An early version."};
+enum Who { kNobody, kFriends, kEverywhere };
+inline constexpr const wchar_t* kWhoLine[] = {L"You are alone, as on an empty server.", L"Your crew comes along. Crucible matches are filled.", L"Crew, strangers on patrol, people in the Tower, full matches."};
+enum Whose { kOwn, kGeared, kNew };
+inline constexpr const wchar_t* kWhoseLine[] = {L"Your own, as you left it.", L"A ready one with good gear, for this session only.", L"A new one from character creation, for this session only."};
+
+// What Auto is. In the headset 4K looks much better than 1080p (seen there, 27 Dec), so it is that where the card has room for it; on the monitor it
+// is what the game always had. The limit is our estimate, not a measurement: 4K alone wants more than 1080p by some gigabytes, and VR draws twice.
+inline constexpr unsigned long long kRoomFor4K = 10ull << 30;
+inline const char* Size(std::string_view ini, unsigned long long cardMemory) {
+    const int picked = Now(ini, Id::Size);
+    if (picked) return Of(Id::Size).values[picked];
+    return Of(Id::Size).values[Now(ini, Id::Mode) != kMonitor && cardMemory >= kRoomFor4K ? 3 : 1];
+}
+
+inline bool InHeadset(std::string_view ini) { return Now(ini, Id::Mode) != kMonitor; }
+
+}  // namespace app::settings
