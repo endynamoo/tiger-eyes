@@ -210,6 +210,11 @@ class HandPlayed(unittest.TestCase):
         self.assertTrue(self.steps[ghost][0].startswith('^0x992bb471/0x1d/34|') and self.steps[ghost + 1][0].startswith('+'))
         self.assertTrue(self.steps[ghost + 1][2][4].startswith('incident=1851:'), 'the way to it opens: the rifle has to lie there')
 
+    def test_no_door_stands_in_the_way_out_of_the_breach(self):
+        """o_breach_doors_exit exists once its row has a body, and then it is shut: no list opens it, so none may make it."""
+        for when, rows, _ in self.steps:
+            self.assertNotIn((M.BREACH, '0x4', 2), rows, when)
+
 
 if __name__ == '__main__':
     unittest.main()
