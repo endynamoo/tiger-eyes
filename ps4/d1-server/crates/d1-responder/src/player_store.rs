@@ -14333,7 +14333,8 @@ content_index	stats
             let subclasses = [STARTING_SUBCLASS[class as usize], SECOND_SUBCLASS[class as usize]];
             let mut want: Vec<u16> = kit[&class].iter().map(|i| i.1).chain(subclasses).collect();
             let mut held: Vec<u16> = slots.iter().map(|i| i.0).collect();
-            (want.sort(), held.sort());
+            want.sort();
+            held.sort();
             assert_eq!(held, want, "{who}: held");
 
             // Worn: one of each but the second subclass and the Default Shader, and the same on the card others see.
@@ -14353,7 +14354,8 @@ content_index	stats
             // Every element is of something held, names it, and has the level and nodes a new Guardian's has.
             let mut instances: Vec<u64> = s.chr().items.iter().map(|i| i.soid).collect();
             let mut of_slots: Vec<u64> = slots.iter().map(|i| i.1).collect();
-            (instances.sort(), of_slots.sort());
+            instances.sort();
+            of_slots.sort();
             assert_eq!(instances, of_slots, "{who}: one element each and none left over");
             for item in &s.chr().items {
                 let e = d1_rsat::decode(ITEM_ELEMENT_TAG, &item.element).unwrap().object;
