@@ -101,6 +101,8 @@ typedef struct {
     u32 swz_key[4], swz_next;
     VkPipeline split_pipe;  // last first pipeline to encounter a late mid-pass texture split
     unsigned split_after;   // prefix to queue on its next use, never a dependency prediction
+    u64 eye_drawn, eye_read;  // D1_GPU_PASSES, D1_VR=3: draws into both pictures, and draws and copies that read both, since the last log
+    u64 eye_back, eye_back_ps;  // draws that read what the frame before left in it, and the last one's pixel shader
 } Target;
 
 typedef struct {
@@ -149,6 +151,7 @@ static struct {
     u64 equal, equal_not, equal_late;  // layers drawn where the depth is EQUAL; those with no matrix of the player's found; left out
     u64 hole_ns, held, stand_ins;  // since when no whole picture came; flips not shown; draws made with the nearest pipeline
     struct { u64 addr, gen; } flipped[8];
+    u64 flip_w[2];            // wctr at the last flips
     VkDescriptorSetLayout cs_dsl;  // D1_COMPUTE: made at the first dispatch
     VkPipelineLayout cs_pl;
     VkDescriptorSet cs_set;
@@ -449,7 +452,7 @@ static void hang_report(Slot* sl, const char* who) {
 #define GP_KEYS 512
 #define GP_PASSQ 4096  // pipeline statistics: passes per batch
 #define GP_STATS 4     // input vertices, vertex shader runs, clipping output primitives, fragment shader runs (bit order)
-typedef struct { u64 id[4]; u32 w, h; VkFormat fmt, dfmt; int ncol; u64 ns, n, draws, idx, st[GP_STATS]; } GpKey;
+typedef struct { u64 id[4]; u32 w, h; VkFormat fmt, dfmt; int ncol, both; u64 ns, n, draws, idx, st[GP_STATS]; } GpKey;
 static struct {
     int mode, nkey;
     VkQueryPool qp[NSLOT];
@@ -464,7 +467,7 @@ static struct {
 } g_gp;
 static int gp_key(const GpKey* q) {
     for (int i = 1; i < g_gp.nkey; i++)
-        if (!memcmp(g_gp.k[i].id, q->id, sizeof q->id) && g_gp.k[i].w == q->w && g_gp.k[i].h == q->h) return i;
+        if (!memcmp(g_gp.k[i].id, q->id, sizeof q->id) && g_gp.k[i].w == q->w && g_gp.k[i].h == q->h && g_gp.k[i].both == q->both) return i;
     if (g_gp.nkey >= GP_KEYS) return 0;
     g_gp.k[g_gp.nkey] = *q;
     return g_gp.nkey++;
@@ -528,8 +531,8 @@ static void gp_report(double secs) {
         else if (b->id[2] == ~0ull)
             d1_log("[gpupass] %5.1f%% %7.2f ms/s %6.1f/s copy: %s", b->ns * 100.0 / all, b->ns / 1e6 / secs, b->draws / secs, g_gp_names[b->id[0]]);
         else
-            d1_log("[gpupass] %5.1f%% %7.2f ms/s %6.1f/s, %.0f draws/s: %s%lx %ux%u, %d colour %s, depth %s 0x%lx", b->ns * 100.0 / all, b->ns / 1e6 / secs,
-                   b->n / secs, b->draws / secs, g_gp.mode > 2 ? "PS 0x" : "0x", b->id[0], b->w, b->h, b->ncol, vk_fmt_name(b->fmt),
+            d1_log("[gpupass] %5.1f%% %7.2f ms/s %6.1f/s, %.0f draws/s: %s%lx %ux%u%s, %d colour %s, depth %s 0x%lx", b->ns * 100.0 / all, b->ns / 1e6 / secs,
+                   b->n / secs, b->draws / secs, g_gp.mode > 2 ? "PS 0x" : "0x", b->id[0], b->w, b->h, b->both ? " for both eyes" : "", b->ncol, vk_fmt_name(b->fmt),
                    b->dfmt ? vk_fmt_name(b->dfmt) : "-", b->id[1]);
         if (b != g_gp.k && b->id[2] != ~0ull && g_gp.mode == 2)
             d1_log("[gpupass]        M/s: %.2f indices drawn, %.2f input vertices, %.2f vertex shader runs, %.2f primitives after clipping, %.1f fragment shader runs",
@@ -2477,6 +2480,7 @@ static void carry_alias(Target* from, Target* to) {
     if (from->depth == to->depth && (from->w != to->w || from->h != to->h)) return;
     u32 mw = from->w < to->w ? from->w : to->w, mh = from->h < to->h ? from->h : to->h;
     if (eye_layers(from) > eye_layers(to)) promote_eyes(to);
+    from->eye_read++;
     u32 fe = eye_layers(from), te = eye_layers(to);  // one picture goes to both eyes
     end_rendering();
     if (to->fresh) { image_barrier(to->img, to->depth); to->fresh = 0; }
@@ -2799,6 +2803,7 @@ int d1_draw_copy_rect(const u32 src[8], const u32 dst[8], u32 sx, u32 sy, u32 dx
             if (eye_layers(st) == 2 && dt->w == st->w && dt->h == st->h) promote_eyes(dt);
             if (dt->fresh) { image_barrier(dt->img, 0); dt->fresh = 0; }
             u32 ne = eye_layers(dt) == 2 ? eye_layers(st) : 1;
+            st->eye_read += ne == 2;
             memory_barrier();
             VkImageCopy rg = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, ne}, {(int32_t)sx, (int32_t)sy, 0},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, ne}, {(int32_t)dx, (int32_t)dy, 0}, {w, h, 1}};
@@ -4536,7 +4541,7 @@ static void ensure_pass(Target* const* col, const u32* slice, Target* dep, VkCle
     D.eye_passes += views != 0;
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {rw, rh}}, 1, views, nca, ca, dep ? &da : NULL, dep && dep->aview ? &sa : NULL};
     if (g_gp.mode) {
-        GpKey q = {.w = rw, .h = rh, .ncol = (int)nca, .dfmt = dep ? dep->fmt : 0};
+        GpKey q = {.w = rw, .h = rh, .ncol = (int)nca, .dfmt = dep ? dep->fmt : 0, .both = views != 0};
         for (u32 i = nca; i-- > 0;) if (col[i]) { q.id[0] = col[i]->addr; q.fmt = col[i]->fmt; }
         q.id[1] = dep ? dep->addr : 0; q.id[2] = nca;
         g_gp_pass = gp_key(&q);
@@ -4963,6 +4968,43 @@ static u32 feedback_bits(const u32* ctx, Target* const* col, const Target* dep, 
 // already, when the draw's shape is placed in the player's picture, or when it fills a picture out of others that have
 // one for each eye. Not for another view's shapes (shadow maps, mirrors), and not for the few pixels a whole picture is
 // summed up in (exposure, the shadow maps' reach): both eyes go by the left one's.
+// D1_GPU_PASSES: which pictures are drawn for each eye, and whether anything reads both of them
+static void eye_reads(Target* const* col, Target* dep, const DrawMsg* m) {
+    int both = 0;
+    for (int i = 0; i < 8; i++) if (col[i] && eye_layers(col[i]) == 2) { col[i]->eye_drawn++; both = 1; }
+    if (dep && eye_layers(dep) == 2) { dep->eye_drawn++; both = 1; }
+    const u32* in = m->data;
+    const ShaderEnt* stages[2] = {m->vs, m->ps};
+    for (int s = 0; s < 2 && both; s++) {
+        int ni = stage_images(stages[s]);
+        for (int i = 0; i < ni; i++) {
+            const u32* t = in + i * 8;
+            Target* from = stages[s]->images[i].type == 9 ? sampled_target(((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8, t) : NULL;
+            if (!from) continue;
+            from->eye_read++;
+            if (from->wstamp > D.flip_w[1] && from->wstamp <= D.flip_w[0] && D.flip_w[1]) { from->eye_back++; from->eye_back_ps = m->ps ? m->ps->addr : 0; }
+        }
+        in += ni * 8 + stage_samplers(stages[s]) * 4;
+    }
+}
+static void eye_reads_log(double secs) {
+    char b[900] = "", back[900] = "";
+    int n = 0, drawn = 0, l = 0;
+    for (int i = 0; i < D.ntg; i++) {
+        Target* t = &D.tg[i];
+        int shown = 0;
+        for (int k = 0; k < 8; k++) shown |= D.flipped[k].addr && D.flipped[k].addr == t->addr;
+        drawn += t->eye_drawn != 0;
+        if (t->eye_drawn && !t->eye_read && !t->depth && !shown && n < (int)sizeof b - 90)
+            n += snprintf(b + n, sizeof b - (size_t)n, "%s0x%lx %ux%u format %d (%.0f draws/s)", n ? ", " : "", (unsigned long)t->addr, t->w, t->h, (int)t->fmt, (double)t->eye_drawn / secs);
+        if (t->eye_back && l < (int)sizeof back - 90)
+            l += snprintf(back + l, sizeof back - (size_t)l, "%s0x%lx %ux%u format %d (%.0f/s, PS 0x%lx)", l ? ", " : "", (unsigned long)t->addr, t->w, t->h, (int)t->fmt,
+                          (double)t->eye_back / secs, (unsigned long)t->eye_back_ps);
+        t->eye_drawn = t->eye_read = t->eye_back = 0;
+    }
+    d1_log("[gpupass] %d pictures were drawn for each eye; nothing reads both of: %s", drawn, n ? b : "none of them, all are used");
+    d1_log("[gpupass] read by draws for both eyes as the frame before left them: %s", l ? back : "none");
+}
 static int draw_eyes(Target* const* col, Target* dep, const DrawMsg* m) {
     Target* all[9];
     int n = 0, any = 0;
@@ -5012,6 +5054,8 @@ int d1_draw_flip(u64 addr) {
     const Target* t = find_target(addr);
     int hole = D.hole, old = 0, i = 0;
     D.hole = 0;
+    D.flip_w[1] = D.flip_w[0];
+    D.flip_w[0] = D.wctr;
     if (t && !t->fresh) {
         while (i < 7 && D.flipped[i].addr && D.flipped[i].addr != addr) i++;
         old = D.flipped[i].addr == addr && D.flipped[i].gen == t->gen;
@@ -5104,7 +5148,7 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     // shaders never write memory). Without it the pass is the rasteriser's alone.
     static int keep_ps = -1;
     if (keep_ps < 0) { const char* e = getenv("D1_DROP_IDLE_PS"); keep_ps = e && !strcmp(e, "0"); }
-    if (D.eyes && m) draw_eyes(col, dep, m);  // (with the pixel shader still there: m has its images)
+    if (D.eyes && m) { draw_eyes(col, dep, m); if (g_gp.mode) eye_reads(col, dep, m); }  // (with the pixel shader still there: m has its images)
     const int layer = D.eyes && m && dep && dep->eyes == 2 && (dctl & 6) == 2 && (dctl & 0x70) != 0x70 && di->count > 6;  // on something drawn before
     if (layer) {
         D.equal++;
@@ -5996,6 +6040,7 @@ void d1_draw_stats(void) {
     if (D.tex_on && g_kept_taken + g_kept_missed)
         d1_log("[tex] memory for new textures: %lu taken from what was kept, %lu allocated; %d pieces kept now (%lu MB)",
                g_kept_taken, g_kept_missed, g_nkept, g_kept_bytes >> 20);
+    if (D.eyes && g_gp.mode) eye_reads_log(span / 1e9);
     gp_report(span / 1e9);
     d1vk_geo_stats(span / 1e9);
     D.gpu_ns = D.wait_ns = D.rec_ns = D.bb_ns = D.tu_ns = D.fl_ns = 0;

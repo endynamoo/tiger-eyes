@@ -790,6 +790,21 @@ static int late(void) {
     all_built();
     PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
     assert(!d1_draw_flip(pic.a) && !D.hole_ns && atomic_load(&g_built) == 3);
+    // and the log's account of who reads what (D1_GPU_PASSES): a pass that reads the picture before and after it is drawn again
+    if (g_gp.mode) {
+        for (int fresh = 0; fresh < 2; fresh++) {
+            PASS_INTO(pic, 0xf, 0);
+            d1_draw_flip(pic.a);
+            if (fresh) { PASS_INTO(pic, 0xf, 0); }
+            into(&other, NULL);
+            tsharp(&g_shr[0x0C], pic);
+            draw(VS_FULL, PS_COPY, 3);
+            dq_drain(d1_split);
+            assert(target(pic)->eye_read == 1u + (u64)fresh && target(pic)->eye_back == 1 && target(pic)->eye_back_ps == g_sh[PS_COPY] && !target(other)->eye_read);
+        }
+        eye_reads_log(1);
+        assert(!target(pic)->eye_read && !target(pic)->eye_drawn && !target(pic)->eye_back);
+    }
 #undef PASS_INTO
     printf("PASS: a picture is shown when it is whole\n");
     return 0;
@@ -870,6 +885,7 @@ int main(int argc, char** argv) {
     env("D1_VR", g_one ? "" : "3");
     int is_late = argc > 1 && !strcmp(argv[1], "late");
     if (!is_late) env("D1_SYNC_PIPELINES", "1");
+    else env("D1_GPU_PASSES", "1");
     env("D1_NO_PIPELINE_CACHE", "1");
     const char* no = device();
     if (no) { printf("SKIP: %s\n", no); return 0; }
