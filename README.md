@@ -7,7 +7,7 @@ things to Project Tiger's work: full VR in true stereo 3D, where you aim, holste
 memory of you.
 
 **[🐯 Project Tiger, which all of this stands on](https://github.com/p3n1cillin/project-tiger-source)** · **[Their website and Dev Blogs](https://d1reimagined.com)** ·
-**[Tell us something](https://github.com/endynamoo/project-tiger-source/issues)**
+**[Tell us something](https://github.com/endynamoo/tiger-eyes/issues)**
 
 - **Can you play Destiny 1 in VR?** We do, on patrol in the Cosmodrome, since December 27, 2026. It is a first look: expect jank.
 - **Which headsets?** It runs through OpenXR. We play it on a Quest 3 over Virtual Desktop; no other headset has been tried yet.
@@ -31,19 +31,19 @@ One eye's view, recorded on the PC. *First evening, December 27, 2026, patrol in
 **Your own body.** Look down, and there are your Guardian's chest, arms and hands. Reach over your shoulder for the sniper rifle, and take it with both hands.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/endynamoo/project-tiger-source/media/vr-body.webp" width="640" alt="From a Guardian's own eyes in the Cosmodrome: the left hand is held up, the right one puts a red hand cannon over the shoulder and comes back with a sniper rifle, and the left hand takes hold of it">
+  <img src="https://raw.githubusercontent.com/endynamoo/tiger-eyes/media/vr-body.webp" width="640" alt="From a Guardian's own eyes in the Cosmodrome: the left hand is held up, the right one puts a red hand cannon over the shoulder and comes back with a sniper rifle, and the left hand takes hold of it">
 </p>
 
 **Out of rounds? Load it yourself.** The empty gun clicks and waits. Take a magazine from your hip and bring it to the gun.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/endynamoo/project-tiger-source/media/vr-reload.webp" width="640" alt="The hand cannon fires until it is empty, the left hand goes down to the hip and comes back to the gun, and the empty drum drops out">
+  <img src="https://raw.githubusercontent.com/endynamoo/tiger-eyes/media/vr-reload.webp" width="640" alt="The hand cannon fires until it is empty, the left hand goes down to the hip and comes back to the gun, and the empty drum drops out">
 </p>
 
 **True stereo.** Both eyes' pictures are made in the same frame, 2688 by 2880 for each eye, and the gun points where your hand points, wherever you look.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/endynamoo/project-tiger-source/media/vr-stereo.webp" width="720" alt="The left and the right eye's pictures side by side: two hands with a hand cannon, the Cosmodrome behind them">
+  <img src="https://raw.githubusercontent.com/endynamoo/tiger-eyes/media/vr-stereo.webp" width="720" alt="The left and the right eye's pictures side by side: two hands with a hand cannon, the Cosmodrome behind them">
 </p>
 
 ## Seen in the game: people to play with
@@ -51,13 +51,13 @@ One eye's view, recorded on the PC. *First evening, December 27, 2026, patrol in
 **Nobody looks like anybody else.** AI players run about in the Tower, stop at the vendors and look at who goes by. Each has a name, a class, armor and a shader of their own.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/endynamoo/project-tiger-source/media/ai-players.webp" width="640" alt="The Tower's plaza at night: AI players in white, black and red armor run past, each with a name over their head">
+  <img src="https://raw.githubusercontent.com/endynamoo/tiger-eyes/media/ai-players.webp" width="640" alt="The Tower's plaza at night: AI players in white, black and red armor run past, each with a name over their head">
 </p>
 
 **Strangers on patrol.** They come in groups of one to three and have plans of their own.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/endynamoo/project-tiger-source/media/ai-patrol.webp" width="640" alt="Patrol in the Cosmodrome: a group of AI players with names over their heads fights beside the player">
+  <img src="https://raw.githubusercontent.com/endynamoo/tiger-eyes/media/ai-patrol.webp" width="640" alt="Patrol in the Cosmodrome: a group of AI players with names over their heads fights beside the player">
 </p>
 
 ## What works

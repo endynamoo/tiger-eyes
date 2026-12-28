@@ -6,7 +6,7 @@
 set(OWN_NAME "Tiger Eyes")           # as people read it
 set(OWN_SHORT "TigerEyes")           # letters only: the program TigerEyes.exe, the folder %LOCALAPPDATA%\TigerEyes, the names of its reports
 set(OWN_WHOSE "Tiger Eyes contributors")
-set(OWN_SOURCE "https://github.com/endynamoo/project-tiger-source")   # where its source and its issues are. Today: the fork
+set(OWN_SOURCE "https://github.com/endynamoo/tiger-eyes")   # where its source and its issues are. Today: the fork
 set(OWN_STAGE "First look")          # stands under the name on Home
 # What it is made from, for Help and the notices.
 set(OWN_UPSTREAM "Project Tiger")
