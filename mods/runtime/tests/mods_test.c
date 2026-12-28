@@ -638,12 +638,18 @@ static void tower_travel(void) {
     CHECK(press(M)); /* it is asked again, and leaves */
     press(ENTER);
     SAW("travel to 95");
-    snprintf(where, sizeof where, "loading");
+    snprintf(where, sizeof where, "loading"); /* all there is to see is black, for up to a minute */
     clear();
-    frame(0.1);
-    CHECK(!count("text "));
+    frame(7);
+    SAW("On the way: Patrol Mars|");
+    NOT_SAW("The game stayed here.");
+    clear();
+    frame(20);
+    SAW("On the way: Patrol Mars   (still looking for others, or loading)|");
     snprintf(where, sizeof where, "world");
     social = 0;
+    frame(0.1);
+    clear();
     frame(7);
     CHECK(!count("text ")); /* there: nothing left over */
 

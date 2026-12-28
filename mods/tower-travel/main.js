@@ -8,11 +8,13 @@ const TEXT = {
     keys: 'Arrows: choose   Enter: go   Esc: close',
     hint: ': pick a destination',
     going: 'On the way: ',
+    long: '   (still looking for others, or loading)',
     shut: "You can't go there yet.",
     stuck: 'The game stayed here. Try again, or go by way of orbit.',
 };
-// Activity indexes of 56578, with the names of tools/launcher/activities.tsv and ps4/fixtures/56578/worlds/activities.tsv
-// (tests/test_tower_travel.py). The Crucible is left out: a Private Match needs its lobby, which is a page of orbit.
+// Activity indexes of 56578, with the names of ps4/fixtures/56578/worlds/activities.tsv (tests/test_tower_travel.py). A strike has several there, one
+// for each playlist and difficulty; these are the ones the game lets a level 40 into on its own (type ACTIVITY_TYPE_STRIKE; seen on This PC, 28 Dec).
+// The Crucible is left out: a Private Match needs its lobby, which is a page of orbit.
 const PLACES = [
     ['Patrol', [
         [93, 'Patrol the Cosmodrome'], [96, 'Patrol the Moon'], [97, 'Patrol Venus'], [95, 'Patrol Mars'],
@@ -34,21 +36,23 @@ const PLACES = [
         [391, 'The Plaguelands'], [393, 'Download Complete'], [395, 'The Iron Tomb'], [457, 'Bad Blood'],
     ]],
     ['Strikes', [
-        [79, 'The Will of Crota (first version)'], [80, 'Dust Palace'], [81, 'Cerberus Vae III'],
-        [86, "Winter's Run"], [288, 'Fallen S.A.B.E.R.'], [291, 'The Sunless Cell'], [294, 'Shield Brothers'],
-        [297, 'Echo Chamber'], [555, 'The Shadow Thief'], [561, 'The Will of Crota (later version)'],
+        [302, "The Devils' Lair"], [307, 'The Summoning Pits'], [309, 'The Nexus'], [558, 'The Nexus (later version)'],
+        [303, 'The Will of Crota'], [561, 'The Will of Crota (later version)'], [304, 'Dust Palace'], [305, 'Cerberus Vae III'],
+        [306, 'The Undying Mind'], [310, "Winter's Run"], [308, 'The Shadow Thief'], [555, 'The Shadow Thief (later version)'],
+        [288, 'Fallen S.A.B.E.R.'], [291, 'The Sunless Cell'], [294, 'Shield Brothers'], [297, 'Echo Chamber'],
+        [340, 'Blighted Chalice'], [426, 'The Wretched Eye'], [429, 'Sepiks Perfected'], [432, 'The Abomination Heist'],
     ]],
     ['Raids', [
         [12, 'Vault of Glass'], [15, "Crota's End"], [160, "King's Fall"],
     ]],
 ];
-const ROWS = 14, HINT = 8, PATIENCE = 6;
+const ROWS = 14, HINT = 8, PATIENCE = 6, SLOW = 20, LONGEST = 240;
 const COLOUR = { open: 0xffffffff, shut: 0x8c8c8cff, title: 0xffe066ff, dim: 0xb4b4b4ff, refused: 0xff5c5cff };
 
 let open = false, tab = 0, was = false;
 const row = PLACES.map(() => 0);
 let note = null; // { text, colour, until }
-let going = null; // { name, until }
+let going = null; // { name, since, left }: left once the Tower is behind us
 
 const here = () => mod.game.where === 'world' && mod.travel.here();
 const say = (text, colour, seconds) => { note = { text, colour, until: mod.now() + seconds }; };
@@ -71,7 +75,7 @@ function go() {
         return;
     }
     close();
-    if (mod.travel.go(activity)) going = { name, until: mod.now() + PATIENCE };
+    if (mod.travel.go(activity)) going = { name, since: mod.now(), left: false };
     else say(TEXT.stuck, COLOUR.refused, HINT);
 }
 
@@ -109,9 +113,11 @@ mod.on('wheel', dy => {
 
 mod.on('game', () => {
     if (mod.game.where !== 'world') {
-        going = null;
         note = null;
         was = false;
+        if (going) going.left = true;
+    } else if (going && going.left) {
+        going = null; // there
     }
     if (mod.game.where !== 'world' || mod.game.inMenu) close();
 });
@@ -123,12 +129,17 @@ function line(text, colour, w, h, size) {
 }
 
 mod.on('draw', () => {
-    if (mod.game.where !== 'world') return;
     const { w, h, scale } = mod.draw.size(), size = 18 * scale, now = mod.now();
+    if (going && now - going.since >= LONGEST) going = null;
+    if (mod.game.where !== 'world') {
+        // a strike looks for others for up to a minute, and all there is to see is black
+        if (going) line(TEXT.going + going.name + (now - going.since > SLOW ? TEXT.long : ''), COLOUR.title, w, h, size);
+        return;
+    }
     const can = here();
     if (can && !was && mod.settings.hint) say(mod.keyName('open') + TEXT.hint, COLOUR.title, HINT);
     was = can;
-    if (going && now >= going.until) {
+    if (going && !going.left && now - going.since >= PATIENCE) {
         going = null;
         say(TEXT.stuck, COLOUR.refused, HINT);
     }

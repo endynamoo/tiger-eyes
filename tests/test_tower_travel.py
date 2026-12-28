@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The destinations of the Tower travel mod (mods/tower-travel/main.js) are activities of 56578 under their own names, and
-the missions, strikes and raids are the ones the launcher offers."""
+the missions and raids are the ones the launcher offers. Of a strike it has the version of its own, no playlist's and no lower difficulty's."""
 import re
 import unittest
 from pathlib import Path
@@ -41,11 +41,23 @@ class Destinations(unittest.TestCase):
         every = [i for tab in self.places.values() for i, _ in tab]
         self.assertEqual(len(every), len(set(every)))
 
-    def test_missions_strikes_and_raids_are_the_launchers(self):
-        for tab, kind in (("Story", "story"), ("Strikes", "strike"), ("Raids", "raid")):
+    def test_missions_and_raids_are_the_launchers(self):
+        for tab, kind in (("Story", "story"), ("Raids", "raid")):
             offered = [(int(r["index"]), r["name"]) for r in rows(ROOT / "tools/launcher/activities.tsv") if r["kind"] == kind]
             self.assertTrue(offered)
             self.assertEqual(self.places[tab], offered)
+
+    def test_every_strike_once_in_each_of_its_worlds(self):
+        first, theirs = {}, {}
+        for i, r in sorted(self.activities.items()):          # the lowest of a world's own versions; the others are harder ones
+            if r["type"] == "ACTIVITY_TYPE_STRIKE" and r["world"] != "-" and not r["world"].endswith(("_com01", "_redux")):  # (reworks, shut: 300, 456)
+                first.setdefault((r["name"], r["world"]), i)
+        for index, name in self.places["Strikes"]:
+            r, plain = self.activities[index], name.replace(" (later version)", "")
+            self.assertEqual((r["name"], r["type"]), (plain, "ACTIVITY_TYPE_STRIKE"))
+            theirs[(plain, r["world"])] = index
+        self.assertEqual({k: v for k, v in first.items() if k[0] in {n for n, _ in theirs}}, theirs)
+        self.assertEqual({n for n, _ in first}, {n for n, _ in theirs})  # no strike is missing
 
     def test_patrols_are_the_ones_with_a_world(self):
         loaded = {(i, r["name"]) for i, r in self.activities.items() if r["type"] == "ACTIVITY_TYPE_EXPLORE" and r["world"] != "-"}
