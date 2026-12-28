@@ -13,7 +13,7 @@ static u64 g_eb;  // the executable: only the classes' tables count, and those o
 static u8* take(u32 n) { g_top = (g_top + 15) & ~15u; u8* p = g_mem + g_top; g_top += n; assert(g_top < sizeof g_mem); return p; }
 
 typedef struct W { u64 at; struct W *kid[12]; int kids, piece; float n[5]; u32 from, to; const char* name; } W;
-static W g_w[64];
+static W g_w[128];
 static int g_nw;
 static void ring(u64 head) { memcpy((void*)head, (u64[2]){head, head}, 16); }
 static void link_to(u64 head, u64 node) {  // at its end
@@ -38,6 +38,8 @@ static float number(u64 at, int i) {
     assert(!"a widget");
     return 0;
 }
+static u64 g_from, g_to, g_no;  // what can be read: all of the test's memory, but for one place
+static int valid(u64 at, u64 n) { return at >= g_from && at + n <= g_to && !(g_no >= at && g_no < at + n); }
 enum { SEEN = 1, OWN = 0x10, SCREEN = 0x1951B30, PLAIN = HV_CONTAINER, TEXT = 0x1950BE0 };
 static struct { W *play, *hud, *prompt, *cover, *points, *cross, *art, *notes, *hurt, *middle, *line, *window; } S;
 static u64 g_manager;
@@ -136,7 +138,7 @@ static void test_sort(void) {
     interface();
     u64 l = list_of(0, &S.play, 1);
     HudParts h;
-    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number);
+    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number, valid);
     assert(h.n == 5 && h.list == l && h.base == (u64)g_cmd);
     assert(what_of(&h, S.hud) == HUD_PANEL && what_of(&h, S.prompt) == HUD_PANEL && what_of(&h, S.line) == HUD_PANEL);
     assert(what_of(&h, S.cross) == HUD_CROSS && what_of(&h, S.notes) == HUD_NOTES);
@@ -151,8 +153,8 @@ static void test_sort(void) {
     widget(S.hurt, TEXT, SEEN, 0, 0, 5, 5, "an arrow");
     widget(S.hurt, TEXT, SEEN, 0, 0, 5, 5, "another");
     u64 m = list_of(1, &S.play, 1);
-    assert(S.hud->from != was && hud_again(&next, m, &h) && next.list == m && what_of(&next, S.hud) == HUD_PANEL && next.n == 5);
-    assert(!hud_again(&next, list_of(0, both, 2), &h));
+    assert(S.hud->from != was && hud_again(&next, m, &h, valid) && next.list == m && what_of(&next, S.hud) == HUD_PANEL && next.n == 5);
+    assert(!hud_again(&next, list_of(0, both, 2), &h, valid));
     // a window that waits for a button is all of it before the player; one that only shows something stays
     for (int input = 0; input < 2; input++) {
         interface();
@@ -161,7 +163,7 @@ static void test_sort(void) {
         screen_in(other, 1, input ? 4 : 0);
         both[0] = S.play; both[1] = other;
         l = list_of(0, both, 2);
-        hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number);
+        hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number, valid);
         assert(h.n == 5u + (u32)input && what_of(&h, other) == (input ? HUD_PANEL : 0) && what_of(&h, S.hud) == HUD_PANEL);
     }
     // sprinting there is no crosshair, and the notes stay notes
@@ -169,16 +171,41 @@ static void test_sort(void) {
     u16 hidden = OWN;
     memcpy((void*)(S.cross->at + 0x1E), &hidden, 2);
     l = list_of(0, &S.play, 1);
-    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number);
+    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number, valid);
     assert(h.n == 4 && what_of(&h, S.notes) == HUD_NOTES);
     // nothing on the screen, and lists that make no sense
     u16 gone = 0;
     memcpy((void*)(S.play->at + 0x1E), &gone, 2);
-    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number);
+    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number, valid);
     assert(!h.n);
     u64 empty[8] = {0};
-    hud_sort(&h, (u64)empty, g_manager, g_eb, 2688, 1512, number);
-    assert(!h.n && !hud_again(&next, (u64)empty, &h));
+    hud_sort(&h, (u64)empty, g_manager, g_eb, 2688, 1512, number, valid);
+    assert(!h.n && !hud_again(&next, (u64)empty, &h, valid));
+}
+
+// Anything that isn't what it is taken for: no parts at all, and nothing is read beyond it
+static void test_odd(void) {
+    HudParts h;
+    for (int k = 0; k < 7; k++) {
+        interface();
+        u64 l = list_of(0, &S.play, 1), junk = 0x4170D6014170D601ull, two[2] = {junk, junk}, sound = g_eb + PLAIN;
+        g_no = 0;
+        if (k == 1) memcpy((void*)S.notes->at, &junk, 8);                          // a widget of no class
+        if (k == 2) g_no = S.hud->at + 0x50;                                       // one that isn't there any more
+        if (k == 3) memcpy((void*)(S.hurt->at + 0x48), two, 16);                   // children that lead nowhere
+        if (k == 4) { u64 self = S.cross->at + 0x38; memcpy((void*)self, &self, 8); }  // a ring that never closes
+        if (k == 5) { u64 n = 1ull << 40; memcpy((void*)(l + 0x28), &n, 8); }      // an index longer than there is memory
+        if (k == 6) memcpy((void*)(l + 0x18), &junk, 8);                           // or somewhere else
+        int ok = hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number, valid);
+        assert(k ? !h.n && ok == (k > 4) : ok && h.n == 5);  // (without an index there is nothing to sort)
+        memcpy((void*)S.hud->at, &sound, 8);
+    }
+    g_no = 0;
+    // deep as it may be, it is gone through
+    interface();
+    W* w = S.hud;
+    for (int i = 0; i < 40; i++) w = widget(w, PLAIN, SEEN, 0, 0, 5, 5, "deeper");
+    assert(hud_sort(&h, list_of(0, &S.play, 1), g_manager, g_eb, 2688, 1512, number, valid) && h.n == 5);
 }
 
 // What each of the two drawings shows, going from command to command as the game does (0x8B7DB0)
@@ -200,7 +227,7 @@ static void test_passes(void) {
     interface();
     u64 l = list_of(0, &S.play, 1);
     HudParts h;
-    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number);
+    hud_sort(&h, l, g_manager, g_eb, 2688, 1512, number, valid);
     static const struct { u8 up, out; } way[] = {{HUD_PANEL, 0}, {HUD_PANEL | HUD_NOTES, HUD_CROSS}, {0, 0}, {0, HUD_CROSS}};
     for (int k = 0; k < 4; k++) {
         memset(g_shown, 0, sizeof g_shown);
@@ -258,7 +285,9 @@ static void test_see_through(void) {
 
 int main(void) {
     g_eb = 0x400000;
+    g_from = 0x10000; g_to = 1ull << 47;
     test_sort();
+    test_odd();
     test_passes();
     test_see_through();
     puts("hud_parts_test: ok");

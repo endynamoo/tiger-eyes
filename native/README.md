@@ -463,10 +463,11 @@ What to know:
   before them, wherever they face by then. **Not yet tried in a headset.**
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo the instruments and messages (radar, ammunition, health, super, objectives, prompts) hang before the player on a panel of
-  their own, bent like the screen and coming along the same way, and a little down, where eyes rest. Names, way points, the direction of
-  damage and the crosshair belong to the world and stay in the eyes' pictures. With the gun in the hand the crosshair is left out: it
-  shows where the head points. **Not yet tried in a headset.** The PC's window shows the eye's picture, without the panel.
+- In stereo the interface is in the eyes' pictures, around their middle and as far away as the sky. With `D1_VR_HUD_LAYER=1` the instruments
+  and messages (radar, ammunition, health, super, objectives, prompts) hang before the player instead, on a panel of their own, bent like
+  the screen and coming along the same way, and a little down, where eyes rest. Names, way points, the direction of damage and the
+  crosshair belong to the world and stay in the eyes' pictures; with the gun in the hand the crosshair is left out, as it shows where
+  the head points. **Off by default, as it has not been seen to work in the game yet.** The PC's window doesn't show the panel.
 - In stereo there is no zoom when aiming.
   Without a controller, aiming down sights brings the weapon in front of one eye (`D1_VR_SIGHT_EYE`); the slower walk and the steadier shots are the game's.
 - Stereo frames are drawn without what the game does to a finished picture and to its camera: depth of field, motion blur, dark corners,
@@ -597,10 +598,10 @@ What these say is read when the game starts: a change takes a restart (but for w
 | `D1_VR_BODY` | 1 | the player's own Guardian in stereo: chest, arms and legs under the headset, the arms by both controllers. `arms`: no chest; 0: the game's own arms, which end at the shoulder |
 | `D1_VR_BODY_WRIST` | 0 | degrees a free hand is bent up on its controller (-90 to 90) |
 | `D1_VR_BODY_HIDE` | - | models that are not to be drawn before the player's own eyes, by the numbers the log gives them (`[body] model 0x...`), with commas |
-| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1): the default is a panel 60 degrees wide. 0 for none |
-| `D1_VR_HUD_DISTANCE` | 1.4 | how far away the panel is, metres (0.5 to 100) |
-| `D1_VR_HUD_LAYER` | 1 | 0: no panel, all of the interface is in the eyes' pictures, around their middle and as far away as the sky |
-| `D1_VR_CROSSHAIR` | 0 | 1: the game's crosshair is there with the gun in the hand, too |
+| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none. With the panel the default is 60 degrees wide |
+| `D1_VR_HUD_LAYER` | 0 | 1: the instruments and messages on a panel before the player. Not yet seen to work: the log's `[hud]` lines say what became of it, and on anything unexpected all of it is in the eyes' pictures again |
+| `D1_VR_HUD_DISTANCE` | 0 | how far away the interface stands, metres; 0: as far as the sky, and the panel at 1.4 (0.5 to 100). With `D1_VR=3` only the panel can be nearer |
+| `D1_VR_CROSSHAIR` | 0 | with the panel, 1: the game's crosshair is there with the gun in the hand, too |
 | `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_SNAP` | 0 | 0: smooth turning. 15 to 90: each push of the turning stick turns by so many degrees at once |
 | `D1_VR_AIM` | hand | `hand`: with a controller the gun is aimed by the hand. `head`: always by the head |

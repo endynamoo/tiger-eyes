@@ -2,6 +2,7 @@
 // The game's interface in a picture in the shape of an eye (src/d1hud.c): what is laid out for a 16:9 screen has to come to
 // stand uncut in the picture's middle, and names and markers on what they belong to. With D1_EBOOT by the game's own code.
 #include "../src/d1hud.c"
+#include <immintrin.h>
 #include <stdarg.h>
 #include "game_code.h"
 
@@ -17,6 +18,7 @@ enum { W = 2688, H = 2880, HB = 1512, STEREO = 1 };
 static int g_render_w = W, g_render_h = H, g_have_code, g_vr = 1, g_stereo, g_eye, g_prompt;
 int d1_render_width(void) { return g_render_w; }
 int d1_render_height(void) { return g_render_h; }
+int d1_mem_valid(u64 a, u64 n) { return a >= 0x10000 && a + n < 1ull << 47; }
 Module* d1_module_by_addr(u64 a) { static Module m; (void)a; return g_have_code ? &m : NULL; }
 D1MouseUiMode d1_mouse_ui_mode(void) { return g_prompt ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE; }
 int d1_vr_wanted(void) { return g_vr; }
@@ -131,6 +133,7 @@ static void ends(u32 at) { u32 w = (g_end - at) << 8 | g_cmds[at]; memcpy(g_cmds
 static char g_seen[64];
 static void on_leaf(u64* r, float* x) { (void)x; u32 at = (u32)(r[13] - (u64)g_cmds); size_t n = strlen(g_seen); g_seen[n] = (char)g_cmds[at + 0x18]; g_seen[n + 1] = 0; }
 static u32 leaf(char name, u32 from, int inside) { u32 at = cmd(0x11, from, inside); g_cmds[at + 0x18] = (u8)name; return at; }
+static HudParts g_walk;
 static void test_walker(void) {
     // root { a  A{ b }  panel{ c  B{ d } e }  cross{ f }  C{ panel{ g } h }  i }
     u32 root = cmd(HUD_NOTHING, 0, 0), a = leaf('a', root, 1), A = cmd(1, a, 0);
@@ -142,6 +145,7 @@ static void test_walker(void) {
     u32 C = cmd(1, cross, 0), p2 = cmd(1, C, 1);
     leaf('g', p2, 1); ends(p2); leaf('h', p2, 0); ends(C); leaf('i', C, 0); ends(root);
     HudParts h = {.base = (u64)g_cmds, .n = 3, .p = {{p1, cross, HUD_PANEL}, {cross, C, HUD_CROSS}, {p2, p2 + (hud_u32((u64)g_cmds + p2) >> 8), HUD_PANEL}}};
+    g_walk = h;
     static const struct { int going, only; u8 what; const char* seen; } way[] = {
         {0, 0, 0, "abcdefghi"}, {1, 1, HUD_PANEL, "cdeg"}, {1, 0, HUD_PANEL, "abfhi"}, {1, 0, HUD_PANEL | HUD_CROSS, "abhi"}, {1, 0, HUD_CROSS, "abcdeghi"}};
     static _Alignas(32) u8 ctx[0x7000];
@@ -167,9 +171,28 @@ static void test_walker(void) {
     printf("the game's walker shows %s on the panel, and %s in the picture with the gun in the hand\n", way[1].seen, way[3].seen);
 }
 // The pool the game takes its surfaces from (0x26F2398): one entry free, and its memory
+static u32 g_pm4[0x1000];
+// Commands for the graphics chip, as the game's own binding of surface s writes them: what one of its registers is set to
+static u32 bound_as(u64 gfx, u32 s, u32 reg) {
+    u64 chip = hud_u64(gfx + 0x50), from = (u64)g_pm4;
+    memset(g_pm4, 0, sizeof g_pm4);
+    memcpy((void*)(chip + 0x10), &from, 8);
+    ((PS4_SYSV_ABI void (*)(u64, u32, u32, u32, u32, u32))(uintptr_t)(EB + 0x81C5A0))(EB + SURFACES, 0, s, 0, 0, 0);  // (0x818A30 only turns its arguments round)
+    u32 n = (u32)((hud_u64(chip + 0x10) - from) / 4), found = 0, v = 0;
+    assert(n > 8 && n < 0x1000);
+    for (u32 i = 0; i < n;) {
+        u32 h = g_pm4[i], count = (h >> 16 & 0x3FFF) + 2;
+        assert(h >> 30 == 3);
+        if ((h >> 8 & 0xFF) == 0x69 && reg >= g_pm4[i + 1] && reg < g_pm4[i + 1] + count - 2) { v = g_pm4[i + 2 + reg - g_pm4[i + 1]]; found++; }
+        i += count;
+    }
+    assert(found);
+    return v;
+}
 static struct { u32 s; int bound, cleared, drawn, given; u32 w, h; float near, far; u64 packet; } g_did;
 static PS4_SYSV_ABI void f_bind(u32 z, u32 s, u32 a, u32 b, u32 c) { assert(!z && !a && !b && !c); g_did.s = s; g_did.bound++; }
-static PS4_SYSV_ABI void f_viewport(u64 gfx, u32 x, u32 y, u32 w, u32 h, float n, float f) { assert(gfx && !x && !y); g_did.w = w; g_did.h = h; g_did.near = n; g_did.far = f; }
+static u64 g_ctx_is;
+static PS4_SYSV_ABI void f_viewport(u64 gfx, u32 x, u32 y, u32 w, u32 h, float n, float f) { assert(gfx == g_ctx_is && !x && !y); g_did.w = w; g_did.h = h; g_did.near = n; g_did.far = f; }
 static PS4_SYSV_ABI void f_clear(u32 c, u32 z, u32 s, u32 u) { assert(c == 1 && !z && !s && !u && g_did.bound); g_did.cleared++; }
 static char g_order[64];
 static PS4_SYSV_ABI void f_draw(u64 packet, u32 s) {
@@ -186,7 +209,13 @@ static void test_layer(void) {
     static _Alignas(64) u8 gfx[0x8000];
     u64 g = (u64)gfx, memory = 0x1230000000ull;
     u32 room[2] = {0, 64u << 20}, one = 1, which = 7;
-    memcpy(T + 0x5420, &g, 8); memcpy((void*)(EB + 0x26EE6A0), &g, 8);
+    static _Alignas(64) u8 chip[0x4000];
+    const u64 commands[3] = {(u64)g_pm4, (u64)(g_pm4 + 0x1000), (u64)g_pm4};
+    memcpy(chip, commands, sizeof commands);
+    u64 c = (u64)chip, pass = 0x4170D6014170D601ull;
+    memcpy(gfx + 0x50, &c, 8);
+    memcpy(T + SURFACES_GFX, &g, 8); memcpy((void*)(EB + OWN_GFX), &g, 8); memcpy((void*)(EB + 0x26EE6A0), &pass, 8);
+    g_ctx_is = g;
     memcpy(T + 0x65B8, &memory, 8); memcpy(T + 0x65C0, room, 8); memcpy(T + 0x6408, &one, 4); memcpy(T + 0x640C, &which, 4);
     memset(T + 7 * 0xE0 + 0x28, 0xFF, 4);
     assert(L.on && L.w == 1600 && L.h == 900 && g_from == L.at && g_to == L.at + 4 * L.bytes && g_to < 1ull << 40);
@@ -202,6 +231,10 @@ static void test_layer(void) {
         assert((cb[4] >> 2 & 31) == 10);  // COLOR_8_8_8_8
         assert(hud_u32((u64)T + 0x65C0) >= 1600 * 900 * 4 && !hud_u64((u64)gfx + 0x40) && !hud_u64((u64)gfx + 0x48));
         if (!k) printf("the game's pool gives surface %u: %ux%u at our address, format %u of kind %u, %u KB of it\n", s, pitch, high, cb[4] >> 2 & 31, cb[4] >> 8 & 7, hud_u32((u64)T + 0x65C0) >> 10);
+        // the chip is told of our address, by the game's own binding
+        u32 told = bound_as(g, s, 0x318);
+        assert((u64)told << 8 == L.at + (u64)(k % SLOTS) * L.bytes && bound_as(g, s, 0x319) == cb[1]);
+        if (!k) printf("the game's binding tells the graphics chip 0x%llx\n", (unsigned long long)told << 8);
         game.give_back(s);
         assert(!hud_u32((u64)T + 0x65C0) && hud_u32((u64)T + 0x6408) == 1);  // the pool is as it was
     }
@@ -234,8 +267,10 @@ static void test_layer(void) {
     memcpy(T + 0x65C4, &none, 4);
     g_tag = 201; g_both = g_gun = 0;
     g_said[0] = 0;
-    draw_begins();
-    assert(!L.on && !tl_pass.going && !d1_hud_picture(201, &pic) && strstr(g_said, "no layer for the interface"));
+    for (int i = 1; i <= MOST_FAILS; i++) {  // (for a moment that is no matter: the next frame may have one again)
+        draw_begins();
+        assert(L.on == (i < MOST_FAILS) && !tl_pass.going && !d1_hud_picture(201, &pic) && !strstr(g_said, "no layer for the interface") == (i < MOST_FAILS));
+    }
     L.cross = 0; g_gun = 1;
     draw_begins();
     assert(tl_pass.going && tl_pass.what == HUD_CROSS);
@@ -246,10 +281,106 @@ static void test_layer(void) {
     atomic_store(&L.on, 1);
     memcpy(g_packet + 0x187E0, &(u64){0}, 8);
 }
+// All of it by the game's own 0x8B68E0, with everything of ours in it. What it draws on, where to and what it clears is only noted.
+// The values it finds are those of the first run in the game, which ended here: the pass begins with numbers for a shader, and
+// they were taken for the graphics context.
+static char g_notes[512];
+static void note(const char* fmt, ...) {
+    size_t n = strlen(g_notes);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_notes + n, sizeof g_notes - n, fmt, ap);
+    va_end(ap);
+}
+static void on_bind(u64* r, float* x) { (void)x; note(" bind%u", (u32)r[10]); assert(!r[9] && !(u32)r[13] && !(u32)r[14] && !(u32)r[8]); }
+static void on_viewport(u64* r, float* x) {
+    note(r[9] == g_ctx_is ? " view" : " WRONG");
+    note("%ux%u", (u32)r[14], (u32)r[8]);
+    assert(!(u32)r[10] && !(u32)r[13] && x[0] == 0 && x[8] == 1);
+}
+static void on_clear(u64* r, float* x) {
+    (void)x;
+    const u64* colour = (const u64*)(g_ctx_is + 0x40);
+    note(!colour[0] && !colour[1] ? " clear" : " UNCLEAN");
+    assert((u32)r[9] == 1 && !(u32)r[10] && !(u32)r[13] && !(u32)r[14]);
+}
+static void on_leaf_note(u64* r, float* x) { on_leaf(r, x); size_t n = strlen(g_notes); note("%s%c", n && g_notes[n - 1] <= '9' ? " " : "", g_seen[strlen(g_seen) - 1]); }
+static PS4_SYSV_ABI u64 f_none(void) { return 0; }
+static PS4_SYSV_ABI __m128 f_planes(void) { return (__m128){1, 1, 0, 0}; }
+static const u8 k_noted[] = {0x90, 0x90, 0x90, 0x90, 0x90, 0xC3};
+static void ready_whole(void) {  // before the detours are sealed, and after they were looked at
+    static const u8 scope[] = {0x48, 0xC7, 0x07, 0, 0, 0, 0, 0xC6, 0x47, 0x08, 1, 0xC3}, one[] = {0xB8, 1, 0, 0, 0, 0xC3};
+    put_code(0x8BD260, scope, sizeof scope);  // the matrix, for the shaders
+    put_code(0x7EA940, one, sizeof one);
+    put_code(0x818A30, k_noted, 6); put_code(0x7DE370, k_noted, 6); put_code(0x81C520, k_noted, 6);
+    assert(d1_detour(0x818A30, k_noted, 5, on_bind) && d1_detour(0x7DE370, k_noted, 5, on_viewport) && d1_detour(0x81C520, k_noted, 5, on_clear));
+}
+static u8 g_was[3];
+static void test_whole(void) {
+    put_code(0x8B7D04, g_was, 3);
+    static _Alignas(64) u8 gfx[0x8000], chip[0x4000];
+    const u64 commands[3] = {(u64)g_pm4, (u64)(g_pm4 + 0x1000), (u64)g_pm4};
+    memcpy(chip, commands, sizeof commands);
+    u8* T = (u8*)(EB + SURFACES);
+    u64 g = (u64)gfx, c = (u64)chip, zero = (u64)f_none, planes = (u64)f_planes, junk = 0x4170D6014170D601ull, memory = 0x1230000000ull;
+    u32 room[2] = {0, 64u << 20}, one = 1, which = 7;
+    g_ctx_is = g;
+    memset(gfx, 0x11, sizeof gfx);
+    memset(gfx + 0x1E78, 0, 0x700);  // (the textures bound: none)
+    memcpy(gfx + 0x50, &c, 8);
+    for (int i = 0; i < 0x200; i++) memcpy((void*)(EB + 0x26EE6A0 + 8 * i), &junk, 8);
+    memcpy((void*)(EB + 0x273BF50 + 0x10), &zero, 8);
+    memcpy((void*)(EB + 0x273BF20 + 8), &planes, 8);
+    memcpy(T + 0x65B8, &memory, 8); memcpy(T + 0x65C0, room, 8); memcpy(T + 0x6408, &one, 4); memcpy(T + 0x640C, &which, 4);
+    memset(T + 7 * SURFACE + 0x28, 0xFF, 4);
+    game.bind = (void*)(EB + 0x818A30); game.viewport = (void*)(EB + 0x7DE370); game.clear = (void*)(EB + 0x81C520); game.draw = (void*)(EB + 0x8B68E0);
+    static struct { u64 base, more[7]; } list;
+    list.base = (u64)g_cmds;
+    u64 l = (u64)&list;
+    HudParts h = g_walk;
+    h.list = l;
+    g_sorted[2].parts = h;
+    typedef PS4_SYSV_ABI void (*Draw)(u64, u32);
+    Draw draw = (Draw)(uintptr_t)(EB + 0x8B68E0);
+    static const struct { int stereo, both, gun; u32 tag; int broken; const char* notes; } way[] = {
+        {0, 0, 0, 0, 0, " bind0 view2688x2880 abcdefghi"},                 // flat: the game's own way, and nothing else
+        {1, 0, 0, 300, 0, " bind0 view2688x2880 abfhi"},                   // the left eye: without the panel's parts
+        {1, 0, 0, 301, 0, " bind7 view1600x900 clear bind7 view1600x900 cdeg bind0 view2688x2880 abfhi"},
+        {1, 1, 1, 302, 0, " bind7 view1600x900 clear bind7 view1600x900 cdeg bind0 view2688x2880 abhi"},
+        {1, 1, 0, 304, 1, " bind0 view2688x2880 abcdefghi"},               // the interface has another context than the surfaces
+        {1, 1, 0, 306, 2, ""},                                             // or none: then the game itself doesn't draw
+        {1, 1, 0, 308, 3, " bind0 view2688x2880 abcdefghi"},               // or it leads nowhere
+        {1, 1, 0, 310, 4, " bind0 view2688x2880 abcdefghi"},               // or there is no surface left
+        {1, 1, 0, 312, 5, " bind0 view2688x2880 abcdefghi"}};              // or its commands go past their end
+    HudPicture pic;
+    for (unsigned i = 0; i < sizeof way / sizeof *way; i++) {
+        u64 own = way[i].broken == 2 ? 0 : g, other = way[i].broken == 1 ? g + 0x100 : g, to = way[i].broken == 3 ? junk : c;
+        u32 most = way[i].broken == 4 ? 0 : 64u << 20;
+        memcpy((void*)(EB + OWN_GFX), &own, 8); memcpy(T + SURFACES_GFX, &other, 8); memcpy(gfx + 0x50, &to, 8); memcpy(T + 0x65C4, &most, 4);
+        memcpy(chip + 8, &(u64){way[i].broken == 5 ? commands[0] - 4 : commands[1]}, 8);
+        memset(gfx + 0x40, 0x11, 16);
+        g_ctx_is = g;
+        g_stereo = way[i].stereo; g_both = way[i].both; g_gun = way[i].gun; g_tag = way[i].tag;
+        atomic_store(&L.on, 1);
+        L.fails = way[i].broken ? MOST_FAILS - 1 : 2;
+        g_notes[0] = g_seen[0] = g_said[0] = 0;
+        memcpy(g_packet + 0x187E0, &l, 8);
+        draw((u64)g_packet, 0);
+        // (a drawing begins its own list of what was seen)
+        assert(!strcmp(g_notes, way[i].notes) || (printf("%u: %s\n   for %s\n%s\n", i, g_notes, way[i].notes, g_said), 0));
+        int panel = strstr(way[i].notes, "bind7") != NULL;
+        assert(d1_hud_picture(way[i].tag, &pic) == panel && (!panel || !L.fails) && atomic_load(&L.on) == (way[i].broken == 0 || way[i].broken == 2) && !strstr(g_notes, "WRONG"));
+        assert(!hud_u32((u64)T + 0x65C0) && hud_u32((u64)T + 0x6408) == 1 && !tl_pass.layer);  // nothing is left lying about
+        if (i == 2) printf("one frame by the game's own function:%s\n", g_notes);
+    }
+    atomic_store(&L.on, 1);
+    g_stereo = 0; g_both = g_gun = 0;
+    memcpy(g_packet + 0x187E0, &(u64){0}, 8);
+}
 static int game_test(const char* path) {
     static const u32 pieces[] = {0x8B68E0, 0x8B6A70, 0x8B7AB2, 0x818DD0, 0x818EA0, 0x7E9B80, 0x166831C, 0x16683A0, 0x980C2B, 0x33E190, 0x166EE00, 0x9D7588, 0x1672DA0,
                                  0xA68CC0, 0xA6AF95, 0x8D37C0, 0x8D40EB, 0xACD16B, 0x18DCA00, 0x1A1F100, 0x2692560, 0x26F2398, 0x273B8C8,
-                                 0x1076140, 0x7DE370, 0x7E1510, 0x12AA980, 0xF81F80, 0xF7D750, 0x2707D48, 0x1609D08, 0x876230, 0x16C78B8, 0xC2E290, 0x263EF0, 0x57E60, 0x26EE6A0};
+                                 0x1076140, 0x7DE370, 0x7E1510, 0x12AA980, 0xF81F80, 0xF7D750, 0x2707D48, 0x7EA940, 0x165FE98, 0x14D0, 0x8BD100, 0x82BA20, 0x1609D08, 0x876230, 0x16C78B8, 0xC2E290, 0x263EF0, 0x57E60, 0x26EE6A0};
     if (!load_code(path, pieces, sizeof pieces / sizeof *pieces)) return 0;
     static u64 cookie = 0x1234567890ull, *cookie_at = &cookie;
     memcpy((void*)(EB + 0x1A1F100), &cookie_at, 8);
@@ -266,6 +397,20 @@ static int game_test(const char* path) {
     printf("as the game has it: a screen of %.0fx%.0f: sizes as in a 16:9 one %.0f wide\n", w, h, h * 16 / 9);
     assert(w == W && h == H && f[1] == 684 && f[3] == 2196);
 
+    // off by itself, and then nothing of it is in the game
+    u8 there[6];
+    memcpy(there, (void*)(EB + 0x8B7EE3), 6);
+    g_have_code = 1;
+    for (int i = 0; i < 3; i++) {
+#ifdef _WIN32
+        _putenv_s("D1_VR_HUD_LAYER", i == 2 ? "yes" : i ? "0" : "");
+#else
+        setenv("D1_VR_HUD_LAYER", i == 2 ? "yes" : i ? "0" : "", 1);
+#endif
+        layer_boot(1);
+        assert(!L.on && !L.at && !memcmp(there, (void*)(EB + 0x8B7EE3), 6) && !game.draw);
+    }
+    g_have_code = 0;
     static const u8 fill[] = {0x48, 0x89, 0xD1, 0x89, 0xF0, 0xF3, 0xAA, 0xC3}, nothing[] = {0x90, 0x90, 0x90, 0x90, 0x90, 0xC3};
     static const u8 yes[] = {0xB8, 1, 0, 0, 0, 0xC3}, done[] = {0xC3};
     put_code(0x12AA980, fill, sizeof fill);        // memset, from the console's own library
@@ -273,12 +418,19 @@ static int game_test(const char* path) {
     put_code(0x12AA7E0, done, sizeof done);
     put_code(0x1076900, nothing, sizeof nothing);  // what draws a command that can be seen: only told of here
     g_have_code = 1;
-    assert(d1_detour(0x1076900, nothing, 5, on_leaf));
+    assert(d1_detour(0x1076900, nothing, 5, on_leaf_note));
+#ifdef _WIN32
+    _putenv_s("D1_VR_HUD_LAYER", "1");
+#else
+    setenv("D1_VR_HUD_LAYER", "1", 1);
+#endif
     g_said[0] = 0;
     d1_hud_boot();
     printf("%s\n", g_said);
+    ready_whole();
     assert(g_band && !d1_detour_seal());
-    put_code(0x8B7D04, k_jmp_r15, 3);
+    memcpy(g_was, (void*)(EB + 0x8B7D04), 3);
+    put_code(0x8B7D04, k_jmp_r15, 3);  // (a piece of it only, until test_whole)
     size_of_screen(&w, &h);
     assert(w == W && h == HB);
     for (int turned = 0; turned < 2; turned++) {
@@ -333,6 +485,8 @@ static int game_test(const char* path) {
     }
     test_walker();
     test_layer();
+    test_whole();
+    put_code(0x8B7D04, k_jmp_r15, 3);
     // the 3D view behind a menu
     static _Alignas(16) u8 scene[0x1000];
     float* m = (float*)(scene + 0x590);

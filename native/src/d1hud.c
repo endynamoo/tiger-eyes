@@ -21,14 +21,15 @@
 //   preview   0xACD177: the 3D view behind menus is built for the shape it is told, 16:9, but fills the whole picture.
 //   nodes     the Director's (loader.c, on_node), by the band's height.
 //
-// In stereo the instruments and messages hang before the player instead, on a layer of the headset's own (d1xr.c): sharp whatever the
+// With D1_VR_HUD_LAYER=1 the instruments and messages hang before the player in stereo instead, on a layer of the headset's own (d1xr.c): sharp whatever the
 // eyes' pictures are, at a distance the eyes can rest on, and staying put while the head turns (d1hudparts.h says which parts).
 //   sorting   0x980DED, on the game's thread: the commands are finished and about to go into the frame's packet.
 //   drawing   0x8B68E0 is called twice, by itself: first with only those parts, into a surface of our own, then with the rest, into
 //             the picture. 0x8B7EE3, where it goes from command to command, is told of a kind that does nothing for what isn't wanted.
 //   surface   asked for and given back as 0x8B8160 does for the interface's own groups. The pool's memory is used again in the same
 //             frame, though, and this picture is needed until the frame is shown: so the surface gets an address of its own, and
-//             0x819F20 describes it to the graphics chip anew.
+//             0x819F20 describes it to the graphics chip anew. What it is cleared with is the interface's graphics context: 0x8B67B0
+//             puts it at 0x273B8C8, and 0x8B7900 hands it on at +0x10. (At +8, from 0x8119F0, is the pass, which is something else.)
 #include "d1hudparts.h"
 #include "ui.h"
 #include "d1vr.h"
@@ -53,8 +54,9 @@ static struct {
     u64 at, bytes;                       // where they are, and how much of that is for each
     float width, dist;                   // of the panel, metres
     _Atomic u32 tag[SLOTS];              // the frame each belongs to
-    int turn, cross;                     // cross: D1_VR_CROSSHAIR
+    int turn, fails, cross;              // fails: frames in a row; cross: D1_VR_CROSSHAIR
 } L;
+enum { MOST_FAILS = 5 };                 // a pool that is full for a moment is no reason to give up
 static struct {  // the lists of commands, as they were sorted: the game has two, and goes on to the next while one is drawn
     HudParts parts;
     atomic_uint gen;                     // odd: being written
@@ -69,8 +71,8 @@ static struct {
     PS4_SYSV_ABI void (*bind)(u32 depth, u32 colour0, u32 colour1, u32 colour2, u32 colour3);
     PS4_SYSV_ABI void (*viewport)(u64 gfx, u32 x, u32 y, u32 w, u32 h, float near, float far);
     PS4_SYSV_ABI void (*clear)(u32 colour, u32 depth, u32 stencil, u32 unused);
-    PS4_SYSV_ABI const u64* (*graphics)(void);
 } game;
+enum { SURFACES = 0x26F2398, SURFACE = 0xE0, SURFACES_GFX = 0x5420, OWN_GFX = 0x273B8C8, GFX_SIZE = 0x2800 };
 
 int d1_ui_width(void) { return g_band ? (int)g_wide : d1_render_width(); }
 int d1_ui_height(void) { return g_band ? (int)g_high : d1_render_height(); }
@@ -116,8 +118,14 @@ static void on_list(u64* r, float* x) {
     int k = 0;
     while (k < 4 && g_sorted[k].parts.list != list) k++;
     if (k == 4) k = turn++ & 3;
+    static int stop;
+    if (stop) return;
     HudParts now;
-    if (!hud_again(&now, list, &last)) hud_sort(&now, list, r[2], EB, (float)d1_ui_width(), (float)d1_ui_height(), d1_cui_number);
+    if (!hud_again(&now, list, &last, d1_mem_valid) &&
+        !hud_sort(&now, list, r[2], EB, (float)d1_ui_width(), (float)d1_ui_height(), d1_cui_number, d1_mem_valid)) {
+        stop = 1;  // (no parts in this one, and the later ones aren't found: nothing is left out any more)
+        d1_hud_no_layer("its widgets aren't what they are taken for");
+    }
     last = now;
     atomic_fetch_add(&g_sorted[k].gen, 1);
     g_sorted[k].parts = now;
@@ -148,13 +156,28 @@ static void on_command(u64* r, float* x) {
     u64 at = r[12] - tl_pass.parts.base;
     if (at < 1u << 24 && hud_skips(&tl_pass.parts, tl_pass.what, tl_pass.only, (u32)at, hud_u32(r[12]) >> 8)) r[10] = HUD_NOTHING;
 }
+// The graphics context the interface is drawn with. The game doesn't draw without one either (0x8B69E3). The surfaces' table clears with
+// its own, which has to be the same: the interface's groups count on that too (0x8B82F6). 0: it isn't as it should be
+static u64 graphics_now(void) {
+    u64 own = hud_u64(EB + OWN_GFX), table = hud_u64(EB + SURFACES + SURFACES_GFX);
+    u64 chip = own && !(own & 7) && own == table && d1_mem_valid(own, GFX_SIZE) ? hud_u64(own + 0x50) : 0;
+    if (chip && !(chip & 7) && d1_mem_valid(chip, 0x400)) {
+        u64 from = hud_u64(chip), to = hud_u64(chip + 8), at = hud_u64(chip + 0x10);  // it writes its commands there (0xF80365)
+        if (from && at >= from && at <= to && !(at & 3)) return own;
+    }
+    d1_log("[hud] the interface's graphics context is 0x%llx, the surfaces' 0x%llx, its commands go to 0x%llx: not as expected", (unsigned long long)own, (unsigned long long)table, (unsigned long long)chip);
+    return 0;
+}
 static u32 layer_surface(int k) {
+    const u64 gfx = graphics_now();
+    if (!gfx) return 0;
     struct { _Alignas(16) u64 name; u32 none, kind; u16 use, w, h, more; } want = {EB + 0x16686C0, 0, 2, 0x201, (u16)L.w, (u16)L.h, 0};  // ("cui", as 0x8B8160 asks)
     const u32 colour = 0xFAC00A;
     const u64 texture = 0xFAC00A;
     u32 s = game.ask(&want, &colour, &texture);
-    if (!s || s >= 256) return 0;
-    u64 entry = EB + 0x26F2398 + s * 0xE0ull, at = L.at + (u64)k * L.bytes;
+    if (!s) return 0;
+    if (s >= SURFACES_GFX / SURFACE) { d1_log("[hud] surface %u: the table has no such one", s); return 0; }
+    u64 entry = EB + SURFACES + s * (u64)SURFACE, at = L.at + (u64)k * L.bytes;
     u16 size[2];
     memcpy(size, (const void*)(entry + 0x1C), 4);
     memcpy((void*)(entry + 0x58), &at, 8);
@@ -164,7 +187,6 @@ static u32 layer_surface(int k) {
         game.give_back(s);
         return 0;
     }
-    u64 gfx = game.graphics()[0];
     game.bind(0, s, 0, 0, 0);
     game.viewport(gfx, 0, 0, L.w, L.h, 0, 1);
     memset((void*)(gfx + 0x40), 0, 16);  // the colour to clear with
@@ -182,6 +204,7 @@ static int draw_layer(u64 packet, u8 what, u32 tag) {
     game.draw(packet, s);
     tl_pass.going = tl_pass.only = tl_pass.layer = 0;
     game.give_back(s);
+    L.fails = 0;
     atomic_store(&L.tag[k], tag);
     L.turn = (k + 1) % SLOTS;
     return 1;
@@ -210,13 +233,13 @@ static void on_draw(u64* r, float* x) {
     tl_shift = shift_now(packet);
     const u64 none = 0;  // no list is the game's own way to draw none (0x8B6A03, cleared at 0x980EF1)
     if (g_size == 0 && d1_mouse_ui_mode() != D1_UI_MODE_PROMPT) memcpy((void*)(packet + 0x187E0), &none, 8);  // a window that waits for a button is shown
-    if (!sorted_parts(hud_u64(packet + 0x187E0), &tl_pass.parts)) return;
+    if (!sorted_parts(hud_u64(packet + 0x187E0), &tl_pass.parts) || !hud_u64(EB + OWN_GFX)) return;  // (without a context the game draws nothing: 0x8B69E3)
     // With the gun in the hand the crosshair says nothing, and what the game writes around it goes with the messages
     int gun = !L.cross && d1_vr_gun_held();
     u8 up = atomic_load_explicit(&L.on, memory_order_relaxed) ? (u8)(HUD_PANEL | (gun ? HUD_NOTES : 0)) : 0;
     u32 tag = d1_vr_packet_tag(packet);
     if (up && (d1_vr_both() || d1_vr_eye(tag)) && !draw_layer(packet, up, tag)) {  // (one picture for the pair, with the eye that completes it)
-        d1_hud_no_layer("the game gave no surface");
+        if (++L.fails >= MOST_FAILS) d1_hud_no_layer("the game gives no surface for it");
         up = 0;
     }
     tl_pass.what = (u8)(up | (gun ? HUD_CROSS : 0));
@@ -275,7 +298,9 @@ static const Site k_layer[] = {
     {0x818A30, 9, {0x45, 0x89, 0xC1, 0x89, 0xC8, 0x89, 0xD1, 0x89, 0xF2}, NULL},
     {0x7DE370, 11, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xEC, 0x20}, NULL},
     {0x81C520, 11, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xEC, 0x10}, NULL},
-    {0x8119F0, 8, {0x48, 0x8D, 0x05, 0xA9, 0xCC, 0xED, 0x01, 0xC3}, NULL},
+    {0x8B67E4, 7, {0x48, 0x8D, 0x05, 0xFD, 0xC3, 0xE2, 0x01}, NULL},                  // lea rax,[0x26E2BE8]: whose context the interface gets,
+    {0x8B6655, 3, {0x48, 0x89, 0x3E}, NULL},                                          // mov [rsi],rdi: and where it keeps it
+    {0x8B7D64, 7, {0x48, 0x8B, 0x43, 0x10, 0x48, 0x8B, 0x38}, NULL},                  // mov rax,[rbx+0x10]; mov rdi,[rax]: for the viewport
 };
 enum { SIZE_FN = 0x8B6A70, SIZE_COPY = 0x8B69C4 };
 static const Site k_band[] = {
@@ -314,11 +339,12 @@ static u64 layer_memory(u64 bytes) {
     return 0;
 }
 static void layer_boot(float size) {  // size: of D1_VR_HUD's default
+    // Off until it has been seen to work: then nothing of it is in the game, and the interface is drawn as it was
     const char *on = getenv("D1_VR_HUD_LAYER"), *cross = getenv("D1_VR_CROSSHAIR");
     const unsigned n = sizeof k_layer / sizeof *k_layer;
+    if (!on || strcmp(on, "1") || g_size == 0) return;
     L.cross = cross && !strcmp(cross, "1");
     if (!as_expected(k_layer, n) || !hook(k_layer, n)) { d1_log("[hud] all of the interface stays in the eyes' pictures"); return; }
-    if ((on && !strcmp(on, "0")) || g_size == 0) return;
     const float wide = fminf(60 * size, 110) * 0.017453292f;  // as an angle: at 60 degrees the ends are looked at without turning the head
     L.w = ((u32)(wide * 57.29578f * 26.7f) + 32) & ~63u;      // as many pixels as a headset shows there (a Quest 3: 25 in a degree)
     if (L.w < 960) L.w = 960;
@@ -336,7 +362,6 @@ static void layer_boot(float size) {  // size: of D1_VR_HUD's default
     game.bind = (void*)(EB + 0x818A30);
     game.viewport = (void*)(EB + 0x7DE370);
     game.clear = (void*)(EB + 0x81C520);
-    game.graphics = (void*)(EB + 0x8119F0);
     d1_draw_see_through(L.at, L.at + L.bytes * SLOTS);
     g_distance = 0;  // what is left in the eyes' pictures belongs to the world: it is as far as that
     atomic_store(&L.on, 1);

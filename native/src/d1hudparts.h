@@ -46,6 +46,8 @@ typedef struct {
     u32 count, seen;
     float w, h;                          // the interface's screen
     float (*number)(u64 widget, int i);  // 1 x, 2 y, 3 width, 4 height
+    int (*valid)(u64 at, u64 n);         // can be read
+    int bad;                             // something there wasn't what it is taken for
     float cross_y;                       // the crosshair's, once found
     int play;                            // the way points are in this screen
 } HudWalk;
@@ -67,17 +69,24 @@ static inline void hud_take(HudWalk* k, u64 widget, u8 what) {
         o->p[o->n++] = (HudPart){from, to, what};
     }
 }
+// Before anything is read of a widget: is it one? (Its class's table is in the executable.)
+static inline int hud_is(HudWalk* k, u64 widget, int depth) {
+    if (!k->bad && (depth > 60 || ++k->seen > 20000 || widget & 7 || !k->valid(widget, 0xC0) || hud_u64(widget) - k->eb >= 0x4000000)) k->bad = 1;
+    return !k->bad;
+}
 // Is a widget of this class in there, seen or not?
 static inline int hud_has(HudWalk* k, u64 widget, u32 table, int depth) {
-    if (depth > 24 || ++k->seen > 20000) return 0;
+    if (!hud_is(k, widget, depth)) return 0;
     if (hud_u64(widget) == k->eb + table) return 1;
     u64 head = widget + 0x48;
-    for (u64 at = hud_u64(head); at && at != head; at = hud_u64(at))
+    for (u64 at = hud_u64(head); at != head; at = hud_u64(at)) {
         if (hud_has(k, at - 0x38, table, depth + 1)) return 1;
+        if (k->bad) return 0;  // before going on from there
+    }
     return 0;
 }
 static inline void hud_walk(HudWalk* k, u64 widget, int depth) {
-    if (depth > 24 || ++k->seen > 20000) return;
+    if (!hud_is(k, widget, depth)) return;
     int flags = (int)(hud_u32(widget + 0x1C) >> 16), seen = flags & 1;
     u64 table = hud_u64(widget) - k->eb;
     if (table == HV_CONTAINER && k->number(widget, 3) == 2 && k->number(widget, 4) == 2 && fabsf(k->number(widget, 1) - k->w / 2) < 2) {
@@ -95,41 +104,49 @@ static inline void hud_walk(HudWalk* k, u64 widget, int depth) {
         return;
     }
     u64 head = widget + 0x48;
-    for (u64 at = hud_u64(head); at && at != head; at = hud_u64(at)) hud_walk(k, at - 0x38, depth + 1);
+    for (u64 at = hud_u64(head); at != head; at = hud_u64(at)) {
+        hud_walk(k, at - 0x38, depth + 1);
+        if (k->bad) return;
+    }
 }
 
-static inline u64 hud_sum(u64 list) {
+// 0: this is no list, or nothing is in it
+static inline u64 hud_sum(u64 list, int (*valid)(u64, u64)) {
+    if (list & 7 || !valid(list, 0x30)) return 0;
     const u64* index = (const u64*)hud_u64(list + 0x18);
     u64 n = hud_u64(list + 0x28), sum = n;
-    if (!index || n > 20000) return 0;
+    if (!n || n > 20000 || !valid((u64)index, n * 16) || !valid(hud_u64(list), 0x20)) return 0;
     for (u64 i = 0; i < n; i++) sum = (sum ^ index[2 * i]) * 0x9E3779B97F4A7C15ull;
     return sum;
 }
-// The parts of the list that was just made. manager: the interface; w, h: its screen; eb: where the executable is
-static inline void hud_sort(HudParts* out, u64 list, u64 manager, u64 eb, float w, float h, float (*number)(u64, int)) {
-    *out = (HudParts){.list = list, .base = hud_u64(list), .sum = hud_sum(list)};
-    HudWalk k = {.out = out, .eb = eb, .index = (const u64*)hud_u64(list + 0x18), .count = (u32)hud_u64(list + 0x28), .w = w, .h = h, .number = number};
-    if (!out->base || !k.index || k.count > 20000) return;
+// The parts of the list that was just made. manager: the interface; w, h: its screen; eb: where the executable is.
+// 0: something in there isn't what it is taken for. Then there are no parts.
+static inline int hud_sort(HudParts* out, u64 list, u64 manager, u64 eb, float w, float h, float (*number)(u64, int), int (*valid)(u64, u64)) {
+    *out = (HudParts){.list = list, .sum = hud_sum(list, valid)};
+    if (!out->sum) return 1;  // (nothing on the screen)
+    out->base = hud_u64(list);
+    HudWalk k = {.out = out, .eb = eb, .index = (const u64*)hud_u64(list + 0x18), .count = (u32)hud_u64(list + 0x28), .w = w, .h = h, .number = number, .valid = valid};
     for (int window = 0; window < 2; window++) {
         u64 head = manager + (window ? 0x108 : 0xD0);
-        int most = 64;
-        for (u64 at = hud_u64(head); at && at != head && most--; at = hud_u64(at)) {
+        for (u64 at = hud_u64(head); at != head; at = hud_u64(at)) {
             u64 screen = at - 0x510;
+            if (!hud_is(&k, screen, 0) || !valid(at, 16)) { out->n = 0; return 0; }
             if (!(hud_u32(screen + 0x1C) >> 16 & 1)) continue;
             k.cross_y = 0;
             if (hud_has(&k, screen, HV_WAY_POINTS, 0)) hud_walk(&k, screen, 0);
             else if (hud_u32(screen + 0xA8) & 4) hud_take(&k, screen, HUD_PANEL);
+            if (k.bad) { out->n = 0; return 0; }
         }
     }
+    return 1;
 }
 // The next list, of the same widgets: only their pieces may have moved. 0: other widgets are in it, so sort anew
-static inline int hud_again(HudParts* out, u64 list, const HudParts* last) {
-    if (!last->sum || hud_sum(list) != last->sum) return 0;
+static inline int hud_again(HudParts* out, u64 list, const HudParts* last, int (*valid)(u64, u64)) {
+    if (!last->sum || hud_sum(list, valid) != last->sum) return 0;
     HudParts n = *last;
     HudWalk k = {.out = &n, .index = (const u64*)hud_u64(list + 0x18), .count = (u32)hud_u64(list + 0x28)};
     n.list = list;
     n.base = hud_u64(list);
-    if (!n.base || !k.index || k.count > 20000) return 0;
     for (u32 i = 0; i < n.n; i++)
         if (!hud_piece(&k, n.widget[i], &n.p[i].from, &n.p[i].to)) return 0;
     *out = n;
