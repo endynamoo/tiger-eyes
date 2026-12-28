@@ -21,6 +21,7 @@ void d1_log(const char* fmt, ...) { (void)fmt; }
 // reached only with a DMA copy pending or a second thread, neither of which is set up here
 u64 d1_tsc_freq(void) { return 0; }
 void dq_drain(DrawQ* q) { (void)q; abort(); }
+int d1_vr_cams(EyeCams* out, int max) { (void)out; (void)max; abort(); }  // D1_VR=3 only
 #define X(n) PFN_##n n;
 FUNCS(X)
 #undef X

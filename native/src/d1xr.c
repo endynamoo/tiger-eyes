@@ -85,6 +85,7 @@ typedef struct {
     u32 want_w, want_h;  // the source the present has now
     VkImage mid;
     VkDeviceMemory mid_mem;
+    VkImageLayout at;  // mid's layout: what is in it stays, so the window can show the last pair again
     int state;
     u32 idx;
     int acquired, shown;  // the headset's thread's own: idx is not free yet; a picture has been released, there is something to show
@@ -438,6 +439,7 @@ static void to_mid(VkCommandBuffer cb, Screen* s, const D1XrPicture* p, u32 part
     if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     s32 w = (s32)(s->w / across), x = w * (s32)part;
     VkImageBlit bl = {k_layer, {{p->x, p->y, 0}, {p->x + (s32)p->w, p->y + (s32)p->h, 1}}, k_layer, {{x, 0, 0}, {x + w, (s32)s->h, 1}}};
+    if (p->eyes) bl.srcSubresource.baseArrayLayer = part;
     vkCmdBlitImage(cb, p->pic, win ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : p->layout, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
     if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
@@ -454,9 +456,14 @@ static void fill_mark(VkCommandBuffer cb) {
     xr.marked = 1;
 }
 
+static void mid_to(VkCommandBuffer cb, Screen* s, VkImageLayout to) {
+    image_barrier(cb, s->mid, s->at, to);  // (from a layout to itself: only the order of the two writes)
+    s->at = to;
+}
+
 static void to_headset(VkCommandBuffer cb, Screen* s) {
     VkImage out = s->img[s->idx];
-    image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    mid_to(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_barrier(cb, out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageCopy c = {k_layer, {0, 0, 0}, k_layer, {0, 0, 0}, {s->w, s->h, 1}};
     vkCmdCopyImage(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
@@ -469,7 +476,7 @@ static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
     D1XrPicture win = {.win = p->win, .pic = p->win, .w = p->win_size.width, .h = p->win_size.height};
     if (p->plain && p->pic != p->win && p->h > p->win_size.height) win = *p;  // a small window: the game's own picture is sharper
     if (!screen_ready(&xr.flat, win.w, win.h)) return 0;
-    image_barrier(cb, xr.flat.mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    mid_to(cb, &xr.flat, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     to_mid(cb, &xr.flat, &win, 0, 1);
     to_headset(cb, &xr.flat);
     return 1;
@@ -489,32 +496,45 @@ static void record_window(VkCommandBuffer cb, const D1XrPicture* p, Screen* s) {
         x0 = cx - half_x; x1 = cx + half_x; y0 = cy - half_y; y1 = cy + half_y;
         if (x1 - x0 < 16 || y1 - y0 < 16) return;
     }
-    image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    mid_to(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkImageBlit bl[2];
     for (u32 e = 0; e < eyes; e++) {  // (both eyes have the same edges, D1_VR_FRUSTUM=both, so the same part of each is taken)
         s32 from = (s32)(s->w / 2 * e), to = (s32)(each * e);
         bl[e] = (VkImageBlit){k_layer, {{from + (s32)x0, (s32)y0, 0}, {from + (s32)x1, (s32)y1, 1}}, k_layer, {{to, 0, 0}, {to + (s32)each, (s32)p->win_size.height, 1}}};
     }
     vkCmdBlitImage(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p->win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, eyes, bl, VK_FILTER_LINEAR);
-    image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
 
 static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
     u32 pair = d1_vr_pair(p->tag);
     Screen* s = &xr.eyes;
+    if (p->eyes) {  // one frame has both
+        xr.left = 0;
+        if (!p->w || !p->h || !screen_fits(s, p->w, p->h) || !d1_vr_drawn(pair, xr.next.eye, xr.next.tan, &xr.next.ns)) return 0;
+        mid_to(cb, s, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        to_mid(cb, s, p, 0, 2);
+        to_mid(cb, s, p, 1, 2);
+        memcpy(xr.left_tan, xr.next.tan[0], sizeof xr.left_tan);
+        record_window(cb, p, s);
+        if (!screen_ready(s, p->w, p->h)) return 0;
+        to_headset(cb, s);
+        return 1;
+    }
     if (!d1_vr_eye(p->tag)) {
         xr.left = 0;
         if (!p->w || !p->h || !screen_fits(s, p->w, p->h)) return 0;
-        image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (xr.window == WIN_PAIR && s->at != VK_IMAGE_LAYOUT_UNDEFINED) record_window(cb, p, s);  // the last pair, until this one is whole
+        mid_to(cb, s, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         to_mid(cb, s, p, 0, 2);
         xr.left = pair;
         if (!d1_vr_edges(p->tag, xr.left_tan)) memset(xr.left_tan, 0, sizeof xr.left_tan);
-        if (xr.window != WIN_PAIR) record_window(cb, p, s);  // (a pair is shown when it is whole)
+        if (xr.window != WIN_PAIR) record_window(cb, p, s);
         return 0;  // nothing to hand over yet
     }
     int whole = xr.left == pair && s->for_w == p->w && s->for_h == p->h;
     xr.left = 0;
     if (whole) {
+        mid_to(cb, s, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         to_mid(cb, s, p, 1, 2);  // before the window changes: it may be where the picture is
         record_window(cb, p, s);
     }
@@ -527,7 +547,8 @@ int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) {
     xr.pending = NULL;
     xr.marked = 0;
     if (!xr.on || !atomic_load(&xr.running) || !p->win_size.width || !p->win_size.height) return 0;
-    if (p->tag) { xr.flat_run = 0; return record_eye(cb, p); }
+    // (a frame meant for both eyes that has one picture after all is shown flat, like a menu)
+    if (p->tag && (p->eyes || !d1_vr_both())) { xr.flat_run = 0; return record_eye(cb, p); }
     // one or two pictures without a label between pairs are not a menu: the last pair stays
     if (xr.stereo && ++xr.flat_run < 3) return 0;
     xr.stereo = 0;
@@ -769,7 +790,7 @@ void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
     xr.width = d1_vr_env("D1_VR_SCREEN_WIDTH", 3.0f, 0.5f, 20.0f);
     xr.dist = d1_vr_env("D1_VR_SCREEN_DISTANCE", 2.5f, 0.5f, 20.0f);
     const char* e = getenv("D1_VR_WINDOW");
-    xr.window = e && !strcmp(e, "full") ? WIN_FULL : e && !strcmp(e, "eyes") ? WIN_EYES : e && !strcmp(e, "pair") ? WIN_PAIR : WIN_LEFT;
+    xr.window = e && !strcmp(e, "full") ? WIN_FULL : e && !strcmp(e, "eyes") ? WIN_EYES : e && (!strcmp(e, "pair") || !strcmp(e, "both")) ? WIN_PAIR : WIN_LEFT;
     int locked = queue_enter();
     int ok = session_make(inst, pd, dev, qfam);
     if (!ok && xr.session) { xrDestroySession(xr.session); xr.session = XR_NULL_HANDLE; }

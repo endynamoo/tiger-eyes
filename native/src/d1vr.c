@@ -9,6 +9,9 @@
 //     next left frame gets it. That needs interpolation (d1interp.c), which draws frames between the simulation's ticks.
 // The headset is only given whole pairs (d1xr.c), with the pose they were drawn for.
 //
+// D1_VR=3 needs neither: every frame is a pair. The game draws once, from the middle of the head, and the renderer makes
+// both eyes' pictures of the same draws (eyes.h, draw.c).
+//
 // Head and aim. The aim follows the head: the head's turn goes into the game's own look input (d1mouse.c), so the game's
 // camera, its crosshair and what is sent to the server agree. The picture doesn't wait for that. It is drawn from
 // where the head is now:
@@ -37,7 +40,7 @@ static const float k_pitch_limit = 1.4922565f;  // the game's own stop
 static const float k_pitch_settle = 0.3f;       // seconds
 static const u64 k_pair_ns = 250000000ull;      // a right eye later than this starts a new pair
 
-enum { PAIRS = 8, FRAMES = 16 };
+enum { PAIRS = 8, FRAMES = 16, FLAT_FRAMES = 4 };  // FLAT_FRAMES: more than the renderer can be behind the game's camera
 enum { SCALE, MAX_FOV, TURN, LEAN, SNAP, GUN_PITCH, MUZZLE, GUN_AHEAD, GUN_LEFT, GUN_UP, KNOBS };
 typedef struct {
     u32 id;
@@ -49,6 +52,8 @@ typedef struct {
     int armed;            // the gun is drawn at the hand:
     D1VrPose hand;        // the way it points, OpenXR's axes
     float kick;
+    int both;             // one frame for both eyes; mid: the edges it was drawn with, depth: how its matrices make depth
+    float mid[4], depth[2][2];
     u64 ns;
 } Pair;
 
@@ -72,8 +77,9 @@ static struct {
     int nparts, parts_said;
     int have_knobs, own_edges;
     int cut_said;
+    u32 flat;             // frames since the last one drawn from the head
 } V;                      // under g_m
-static atomic_int g_ready, g_clock_ok, g_hold;
+static atomic_int g_ready, g_clock_ok, g_hold, g_both;
 static _Atomic(D1VrSource) g_source;
 static _Atomic(D1VrHandSource) g_hands;
 static float g_carry;     // the game's main thread only, as are the next two
@@ -125,8 +131,19 @@ static u64 vr_now(void) {
 
 int d1_vr_wanted(void) {
     const char* e = getenv("D1_VR");
-    return e && !strcmp(e, "2");
+    return e && (!strcmp(e, "2") || !strcmp(e, "3"));
 }
+int d1_vr_both_wanted(void) {
+    const char* e = getenv("D1_VR");
+    return e && !strcmp(e, "3");
+}
+void d1_vr_both_eyes(int can, const char* why) {
+    if (!d1_vr_both_wanted()) return;
+    atomic_store(&g_both, can);
+    if (can) d1_log("[vr] both eyes are drawn in every frame (D1_VR=3)");
+    else d1_log("[vr] D1_VR=3 is not possible here (%s): the eyes take turns, as with D1_VR=2", why);
+}
+int d1_vr_both(void) { return atomic_load_explicit(&g_both, memory_order_relaxed); }
 // D1_VR_EYE=<width>x<height>: the size of an eye's picture, in the sixteens the game's tiled targets come in.
 int d1_vr_eye_size(u32* w, u32* h) {
     const char* e = getenv("D1_VR_EYE");
@@ -388,11 +405,13 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
     pthread_mutex_lock(&g_m);
     if (!tracked || V.k == 0) {  // the first view with a headset on is the game's own: its projection is what we learn from
         V.right_next = 0;
+        V.flat++;
         pthread_mutex_unlock(&g_m);
         return 0;
     }
+    V.flat = 0;
     Pair* p = &V.pair[V.id % PAIRS];
-    int eye = V.right_next && now - p->ns < k_pair_ns;
+    int both = d1_vr_both(), eye = !both && V.right_next && now - p->ns < k_pair_ns;
     if (!eye) {
         p = &V.pair[++V.id % PAIRS];
         memset(p, 0, sizeof *p);
@@ -412,14 +431,16 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
         float dt = last->id == V.id - 1 ? (float)(now - last->ns) * 1e-9f : 1.0f;
         V.kick_shown += (V.gun.kick - V.kick_shown) * (1 - expf(-dt / 0.02f));
         p->kick = V.kick_shown;
-        if (atomic_load(&g_clock_ok)) atomic_store(&g_hold, 1);
+        p->both = both;
+        if (both) V.pairs++;
+        else if (atomic_load(&g_clock_ok)) atomic_store(&g_hold, 1);
     } else {
         // Did the clock hold? Counted, not repaired: the right eye keeps the left one's camera either way.
         V.pairs++;
         for (int i = 0; i < 3; i++)
             if (fabsf(p->game.pos[i] - game->pos[i]) > 1e-3f) { V.moved++; break; }
     }
-    V.right_next = !eye;
+    V.right_next = !both && !eye;
 
     D1VrPose mid;
     float d[3], scale = knob(SCALE);
@@ -427,8 +448,9 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
     *aim = p->game;
     face(mid.q, p->base, aim->fwd, aim->up);
     *game = p->game;
-    face(p->head.eye[eye].q, p->base, game->fwd, game->up);
-    for (int i = 0; i < 3; i++) d[i] = p->head.eye[eye].pos[i] - mid.pos[i];
+    if (both) { memcpy(game->fwd, aim->fwd, 12); memcpy(game->up, aim->up, 12); }
+    else face(p->head.eye[eye].q, p->base, game->fwd, game->up);
+    for (int i = 0; i < 3; i++) d[i] = both ? 0 : p->head.eye[eye].pos[i] - mid.pos[i];
     to_game(d, p->base, shift);
     for (int i = 0; i < 3; i++) {
         game->pos[i] = p->game.pos[i] + scale * (p->lean[i] + shift[i]);
@@ -463,7 +485,22 @@ static Pair* pair_of(u32 tag) {  // under g_m
 
 // The game's matrix has x' = m0 x + m8 z, y' = m5 y + m9 z and w' = -z (row vectors): its middle needn't be straight
 // ahead, and across and up are separate, so the edges can be any four. The picture keeps its size in pixels.
-int d1_vr_frustum(u32 tag, float m[16]) {
+// Straight ahead in the middle, wide and high enough for both eyes: what is drawn in the middle of the screen (the
+// crosshair) must be straight ahead for both of them.
+static void edges_both(const D1VrHead* h, float t[4]) {
+    float x = 0, y = 0;
+    for (int i = 0; i < 2; i++) {
+        x = fmaxf(x, fmaxf(fabsf(h->tan[i][0]), fabsf(h->tan[i][1])));
+        y = fmaxf(y, fmaxf(fabsf(h->tan[i][2]), fabsf(h->tan[i][3])));
+    }
+    t[0] = -x; t[1] = x; t[2] = y; t[3] = -y;
+}
+static int edges_limit(float t[4]) {  // under g_m
+    float max = tanf(knob(MAX_FOV) * 0.5f * k_deg);
+    for (int i = 0; i < 4; i++) t[i] = fmaxf(-max, fminf(max, t[i]));
+    return t[1] - t[0] > 0.1f && t[2] - t[3] > 0.1f;
+}
+int d1_vr_frustum(u32 tag, float m[16], int weapon) {
     if (!d1_vr_on() || !tag) return 0;
     if (m[1] != 0 || m[2] != 0 || m[3] != 0 || m[4] != 0 || m[6] != 0 || m[7] != 0 || m[11] != -1 || !(m[0] > 0) || !(m[5] > 0)) return 0;
     int e = d1_vr_eye(tag), say = 0;
@@ -471,18 +508,10 @@ int d1_vr_frustum(u32 tag, float m[16]) {
     pthread_mutex_lock(&g_m);
     Pair* p = pair_of(tag);
     if (p) {
-        float max = tanf(knob(MAX_FOV) * 0.5f * k_deg);
-        memcpy(t, p->head.tan[e], sizeof t);
-        if (!V.own_edges) {  // what is drawn in the middle of the screen (the crosshair) must be straight ahead for both eyes
-            float x = 0, y = 0;
-            for (int i = 0; i < 2; i++) {
-                x = fmaxf(x, fmaxf(fabsf(p->head.tan[i][0]), fabsf(p->head.tan[i][1])));
-                y = fmaxf(y, fmaxf(fabsf(p->head.tan[i][2]), fabsf(p->head.tan[i][3])));
-            }
-            t[0] = -x; t[1] = x; t[2] = y; t[3] = -y;
-        }
-        for (int i = 0; i < 4; i++) t[i] = fmaxf(-max, fminf(max, t[i]));
-        if (!(t[1] - t[0] > 0.1f) || !(t[2] - t[3] > 0.1f)) p = NULL;
+        // (with one frame for both eyes this is what the game draws, and leaves out, for the two of them)
+        if (V.own_edges && !p->both) memcpy(t, p->head.tan[e], sizeof t);
+        else edges_both(&p->head, t);
+        if (!edges_limit(t)) p = NULL;
     }
     if (p) {
         m[0] = 2 / (t[1] - t[0]);
@@ -490,6 +519,12 @@ int d1_vr_frustum(u32 tag, float m[16]) {
         m[8] = (t[1] + t[0]) / (t[1] - t[0]);
         m[9] = (t[2] + t[3]) / (t[2] - t[3]);
         p->cut[e] = 1;
+        if (p->both) {
+            p->cut[1] = 1;
+            memcpy(p->mid, t, sizeof t);
+            p->depth[weapon != 0][0] = m[10];
+            p->depth[weapon != 0][1] = m[14];
+        }
         say = !V.cut_said++;
     }
     pthread_mutex_unlock(&g_m);
@@ -519,6 +554,13 @@ void d1_vr_projection(u32 tag, float fov, const float m[16]) {
             V.aspect = aspect;
         }
         if (p) memcpy(p->tan[d1_vr_eye(tag)], edge, sizeof edge);
+        if (p && p->both) {  // the two pictures have the edges the renderer is told below
+            memcpy(p->tan[1], edge, sizeof edge);
+            for (int i = 0; V.own_edges && i < 2; i++) {
+                memcpy(p->tan[i], p->head.tan[i], sizeof p->tan[i]);
+                edges_limit(p->tan[i]);
+            }
+        }
     }
     pthread_mutex_unlock(&g_m);
     if (say == 1) d1_log("[vr] no stereo: the view's projection makes no sense (%g, %g for a field of view of %g)", m[0], m[5], fov);
@@ -546,6 +588,40 @@ int d1_vr_drawn(u32 pair, D1VrPose eye[2], float tan[2][4], u64* ns) {
     }
     pthread_mutex_unlock(&g_m);
     return ok;
+}
+
+int d1_vr_cams(EyeCams* out, int max) {
+    int n = 0;
+    if (!d1_vr_both()) return 0;
+    pthread_mutex_lock(&g_m);
+    for (u32 k = 0; V.flat < FLAT_FRAMES && k < PAIRS && n < max && k < V.id; k++) {
+        const Pair* p = &V.pair[(V.id - k) % PAIRS];
+        if (!p->both || !(p->mid[1] > 0)) continue;
+        EyeCams* c = &out[n++];
+        D1VrPose mid;
+        middle(&p->head, &mid);
+        *c = (EyeCams){.id = p->id};
+        face(mid.q, p->base, c->fwd, c->up);
+        memcpy(c->edge, p->mid, sizeof c->edge);
+        memcpy(c->depth, p->depth, sizeof c->depth);
+        float in[4] = {-mid.q[0], -mid.q[1], -mid.q[2], mid.q[3]}, scale = knob(SCALE);
+        for (int e = 0; e < 2; e++) {
+            const D1VrPose* q = &p->head.eye[e];
+            float d[3];
+            for (int i = 0; i < 3; i++) d[i] = q->pos[i] - mid.pos[i];
+            turn(in, d, c->off[e]);  // OpenXR's axes are a camera's: right, up, back
+            for (int i = 0; i < 3; i++) {
+                float a[3] = {i == 0, i == 1, i == 2};
+                c->off[e][i] *= scale;
+                turn(q->q, a, d);
+                turn(in, d, &c->axes[e][3 * i]);
+            }
+            memcpy(c->eye_edge[e], V.own_edges ? p->head.tan[e] : p->mid, sizeof c->eye_edge[e]);
+            if (V.own_edges) edges_limit(c->eye_edge[e]);
+        }
+    }
+    pthread_mutex_unlock(&g_m);
+    return n;
 }
 
 // ---- which frame a flip shows ----

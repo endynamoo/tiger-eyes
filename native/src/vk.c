@@ -27,6 +27,7 @@
 #include "vk_int.h"
 #include "d1mods.h"
 #include "d1pacer.h"
+#include "d1vr.h"
 #include "d1xr.h"
 #include "fsr.h"
 #include "geo_slots.h"
@@ -1114,6 +1115,8 @@ static int g_bias_clamp, g_cache_control, g_depth_bounds, g_depth_copy, g_dual_s
 int d1vk_vs_features(void) { return g_vs_features; }
 int d1vk_storage_write(void) { return g_storage_write; }
 int d1vk_feedback_loop(void) { return g_feedback_loop; }
+static int g_multiview;
+int d1vk_multiview(void) { return g_multiview; }
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_depth_copy(void) { return g_depth_copy; }  // copies between a depth and a colour image work
@@ -1259,6 +1262,18 @@ static int dev_init(void) {
     g_cache_control = f13.pipelineCreationCacheControl;
     VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13, .bufferDeviceAddress = 1, .timelineSemaphore = f12.timelineSemaphore};
     VkPhysicalDeviceFeatures2 en = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e12};
+    VkPhysicalDeviceVulkan11Features e11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    if (d1_vr_both_wanted()) {  // D1_VR=3
+        VkPhysicalDeviceVulkan11Features h11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h11};
+        vkGetPhysicalDeviceFeatures2(vk.pd, &q);
+        g_multiview = h11.multiview && h11.multiviewGeometryShader;  // full-screen rectangles go through a geometry shader
+        if (g_multiview) {
+            e11.multiview = e11.multiviewGeometryShader = 1;
+            e11.pNext = en.pNext;
+            en.pNext = &e11;
+        }
+    }
     en.features.shaderInt64 = 1;
     en.features.shaderImageGatherExtended = have.features.shaderImageGatherExtended;
     en.features.samplerAnisotropy = have.features.samplerAnisotropy;
@@ -2253,11 +2268,23 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
         // stereo takes the game's picture itself where there is one ready to copy, else its part of the window
         seen.tag = timing ? timing->tag : 0;
         seen.x = x0; seen.y = y0; seen.w = dw; seen.h = dh;
-        if (gamma == 1.0f) { seen.pic = src; seen.layout = src_layout; seen.x = seen.y = 0; seen.w = w; seen.h = h; }
+        seen.eyes = seen.tag && drawn && d1_draw_display_eyes(addr);  // (the window can only show one: then without the brightness setting)
+        if (gamma == 1.0f || seen.eyes) { seen.pic = src; seen.layout = src_layout; seen.x = seen.y = 0; seen.w = w; seen.h = h; }
         VkClearColorValue black = {{0, 0, 0, 1}};
         VkImageSubresourceRange rr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
-        if (drawn && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh, gamma) == 0) {
+        static int both = -1;  // D1_VR_WINDOW=both: each eye's picture in half of the window
+        if (both < 0) { const char* e = getenv("D1_VR_WINDOW"); both = e && !strcmp(e, "both"); }
+        if (both && drawn && d1_draw_display_eyes(addr)) {
+            u32 hw = W / 2, pw = hw, ph = (u32)((u64)hw * h / w);
+            if (ph > H) { ph = H; pw = (u32)((u64)H * w / h); }
+            for (u32 e = 0; e < 2; e++) {
+                s32 px = (s32)(e * hw + (hw - pw) / 2), py = (s32)(H - ph) / 2;
+                VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, e, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
+                                  {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{px, py, 0}, {px + (s32)pw, py + (s32)ph, 1}}};
+                vkCmdBlitImage(cb, src, src_layout, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+            }
+        } else if (drawn && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh, gamma) == 0) {
             // FSR made the window-sized picture: copy it in (1:1; the blit converts the format)
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)dw, (s32)dh, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};

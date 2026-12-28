@@ -402,6 +402,12 @@ head tracking and stereo in a real one.
   the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
   panel are on the flat screen. It switches interpolated rendering on, and needs `D1_FPS=0` (or "Max" in F10) and about twice
   the headset's rate to be smooth.
+- `D1_VR=3`: stereo with both eyes from every frame, from one head pose and one instant. The game draws one picture, from the
+  middle of the head and as wide as both eyes need, and the renderer records each of its draws once and lets the graphics
+  card make two pictures of it (Vulkan multiview). Simulation, culling, shadow maps and everything else that doesn't depend on
+  the eye happen once. Needs a graphics card with `multiview` and `multiviewGeometryShader`; without them it says so and the eyes
+  take turns, as with `D1_VR=2`. **Not yet run with the game**: `eyes_vktest` runs the renderer with a made-up frame and headset.
+  Highlights and reflections are the same in both eyes, and so is what a mirror or water reflects.
 
 What to know:
 
@@ -485,6 +491,7 @@ What these say is read when the game starts: a change takes a restart.
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
+| `D1_VR_WINDOW` | - | `both`, with `D1_VR=3`: the window shows both eyes' pictures side by side instead of the left one's (screenshots too) |
 | `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
 
 ## Network (Project Tiger This PC servers)
@@ -600,9 +607,11 @@ Not yet tested in the game, or between two PCs.
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
-- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
 - `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
+- `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants
+  and makes each eye's
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)
