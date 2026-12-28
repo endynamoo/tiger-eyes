@@ -15,6 +15,7 @@ void d1_log(const char* fmt, ...) { (void)fmt; }
 static int flatten_on, direct_on, vs_features;
 int d1_draw_flatten(void) { return flatten_on; }
 int d1_draw_direct_vsharp(void) { return direct_on; }
+int d1_draw_eyes(void) { return 1; }
 int d1_vk_enabled(void) { return 0; }
 _Atomic u32 d1_ab_off;
 u64 d1_signal_epoch(void) { static u64 n; return n++; }  // the code is looked at at every draw (shader_epoch_test: when not)
@@ -104,12 +105,12 @@ static void check_shader_in(void) {
     assert(p.ps_input_ena == 13 && p.ps_input_addr == 14 && !memcmp(p.ps_input_cntl, cntl, sizeof cntl));
     assert(p.desc == desc_value && p.desc_ctx == &dc && p.image_binding_base == BIND_PS_IMG && p.sampler_binding_base == BIND_PS_SMP);
     assert(d1_colf_key(5 | (6 << 4)) && p.col_format == d1_colf_key(5 | (6 << 4)));
-    assert(p.flatten == 1 && p.direct_vsharp == 1 && p.dual_src == 1 && p.no_min_lod == 0);
+    assert(p.flatten == 1 && p.direct_vsharp == 1 && p.dual_src == 1 && p.no_min_lod == 0 && p.eyes == 1);
     GcnShaderIn v = shader_in(GCN_STAGE_VS, code, 1, NULL, 0, 0, 0, NULL, 5, 0, 0x400001, NULL, &dc);
-    assert(v.vs_out_cntl == 0x400001 && v.vs_features == 7 && !v.col_format && v.flatten == 1 && v.direct_vsharp == 1);
+    assert(v.vs_out_cntl == 0x400001 && v.vs_features == 7 && !v.col_format && v.flatten == 1 && v.direct_vsharp == 1 && v.eyes == 1);
     assert(v.image_binding_base == BIND_VS_IMG && v.sampler_binding_base == BIND_VS_SMP);
     GcnShaderIn c = shader_in(GCN_STAGE_CS, code, 1, NULL, 0, 0, 0, NULL, 0, 0, 0, extra, &dc);
-    assert(c.cs_size[0] == 8 && c.cs_size[1] == 4 && c.cs_size[2] == 2 && c.cs_rsrc2 == 0x99 && !c.flatten && !c.direct_vsharp);
+    assert(c.cs_size[0] == 8 && c.cs_size[1] == 4 && c.cs_size[2] == 2 && c.cs_rsrc2 == 0x99 && !c.flatten && !c.direct_vsharp && !c.eyes);
     assert(c.image_binding_base == BIND_CS_IMG && c.sampler_binding_base == BIND_CS_SMP);
     flatten_on = direct_on = 0;
     vs_features = 0;

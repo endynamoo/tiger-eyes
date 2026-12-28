@@ -42,6 +42,7 @@ typedef struct ShaderEnt {
     void* module;  // VkShaderModule (CS: its VkPipeline), made on first draw (on canon, when there is one). Last: only the recording thread touches it
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
+int d1_draw_eyes(void);     // shaders make both eyes' pictures (GcnShaderIn.eyes)
 int d1_draw_direct_vsharp(void);  // V# descriptors carry direct 47-bit Vulkan device addresses (bit 47 flag)
 
 // binding layout of the one descriptor set every draw uses

@@ -221,6 +221,7 @@ static GcnShaderIn shader_in(int stage, const u32* code, u32 n, const u32* fetch
         .col_format = ps ? d1_colf_key(colf) : 0,
         .dual_src = dual,
         .no_min_lod = !d1vk_min_lod(),
+        .eyes = !cs && d1_draw_eyes(),
     };
     if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
     if (cs) {

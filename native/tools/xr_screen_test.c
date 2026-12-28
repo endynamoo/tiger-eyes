@@ -82,7 +82,7 @@ enum { WINDOW = 1, GAME = 3, MID = 4, SWAP = 16 };  // MID and up: one for each 
 static VkImageLayout g_layout[64];
 static VkImageCreateInfo g_mid_ci;
 static int g_mids, g_mems, g_blits, g_copies, g_idles, g_next_mid;
-static VkImageBlit g_blit, g_shown;
+static VkImageBlit g_blit, g_blit_before, g_shown;
 static int g_window;
 static u32 g_shown_n;
 static VkImage g_blit_from;
@@ -107,6 +107,7 @@ static void VKAPI_CALL f_blit(VkCommandBuffer cb, VkImage s, VkImageLayout sl, V
     }
     assert((uintptr_t)d >= MID && (uintptr_t)d < SWAP && g_layout[(uintptr_t)s] == sl && g_layout[(uintptr_t)d] == dl);
     assert(sl == ((uintptr_t)s == GAME ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) && dl == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    g_blit_before = g_blit;
     g_blit = *r;
     g_blit_from = s;
     g_blits++;
@@ -418,13 +419,14 @@ static void session(void) {
 }
 static void event(XrSessionState s) { F.events[F.nev++] = s; }
 static int g_plain;
+static int g_eyes;  // the game's picture has one for each eye
 static int present_tag(u32 w, u32 h, u32 tag) {  // as vk.c does: a window half the size of the game's picture
     pthread_mutex_lock(&g_lock);
     g_locked = 1;
     g_layout[WINDOW] = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     g_layout[GAME] = VK_IMAGE_LAYOUT_GENERAL;
     D1XrPicture p = {.win = H(VkImage, WINDOW), .win_size = {w, h}, .pic = H(VkImage, GAME), .layout = VK_IMAGE_LAYOUT_GENERAL,
-                     .w = w * 2, .h = h * 2, .tag = tag, .plain = g_plain};
+                     .w = w * 2, .h = h * 2, .tag = tag, .plain = g_plain, .eyes = g_eyes};
     int r = d1_xr_record(H(VkCommandBuffer, 9), &p);
     assert(g_layout[WINDOW] == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && g_layout[GAME] == VK_IMAGE_LAYOUT_GENERAL);  // as vk.c goes on with them
     d1_xr_submitted();
@@ -574,11 +576,12 @@ static void test_stereo(void) {
         present_tag(960, 540, l); present_tag(960, 540, r);
         assert(g_window == n + (way == WIN_FULL ? 2 : 0) && (way == WIN_EYES || (g_shown.srcOffsets[0].y == 0 && g_shown.srcOffsets[1].y == 576)));
     }
-    // both eyes side by side, once for each pair, in the right half the right eye's half of the picture
+    // both eyes side by side, in the right half the right eye's half of the picture. While only the left eye is drawn the window shows the last pair
+    // again, not that eye alone: in a recording every second picture was a single one.
     xr.window = WIN_PAIR;
     l = draw(); r = draw();
     shown = g_window;
-    assert(headset_frame() && !present_tag(960, 540, l) && g_window == shown && present_tag(960, 540, r) && g_window == shown + 1 && g_shown_n == 2);
+    assert(headset_frame() && !present_tag(960, 540, l) && g_window == shown + 1 && g_shown_n == 2 && present_tag(960, 540, r) && g_window == shown + 2 && g_shown_n == 2);
     assert(g_shown.srcOffsets[0].x >= 1024 && g_shown.srcOffsets[1].x <= 2048 && g_shown.dstOffsets[0].x == 480 && g_shown.dstOffsets[1].x == 960);
     xr.window = WIN_LEFT;
     assert(headset_frame());
@@ -743,6 +746,55 @@ static void test_mark(void) {
     screen_free(&xr.mark);
     d1_vr_hand_source(NULL);
     env("D1_VR_DOT", "");
+}
+
+// D1_VR=3: each present has the whole pair, one eye in each layer of the game's picture
+static void test_both(void) {
+    fresh();
+    env("D1_VR", "3");
+    env("D1_VR_DOT", "0");  // (its picture would count among the released)
+    session();
+    d1_vr_both_eyes(1, "");
+    d1_vr_ready(1);
+    event(XR_SESSION_STATE_READY);
+    assert(pump_events() && headset_frame() && !draw());
+    g_eyes = 1;
+    u32 a = draw();
+    assert(a && !d1_vr_eye(a) && !present_tag(960, 540, a) && headset_frame() && !F.stereo);  // the eyes' screen is made
+    look(0.1f);
+    u32 b = draw();
+    look(0.3f);
+    int before = released();
+    g_blits = 0;
+    assert(d1_vr_pair(b) == d1_vr_pair(a) + 1 && !d1_vr_eye(b) && present_tag(960, 540, b) && g_blits == 2);
+    assert(g_blit_before.srcSubresource.baseArrayLayer == 0 && g_blit_before.dstOffsets[0].x == 0 && g_blit_before.dstOffsets[1].x == 1024 &&
+           g_blit.srcSubresource.baseArrayLayer == 1 && g_blit.dstOffsets[0].x == 1024 && g_blit.dstOffsets[1].x == 2048 && g_blit.dstSubresource.baseArrayLayer == 0);
+    assert(headset_frame() && released() == before + 1 && F.stereo);
+    assert(fabsf(F.view[0].pose.position.x - 0.07f) < 1e-6f && fabsf(F.view[1].pose.position.x - 0.13f) < 1e-6f);  // both from the one pose it was drawn for
+    // a pair with every present, not with every second
+    for (int i = 0; i < 5; i++) assert(present_tag(960, 540, draw()) && headset_frame() && released() == before + 2 + i);
+    // the window shows the left eye, or both, also while the headset has no free image
+    F.wait = XR_TIMEOUT_EXPIRED;
+    assert(headset_frame());
+    for (int way = 0; way < 2; way++) {
+        xr.window = way ? WIN_PAIR : WIN_LEFT;
+        int n = g_window;
+        present_tag(960, 540, draw());
+        present_tag(960, 540, draw());
+        assert(g_window == n + 2 && g_shown_n == 1u + (u32)way);
+    }
+    F.wait = XR_SUCCESS;
+    xr.window = WIN_LEFT;
+    assert(headset_frame());
+    // the renderer has no picture for each eye after all (its first frames): flat, not half a pair
+    g_eyes = 0;
+    for (int i = 0; i < 2; i++) assert(!present_tag(960, 540, draw()));
+    present_tag(960, 540, draw());
+    assert(headset_frame() && !F.stereo && !F.untracked);
+    d1_vr_both_eyes(0, "");
+    env("D1_VR_DOT", "");
+    screen_free(&xr.flat);
+    screen_free(&xr.eyes);
     env("D1_VR", "1");
 }
 
@@ -776,6 +828,7 @@ int main(void) {
     test_stereo();
     test_controllers();
     test_mark();
+    test_both();
     test_choices();
     puts("xr_screen_test: ok");
     return 0;
