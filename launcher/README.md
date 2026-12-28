@@ -87,7 +87,11 @@ that run towards it. Drawn from code; nothing of the game, nobody else's logo.
 5. **About the game it says: choose the folder it is in.** Nothing else.
 
 A page is one function that lists what is on it from top to bottom (`src/kit/Kit.h`); it has no coordinates. New settings go into `src/Settings.h`, one line each, with the
-flask (`test`) until somebody has seen them in the game, and `waits` while the runner does not read them yet; a test tells when that mark can go.
+flask (`test`) until somebody has seen them in the game, and `waits` while they cannot be had: then the row is shown and says so, and nothing of it is handed on. Two wait now:
+
+- **Both eyes at once** (`D1_VR=3`), for its first time in a headset. `kBothEyesAtOnce` in `src/Settings.h` is the one place: once it is `true`, Stereo sends 3, and the eyes in turn (2) are
+  what somebody can go back to. Until then the line `D1_VR=3` in `launcher.ini` tries it.
+- **The AI players' chat**, for the merge of `study-talk`. A test fails when that is there.
 
 ## Where the code is from
 

@@ -80,12 +80,13 @@ inline Pairs Settings(std::string_view ini, const Pairs& more = {}, unsigned lon
     const std::string size = settings::Size(ini, cardMemory);
     const size_t x = size.find('x');
     Pairs out = {{"D1_SERVERS", "local"}, {"D1_LAUNCHER_WIDTH", size.substr(0, x)}, {"D1_LAUNCHER_HEIGHT", size.substr(x + 1)}};
-    const auto changed = [&](Id id) { return settings::Now(ini, id) != settings::Of(id).normal; };
+    const auto changed = [&](Id id) { return settings::Now(ini, id) != settings::Normal(ini, settings::Of(id)); };
     const auto say = [&](Id id, const char* name, const std::string& value) {
         if (changed(id)) Put(&out, name, value);
     };
     const auto number = [&](Id id) { return settings::Now(ini, id); };
-    if (mode != settings::kMonitor) Put(&out, "D1_VR", std::to_string(mode));
+    const bool atOnce = settings::Now(ini, Id::Eyes) == 0;  // both eyes out of one frame
+    if (mode != settings::kMonitor) Put(&out, "D1_VR", mode == settings::kCinema ? "1" : atOnce ? "3" : "2");
     if (mode == settings::kStereo) {
         Put(&out, "D1_FPS", "0");  // the headset sets the pace: two pictures for each of its own
     } else {
@@ -99,8 +100,14 @@ inline Pairs Settings(std::string_view ini, const Pairs& more = {}, unsigned lon
         say(Id::Pads, "D1_VR_INPUT", "0");
     }
     if (mode == settings::kStereo) {
-        if (number(Id::Turning)) Put(&out, "D1_VR_SNAP", settings::Value(ini, Id::Snap));  // waits for the runner (Settings.h, `waits`); one that does not know it turns smoothly
+        if (number(Id::Turning)) Put(&out, "D1_VR_SNAP", settings::Value(ini, Id::Snap));
         else say(Id::Turn, "D1_VR_TURN", std::to_string(number(Id::Turn)));
+        say(Id::GunAim, "D1_VR_AIM", settings::Value(ini, Id::GunAim));
+        say(Id::Dot, "D1_VR_DOT", "0");
+        say(Id::AimHelp, "D1_VR_AIM_HELP", "0");
+        say(Id::Muzzle, "D1_VR_SHOT", "gun");
+        if (!settings::IsOn(ini, Id::Hud)) Put(&out, "D1_VR_HUD", "0");
+        else say(Id::HudSize, "D1_VR_HUD", Hundredth(number(Id::HudSize)));
         say(Id::Lean, "D1_VR_LEAN", Hundredth(number(Id::Lean)));
         say(Id::World, "D1_VR_WORLD_SCALE", Hundredth(number(Id::World)));
         say(Id::Shows, "D1_VR_WINDOW", settings::Value(ini, Id::Shows));
@@ -157,6 +164,8 @@ inline std::string Profile(std::string_view ini, const std::string& name, bool o
     if (who != settings::kNobody) {
         text += "?D1_MM_MIN_PLAYERS=1\n?D1_MM_START_WAIT_S=5\n";
         if (settings::IsOn(ini, Id::Friends)) text += "?D1_BOT_FRIENDS=${STAGING}/bot-friends.json\n";
+        // A chat that never leaves this PC. Not before the servers here know D1_BOT_TALK: until then D1_CHAT=1 takes the friends list away (bot_friends.rs).
+        if (!settings::Of(Id::Talk).waits && settings::Now(ini, Id::Talk)) text += "?D1_BOT_TALK=${STAGING}/bot-talk.jsonl\n?D1_CHAT=1\n?D1_CHAT_BIND=127.0.0.1:31318\n";
         text += "?D1_AH_PUBLIC_AMBIENT=1\n";  // both ways to have them play on patrol too
     }
     return text;
@@ -233,6 +242,7 @@ inline Pairs BotsEnvironment(Pairs env, const Folders& at, std::string_view ini,
     Put(&env, "D1_UNPACKER", at.root + "\\tools\\script-host\\tools\\unpack.mjs");
     Put(&env, "CB_SETTINGS", choicesFile);
     Put(&env, "CB_FRIENDS", settings::IsOn(ini, Id::Friends) ? "1" : "0");
+    if (!settings::Of(Id::Talk).waits) Put(&env, "CB_TALK", settings::Value(ini, Id::Talk));
     if (const std::string mix = BotsMix(ini); !mix.empty()) Put(&env, "CB_PEOPLE_MIX", mix);
     if (settings::IsOn(ini, Id::Goals)) Put(&env, "CB_MIND", "1");
     return env;

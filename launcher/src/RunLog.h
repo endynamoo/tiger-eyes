@@ -55,6 +55,7 @@ public:
     int last = -1;                    // the newest of them
     std::vector<int> trouble;         // which of kTroubles, in the order they came
     std::string noVr;                 // the reason the game gave for it, as it wrote it
+    bool inTurn = false;              // both eyes at once were wanted, and this graphics card cannot
     double slowest = 0, sum = 0;
     int readings = 0;
     bool inWorld = false;             // in an activity just now
@@ -95,6 +96,7 @@ private:
             noVr = why.substr(0, 200);
             while (!noVr.empty() && static_cast<unsigned char>(noVr.back()) <= ' ') noVr.pop_back();
         }
+        inTurn = inTurn || Has(line, "[vr] D1_VR=3 is not possible here");
         if (const size_t at = line.find("Entering state '"); at != std::string_view::npos) inWorld = Has(line.substr(at), "'activity:in_world'");
         if (const size_t at = line.find("[rate] last "); at != std::string_view::npos) {
             const size_t colon = line.find(" s: ", at), unit = line.find(" frames/s", at);
@@ -202,6 +204,7 @@ inline std::wstring Note(const Reader& log, int mode) {
     if (mode == 0) return {};
     if (!log.noVr.empty()) return L"The game ran on your monitor: " + Widen(log.noVr) + (log.noVr.back() == '.' ? L"" : L".");
     if (mode == 2 && log.reached[kHeadset] && !log.reached[kStereoSeen]) return L"The headset showed the flat screen, never 3D.";
+    if (log.inTurn) return L"Your graphics card cannot draw both eyes at once: they took turns, which is more work for it.";
     return {};
 }
 

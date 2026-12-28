@@ -76,20 +76,24 @@ class OnlyWhatSomebodyReads(unittest.TestCase):
         script = (REPO / "tools" / "launcher" / "Start-D1Session.ps1").read_text(encoding="utf-8")
         names = set(re.findall(r'(?:say\(Id::\w+, |Put\(&out, )"(D1_[A-Z0-9_]+)"', text("src/Plan.h").split("inline std::string Lines")[0]))
         self.assertGreater(len(names), 20)
-        waiting = set()
-        for row in re.findall(r"\{Id::(\w+), On::Vr,[^\n]*(?:\n     [^\n]*)?true, true\},", text("src/Settings.h")):
-            waiting.add({"Snap": "D1_VR_SNAP"}[row])
         for name in sorted(names):
             with self.subTest(name=name):
-                reads = f'"{name}"' in native or name in script
-                if name in waiting:
-                    self.assertFalse(reads, f"native/ reads {name} now: take the mark `waits` off its row in launcher/src/Settings.h")
-                else:
-                    self.assertTrue(reads, "nobody reads it")
+                self.assertTrue(f'"{name}"' in native or name in script, "nobody reads it")
+
+    def test_what_waits_still_has_to(self):
+        """A row marked `waits` is shown and does nothing. This says when its mark can go, and that nothing else is marked."""
+        rows = re.findall(r"\n    \{Id::(\w+), On::\w+,(.*?)\},(?=\n    (?:\{Id::|//|//)|\n\n|\n\};)", text("src/Settings.h"), re.S)
+        self.assertGreater(len(rows), 40)
+        waiting = {name for name, row in rows if re.search(r"true, (?:true|!kBothEyesAtOnce)$", row)}
+        self.assertEqual(waiting, {"Talk", "Eyes"})
+        lab = "\n".join(p.read_text(encoding="utf-8") for p in (REPO / "lab" / "crucible-bots" / "bodylab").glob("*.py"))
+        self.assertNotIn("CB_TALK", lab, "the AI players can write now: take the mark `waits` off Id::Talk in launcher/src/Settings.h, and see the note there")
+        # Id::Eyes waits for a headset, not for code: kBothEyesAtOnce is turned by whoever has seen it.
+        self.assertIn('"3"', (REPO / "native" / "src" / "d1vr.c").read_text(encoding="utf-8"))
 
     def test_what_the_ai_players_are_told(self):
         lab = "\n".join(p.read_text(encoding="utf-8") for p in (REPO / "lab" / "crucible-bots" / "bodylab").glob("*.py"))
-        for name in set(re.findall(r'"(CB_[A-Z_]+)"', text("src/Plan.h"))):
+        for name in set(re.findall(r'"(CB_[A-Z_]+)"', text("src/Plan.h"))) - {"CB_TALK"}:     # (it waits: above)
             self.assertTrue(name in lab or f"'CB_' + what.upper()" in lab and name == "CB_FRIENDS", name)
         for key in re.findall(r'\\"(\w+)\\": ', text("src/Plan.h")):
             self.assertIn(f"'{key}'", lab.split("CHOICES = (")[1].split(")")[0])

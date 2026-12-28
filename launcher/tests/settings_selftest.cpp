@@ -23,6 +23,10 @@ int main() {
         for (int v = least; v <= most; v += s.kind == Kind::Number ? s.step : 1) {
             const std::string text = settings::Choose(mine, s, v);
             ++values;
+            if (s.waits) {  // shown, and nothing more
+                noLine = noLine && text == mine && settings::Now(ini::Set(mine, s.key, s.values[0] ? s.values[v] : "on"), s) == s.normal;
+                continue;
+            }
             comesBack = comesBack && settings::Now(text, s) == v;
             keeps = keeps && text.starts_with(mine);
             if (v == s.normal) noLine = noLine && text == mine;
@@ -41,6 +45,11 @@ int main() {
     Is(ini::Set("a=1\nb=2\na=3\n", "A", "4"), "A=4\nb=2\n", "a key once, whatever its case, with the file's own line ends");
     Is(ini::Get("\xEF\xBB\xBF; x\n[s]\n k = v w \n", "k").value_or("none"), "v w", "a mark at the start, comments, sections and blanks");
     Check(ini::GetInt("n=12x\n", "n", 7) == 7 && ini::GetInt("n=-3\n", "n", 7) == -3, "whole numbers only");
+
+    // The interface's size goes with the picture's shape, as in the runner.
+    const std::string eye = "vr.eye=on\n";
+    Check(settings::Now("", Id::HudSize) == 100 && settings::Now(eye, Id::HudSize) == 70 && settings::Now(eye + "vr.hudsize=100\n", Id::HudSize) == 100, "the interface: as the game has it, and 70 % in an eye's shape");
+    Check(settings::Choose(eye, Id::HudSize, 70) == eye && settings::Choose(eye, Id::HudSize, 100) == eye + "vr.hudsize=100\n" && settings::Choose("", Id::HudSize, 70) == "vr.hudsize=70\r\n", "each time only what differs is kept");
 
     // The resolution that chooses itself.
     Is(settings::Size("", 24ull << 30), "1920x1080", "on the monitor 1080p, whatever the card");

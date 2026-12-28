@@ -55,6 +55,8 @@ int main(int argc, char** argv) {
     Is(Plain(runlog::Note(none, 1)), "The game ran on your monitor: no headset is connected. Connect it first, then start the game.", "no headset: said, with the reason");
     Check(runlog::Note(none, 0).empty() && runlog::Note(good, 1).empty(), "and not to somebody who did not ask for one");
     Check(!runlog::Note(Read(kGood + "[xr] the headset is showing the game\n[vr] no stereo: x\n"), 2).empty(), "a headset without 3D: said too");
+    const runlog::Reader turns = Read(kGood + "[vr] D1_VR=3 is not possible here (no multiview): the eyes take turns, as with D1_VR=2\n[xr] the headset is showing the game\n[xr] the game is in stereo in the headset\n");
+    Check(Plain(runlog::Note(turns, 2)).find("took turns") != std::string::npos && turns.trouble.empty(), "a card that cannot draw both eyes at once: said, and no trouble");
     const runlog::Reader world = Read("Entering state 'activity:in_world' for player 0\n");
     Check(world.inWorld && !Read("Entering state 'activity:in_world' for player 0\nEntering state 'setup:orbit' for player 0\n").inWorld, "in an activity, and back");
 

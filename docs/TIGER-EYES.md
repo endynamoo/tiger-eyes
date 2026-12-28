@@ -109,9 +109,10 @@ The model is the launcher of RubiconVR ("Coral Eyes"). **Real**: works and is te
 | "The game is running", grey | the same, and *Stop* | Real |
 | **Graphics**: quality cards, upscalers, size, sharpness, edges, spectator | resolution, window, frame rate, in-between pictures, FSR, sharpness, numbers. What the PC shows of VR is on the VR page | Real. The runner has FSR 1 only; no quality levels, no DLSS |
 | Your own graphics settings come back after each session | Does not apply: the game's own files are not touched; F10 in the game keeps what you set there | - |
-| **Headset**: what is connected, its software, height, sizes | **VR**: the program, the headset when you press *Ask*, the flat screen, the world, what your monitor shows | Real, but for the headset's answer: built, not run |
-| **Comfort**: cards, vignette, anchors, turning, blink | turning: smooth with a speed, or in steps of 30 to 90 degrees | Smooth real; steps wait for the runner. No vignette or anchors: the runner has none |
-| **Combat**: reload by hand, sword, holsters, weight | vibration, gun hand, controllers on or off | Real settings; the rest does not apply yet |
+| **Headset**: what is connected, its software, height, sizes | **VR**: the program, the headset when you press *Ask*, the interface's size, the flat screen, the world, what your monitor shows | Real, but for the headset's answer: built, not run |
+| **Comfort**: cards, vignette, anchors, turning, blink | turning: smooth with a speed, or in steps of 30 to 90 degrees | Real. No vignette or anchors: the runner has none |
+| **Combat**: reload by hand, sword, holsters, weight | the gun aimed with the hand or the head, its red mark, aim help, vibration, gun hand | Real settings. Holsters, a second hand and reloading by hand are being built in the runner; a group *Hands* will take them |
+| Experimental things marked with a flask | the same, and a group *To try*: a picture in an eye's shape, both eyes at once, shots from the muzzle | Real; both eyes at once waits for its first time in a headset |
 | **Controls**: each headset's buttons, flight sticks | mouse, all keys, gamepad, a Quest's controllers; held against the runner's own tables by a test | Real. Keys are changed in the game (F10); no pictures of controllers, no other headsets, no flight sticks |
 | **System**: every check, Recheck, Copy, Repair | the same without Repair | Partly: *Repair* needs releases |
 | Uninstall | "There is nothing to uninstall", and the folder | Real |
@@ -132,6 +133,7 @@ The model is the launcher of RubiconVR ("Coral Eyes"). **Real**: works and is te
 | **The servers' state**, on this PC only | Real |
 | **AI players**: off, friends, everywhere; skill; how many in a match, on patrol, in the Tower; goals | Real settings; whether they play well is the bots' own matter |
 | **Friends list** and crew: who they are, who comes along | Real: read from and written by the bots' own program |
+| **Chat**: they write in the game's chat | Not yet: shown, and waits for the merge of `study-talk` |
 | **Guardian**: yours, a geared one, a fresh one for one session; backups, going back, starting over | Real; tried with stand-ins, never yet with a real save |
 | Which resolution: 4K by itself in a headset when the card has 10 GB or more | Real; the 10 GB are our estimate |
 

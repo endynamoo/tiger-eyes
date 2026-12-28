@@ -23,16 +23,16 @@ protected:
     // One setting of the list. The value that is so now. `line`: in place of its own.
     int One(Kit& kit, settings::Id id, bool enabled = true, const wchar_t* line = nullptr) {
         const settings::Setting& s = settings::Of(id);
-        const std::wstring hint = std::wstring(line ? line : s.line) + (s.waits ? L" The runner in this version does not know it yet and turns smoothly." : L"");
+        const std::wstring hint = std::wstring(line ? line : s.line) + (s.waits ? L" Not in this version yet." : L"");
         const Mark mark = s.test ? Mark::Test : Mark::None;
         int value = desk_.Now(id);
         bool changed = false;
-        kit.Enable(enabled && !desk_.last.on);
+        kit.Enable(enabled && !desk_.last.on && !s.waits);
         if (s.kind == settings::Kind::Switch) {
             bool on = value != 0;
             changed = kit.Switch(s.name, on, hint, mark), value = on;
         } else if (s.kind == settings::Kind::Number) {
-            changed = kit.Number(s.name, value, {s.least, s.most, s.step, s.unit, s.normal}, hint, mark);
+            changed = kit.Number(s.name, value, {s.least, s.most, s.step, s.unit, settings::Normal(desk_.ini, s)}, hint, mark);
         } else if (s.kind == settings::Kind::List) {
             std::vector<Option> options;
             for (int i = 0; i < settings::Words(s); ++i) options.push_back({s.words[i], L""});
@@ -151,6 +151,7 @@ public:
 
         kit.Head(L"Friends");
         One(kit, Id::Friends, any);
+        One(kit, Id::Talk, any);
         kit.Space(16);
         kit.Say(L"Your crew is whoever comes along wherever you go: up to five. The others come when they have time, and remember what you did together.", look::kDim, Type::Small);
         kit.Space(8);
@@ -216,7 +217,7 @@ public:
         if (kit.Fact(level, L"Headset", line, ask ? L"Ask" : L"")) desk_.AskHeadset();
 
         const bool stereo = mode == settings::kStereo, vr = mode != settings::kMonitor;
-        kit.Head(L"Turning", L"In Stereo: the stick turns your body, and the aim follows your head.");
+        kit.Head(L"Turning", L"In Stereo the stick turns your body. Your head looks around by itself.");
         const bool snap = One(kit, Id::Turning, stereo) != 0;
         One(kit, Id::Turn, stereo && !snap);
         One(kit, Id::Snap, stereo && snap);
@@ -226,17 +227,30 @@ public:
         One(kit, Id::Vibration, vr && pads);
         One(kit, Id::Hand, vr && pads);
 
+        kit.Head(L"The gun", L"In Stereo, with the headset's controllers. Your head aims with a gamepad, while you sprint, on vehicles and with a sword.");
+        const bool byHand = One(kit, Id::GunAim, stereo && pads) == 0;
+        One(kit, Id::Dot, stereo && pads && byHand);
+        One(kit, Id::AimHelp, stereo && pads && byHand);
+
+        // Here: "Hands", when the runner has it (D1_VR_CARRY, branch native-vr-input): holsters, a second hand, reloading by hand.
+
+        kit.Head(L"The interface", L"In Stereo.");
+        const bool hud = One(kit, Id::Hud, stereo) != 0;
+        One(kit, Id::HudSize, stereo && hud);
+
         kit.Head(L"The flat screen", stereo ? L"Menus, films and the view from outside are on it." : L"In Cinema, the whole game.");
         One(kit, Id::ScreenWidth, vr);
         One(kit, Id::ScreenDistance, vr);
 
-        kit.Head(L"The world", L"In Stereo. It needs a fast graphics card: every picture is drawn twice.");
+        kit.Head(L"The world", desk_.Now(Id::Eyes) ? L"In Stereo. It needs a fast graphics card: every picture is drawn twice." : L"In Stereo. It needs a fast graphics card.");
         One(kit, Id::Lean, stereo);
         One(kit, Id::World, stereo);
         One(kit, Id::Shows, stereo);
 
-        kit.Head(L"To try", L"Built, and never yet seen in a headset. Tell how it went.");
+        kit.Head(L"To try", L"New, or hardly tried in a headset. Tell how it went.");
         One(kit, Id::EyeShape, stereo);
+        One(kit, Id::Eyes, stereo);
+        One(kit, Id::Muzzle, stereo && pads && byHand);
         Foot(kit, settings::On::Vr);
     }
 };
@@ -340,7 +354,7 @@ public:
         Line(kit, {L"", L"Mouse and keyboard", L"Gamepad"}, first, second, true);
         for (const Press& p : kPresses) Line(kit, p, first, second, false);
 
-        kit.Head(L"In a headset", L"With a Quest's controllers; an Index has the same at its own places. For the left hand, turning and vibration see VR.");
+        kit.Head(L"In a headset", L"With a Quest's controllers; an Index has the same at its own places. For the gun, the left hand, turning and vibration see VR.");
         kit.Space(4);
         Line(kit, {L"", L"On foot", L"In menus"}, w * 0.36f, w * 0.38f, true);
         for (const Touch& t : kTouches) Line(kit, {t.part, t.play, t.menus}, w * 0.36f, w * 0.38f, false);

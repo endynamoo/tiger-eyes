@@ -22,9 +22,10 @@ enum class Kind { Switch, Choice, List, Number };
 
 enum class Id {
     Mode, Begin, Language, Discord,                                        // Play
-    Who, Skill, Match, Crew, Strangers, Tower, Friends, Goals,             // Players
-    Turning, Turn, Snap, Vibration, Hand, Pads,                            // Vr: the controllers
-    ScreenWidth, ScreenDistance, Lean, World, Shows, EyeShape,             // Vr: the picture
+    Who, Skill, Match, Crew, Strangers, Tower, Friends, Talk, Goals,       // Players
+    Turning, Turn, Snap, GunAim, Dot, AimHelp, Pads, Vibration, Hand,      // Vr: what the hands do
+    Hud, HudSize, ScreenWidth, ScreenDistance, Lean, World, Shows,         // Vr: the picture
+    Eyes, EyeShape, Muzzle,                                                // Vr: to try
     Size, Window, Rate, Smooth, Enlarge, Sharpness, Overlay,               // Graphics
     Look, Aim, Invert, Prompts,                                            // Controls
     Guardian,                                                              // Guardian
@@ -44,8 +45,14 @@ struct Setting {
     int least = 0, most = 100, step = 1;
     const wchar_t* unit = L"";
     bool test = false;               // the flask: not proven in the game yet
-    bool waits = false;              // the runner of this tree does not read it yet: the page says so. tests/test_own_launcher.py tells when the mark can go
+    // This tree cannot do it yet, or it has not been let out: the page shows it and says so, it cannot be changed, what launcher.ini says of it does not
+    // count, and nothing of it is handed on. tests/test_own_launcher.py tells when a mark can go.
+    bool waits = false;
 };
+
+// Both eyes out of one frame (D1_VR=3). Built, and not yet in a headset. Once it has proved itself there: true, and nothing else. Then Stereo means that,
+// and the eyes in turn (D1_VR=2) are what somebody can go back to under "To try".
+inline constexpr bool kBothEyesAtOnce = false;
 
 inline constexpr Setting kSettings[] = {
     // --- Play
@@ -63,23 +70,36 @@ inline constexpr Setting kSettings[] = {
     {Id::Strangers, On::Players, L"On patrol", "players.patrol", Kind::Number, 9, L"Others who are out there when you are.", {}, {}, 0, 9, 1},
     {Id::Tower, On::Players, L"In the Tower", "players.tower", Kind::Number, 15, L"People who walk about, look round and shop.", {}, {}, 0, 15, 1},
     {Id::Friends, On::Players, L"Friends list", "players.friends", Kind::Switch, 1, L"Twelve of them are in the game's own roster, and come when you invite them.", {}, {}, 0, 1, 1, L"", true},
+    // Waits for branch study-talk (CB_TALK in matchbots.py, D1_BOT_TALK in d1-responder). When that is merged and the mark goes, take over what
+    // d1-native-run.py's no_talk looks at too: older servers with D1_CHAT=1 lose the friends list.
+    {Id::Talk, On::Players, L"Chat", "players.talk", Kind::Choice, 2, L"They write in the game's chat, and answer you. Switch it on once in the game: F10, Mods, Chat.", {L"Off", L"Crew", L"All"}, {"off", "crew", "all"}, 0, 0, 1, L"", true, true},
     {Id::Goals, On::Players, L"Goals", "players.goals", Kind::Switch, 0, L"In strikes and on patrol they decide for themselves what matters most just now.", {}, {}, 0, 1, 1, L"", true},
 
     // --- VR (native/README.md, "VR headsets"). Smooth turning at 120 and vibration at 100 are what was played with and found good (27 Dec). Not here, because
     // they are for measuring: D1_VR_MAX_FOV and D1_VR_FRUSTUM.
     {Id::Turning, On::Vr, L"Turning", "vr.turning", Kind::Choice, 0, L"Smooth follows the stick. Snap turns you in steps, which is easier on the stomach.", {L"Smooth", L"Snap"}, {"smooth", "snap"}},
     {Id::Turn, On::Vr, L"Speed", "vr.turn", Kind::Number, 120, L"Of smooth turning, in degrees a second.", {}, {}, 30, 360, 10, L"\u00B0"},
-    {Id::Snap, On::Vr, L"Step", "vr.snap", Kind::Choice, 1, L"How far one push of the stick turns you.", {L"30\u00B0", L"45\u00B0", L"60\u00B0", L"90\u00B0"}, {"30", "45", "60", "90"}, 0, 0, 1, L"", true, true},
+    {Id::Snap, On::Vr, L"Step", "vr.snap", Kind::Choice, 1, L"How far one push of the stick turns you.", {L"30\u00B0", L"45\u00B0", L"60\u00B0", L"90\u00B0"}, {"30", "45", "60", "90"}, 0, 0, 1, L"", true},
+    {Id::GunAim, On::Vr, L"Aim", "vr.aim", Kind::Choice, 0, L"Hand: the gun points where the controller does, and your head looks around freely. Head: the gun goes where you look.", {L"Hand", L"Head"}, {"hand", "head"}, 0, 0, 1, L"", true},
+    {Id::Dot, On::Vr, L"Red mark", "vr.mark", Kind::Switch, 1, L"Where the barrel's line ends. The game's own crosshair stays in the middle of your view and says nothing about the gun."},
+    {Id::AimHelp, On::Vr, L"Aim help", "vr.aimhelp", Kind::Switch, 1, L"The game bends your shots a little towards enemies, as it does for a gamepad."},
     {Id::Vibration, On::Vr, L"Vibration", "vr.vibration", Kind::Number, 100, L"Of the headset's controllers. 0 is off.", {}, {}, 0, 400, 25, L" %"},
     {Id::Hand, On::Vr, L"Gun hand", "vr.hand", Kind::Choice, 0, L"Left swaps everything the two controllers do.", {L"Right", L"Left"}, {"right", "left"}, 0, 0, 1, L"", true},
     {Id::Pads, On::Vr, L"Headset's controllers", "vr.controllers", Kind::Switch, 1, L"Off, they do nothing in the game. A gamepad, mouse and keyboard work either way."},
+    // The interface's size follows the runner's own default (d1hud.c): see Normal below.
+    {Id::Hud, On::Vr, L"Interface", "vr.hud", Kind::Switch, 1, L"Health, ammunition, radar and the rest. Off, there is none of it in Stereo."},
+    {Id::HudSize, On::Vr, L"Its size", "vr.hudsize", Kind::Number, 100, L"Smaller brings it from the picture's edges towards the middle, where you see it without turning your eyes.", {}, {}, 20, 100, 5, L" %", true},
     {Id::ScreenWidth, On::Vr, L"Width", "vr.width", Kind::Number, 300, L"How wide the screen is.", {}, {}, 100, 1000, 25, L" cm"},
     {Id::ScreenDistance, On::Vr, L"Distance", "vr.distance", Kind::Number, 250, L"How far away it stands.", {}, {}, 100, 1000, 25, L" cm"},
     {Id::Lean, On::Vr, L"Leaning", "vr.lean", Kind::Number, 50, L"How far your head may move away from the game's camera.", {}, {}, 0, 150, 10, L" cm", true},
     {Id::World, On::Vr, L"World", "vr.world", Kind::Number, 100, L"Larger or smaller than life, if people and doors look wrong.", {}, {}, 50, 200, 5, L" %", true},
-    {Id::Shows, On::Vr, L"Your monitor shows", "vr.window", Kind::Choice, 0, L"One eye is steady enough to record. Whole is all of it, stretched. Both flickers between the eyes.",
-     {L"Eye", L"Whole", L"Both"}, {"left", "full", "eyes"}},
-    {Id::EyeShape, On::Vr, L"Picture in an eye's shape", "vr.eye", Kind::Switch, 0, L"2688 x 2880 in place of the resolution: nothing is drawn that nobody sees. Menus get the same shape.", {}, {}, 0, 1, 1, L"", true},
+    {Id::Shows, On::Vr, L"Your monitor shows", "vr.window", Kind::Choice, 0, L"One eye, steady and cut to the window's shape. Whole is all of its picture, stretched. Both stand side by side.",
+     {L"Eye", L"Whole", L"Both"}, {"left", "full", "pair"}},
+    {Id::Eyes, On::Vr, L"The two eyes", "vr.eyes", Kind::Choice, kBothEyesAtOnce ? 0 : 1, L"In turn is the older way. At once makes both out of one picture, which is less work.", {L"At once", L"In turn"}, {"once", "turn"}, 0, 0, 1, L"",
+     true, !kBothEyesAtOnce},
+    {Id::EyeShape, On::Vr, L"Picture in an eye's shape", "vr.eye", Kind::Switch, 0, L"2688 x 2880 in place of the resolution: sharp, and nothing is drawn that nobody sees. Whole menus in it are new.", {}, {}, 0, 1, 1, L"", true},
+    {Id::Muzzle, On::Vr, L"Shots from the muzzle", "vr.muzzle", Kind::Switch, 0,
+     L"They start at the gun and not at your eye. It changes more than the aim, so it is for servers on this PC only, and this launcher knows no others.", {}, {}, 0, 1, 1, L"", true},
 
     // --- Graphics
     {Id::Size, On::Graphics, L"Resolution", "graphics.size", Kind::Choice, 0, L"How large the game draws its picture. This costs the most.",
@@ -116,26 +136,34 @@ inline int Words(const Setting& s) {
     return n;
 }
 
+int Normal(std::string_view ini, const Setting& s);
+
 // What is so now. A line that says nothing sensible does not count.
 inline int Now(std::string_view ini, const Setting& s) {
     const auto line = ini::Get(ini, s.key);
-    if (!line) return s.normal;
-    if (s.kind == Kind::Switch) return *line == "on" ? 1 : *line == "off" ? 0 : s.normal;
+    const int normal = Normal(ini, s);
+    if (!line || s.waits) return normal;
+    if (s.kind == Kind::Switch) return *line == "on" ? 1 : *line == "off" ? 0 : normal;
     if (s.kind == Kind::Number) {
         const int n = ini::GetInt(ini, s.key, INT_MIN);
-        return n < s.least || n > s.most ? s.normal : n;
+        return n < s.least || n > s.most ? normal : n;
     }
     for (int i = 0; i < Words(s); ++i) {
         if (*line == s.values[i]) return i;
     }
-    return s.normal;
+    return normal;
 }
 inline int Now(std::string_view ini, Id id) { return Now(ini, Of(id)); }
 inline bool IsOn(std::string_view ini, Id id) { return Now(ini, id) != 0; }
 inline const char* Value(std::string_view ini, Id id) { return Of(id).values[Now(ini, id)]; }  // of a choice
 
+// What it is without a line. For all but one that is `normal`; the interface is 70 % by itself in a picture of an eye's shape, whose sides are near, and
+// as large as the game has it in a wide one. The same rule as the runner's (native/src/d1hud.c), so the page shows what is so.
+inline int Normal(std::string_view ini, const Setting& s) { return s.id == Id::HudSize && IsOn(ini, Id::EyeShape) ? 70 : s.normal; }
+
 inline std::string Choose(std::string_view ini, const Setting& s, int value) {
-    if (value == s.normal) return ini::Unset(ini, s.key);
+    if (s.waits) return std::string(ini);
+    if (value == Normal(ini, s)) return ini::Unset(ini, s.key);
     if (s.kind == Kind::Switch) return ini::Set(ini, s.key, value ? "on" : "off");
     if (s.kind == Kind::Number) return ini::Set(ini, s.key, std::to_string(std::clamp(value, s.least, s.most)));
     return value >= 0 && value < Words(s) ? ini::Set(ini, s.key, s.values[value]) : std::string(ini);

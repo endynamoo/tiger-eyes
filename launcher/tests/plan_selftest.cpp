@@ -65,14 +65,24 @@ int main(int argc, char** argv) {
     // --- What each choice becomes
     Check(Knob("", "D1_VR").empty() && Knob("play.mode=cinema\n", "D1_VR") == "1" && Knob("play.mode=stereo\n", "D1_VR") == "2", "the three ways to play");
     Check(Knob("play.mode=stereo\ngraphics.rate=30\n", "D1_FPS") == "0" && Knob("play.mode=cinema\ngraphics.rate=72\n", "D1_FPS") == "72" && Knob("graphics.rate=0\n", "D1_FPS") == "0", "in stereo the headset sets the pace, else the player");
-    const std::string vr = Ini({"play.mode=stereo", "vr.width=425", "vr.distance=100", "vr.turn=200", "vr.lean=0", "vr.world=105", "vr.window=full", "vr.vibration=250", "vr.hand=left", "vr.controllers=off"});
+    const std::string vr = Ini({"play.mode=stereo", "vr.width=425", "vr.distance=100", "vr.turn=200", "vr.lean=0", "vr.world=105", "vr.window=pair", "vr.vibration=250", "vr.hand=left", "vr.controllers=off"});
     Check(Knob(vr, "D1_VR_SCREEN_WIDTH") == "4.25" && Knob(vr, "D1_VR_SCREEN_DISTANCE") == "1.00" && Knob(vr, "D1_VR_TURN") == "200" && Knob(vr, "D1_VR_LEAN") == "0.00" &&
-              Knob(vr, "D1_VR_WORLD_SCALE") == "1.05" && Knob(vr, "D1_VR_WINDOW") == "full" && Knob(vr, "D1_VR_RUMBLE") == "2.50" && Knob(vr, "D1_VR_HAND") == "left" && Knob(vr, "D1_VR_INPUT") == "0",
+              Knob(vr, "D1_VR_WORLD_SCALE") == "1.05" && Knob(vr, "D1_VR_WINDOW") == "pair" && Knob(vr, "D1_VR_RUMBLE") == "2.50" && Knob(vr, "D1_VR_HAND") == "left" && Knob(vr, "D1_VR_INPUT") == "0",
           "VR: metres, degrees, the controllers, and what the monitor shows");
     const std::string smooth = "play.mode=stereo\nvr.snap=60\n", snap = "play.mode=stereo\nvr.turning=snap\nvr.turn=200\n";
     Check(Knob(smooth, "D1_VR_SNAP").empty() && Knob(smooth, "D1_VR_TURN").empty() && Knob(snap, "D1_VR_SNAP") == "45" && Knob(snap, "D1_VR_TURN").empty() && Knob(snap + "vr.snap=90\n", "D1_VR_SNAP") == "90",
           "turning: smooth with a speed, or in steps with an angle");
     Check(plan::Settings("play.mode=stereo\n").size() == 6, "nothing changed: the way it was played and found good");
+    const std::string gun = "play.mode=stereo\nvr.aim=head\nvr.mark=off\nvr.aimhelp=off\nvr.muzzle=on\n";
+    Check(Knob(gun, "D1_VR_AIM") == "head" && Knob(gun, "D1_VR_DOT") == "0" && Knob(gun, "D1_VR_AIM_HELP") == "0" && Knob(gun, "D1_VR_SHOT") == "gun", "the gun");
+    Check(plan::Settings("play.mode=cinema\n" + gun.substr(gun.find('\n') + 1)).size() == 5, "which is in the hand in stereo only");
+    const std::string hud = "play.mode=stereo\nvr.hudsize=45\n";
+    Check(Knob(hud, "D1_VR_HUD") == "0.45" && Knob(hud + "vr.hud=off\n", "D1_VR_HUD") == "0" && Knob("play.mode=stereo\nvr.eye=on\n", "D1_VR_HUD").empty() && Knob("play.mode=stereo\nvr.eye=on\nvr.hudsize=100\n", "D1_VR_HUD") == "1.00",
+          "the interface: its size, none of it, and the runner's own default when nobody chose");
+    // Until both eyes at once has proved itself, nothing on a page or in vr.eyes sends it; whoever tests it writes the runner's own line.
+    const std::string once = "play.mode=stereo\nvr.eyes=once\n", turn = "play.mode=stereo\nvr.eyes=turn\n";
+    Check(Knob("play.mode=stereo\n", "D1_VR") == (settings::kBothEyesAtOnce ? "3" : "2") && Knob(once, "D1_VR") == (settings::kBothEyesAtOnce ? "3" : "2") && Knob(turn, "D1_VR") == "2", "stereo is what has been played");
+    Check(Knob("play.mode=stereo\nD1_VR=3\n", "D1_VR") == "3", "D1_VR=3 in launcher.ini is for its first time in a headset");
     Check(Knob("play.mode=stereo\nvr.eye=on\n", "D1_VR_EYE") == "2688x2880" && Knob("play.mode=cinema\nvr.eye=on\nvr.turning=snap\n", "D1_VR_EYE").empty(), "a picture in an eye's shape, in stereo only");
     Check(plan::Get(plan::Settings("play.mode=stereo\n", {}, 24ull << 30), "D1_LAUNCHER_WIDTH") == "3840" && plan::Get(plan::Settings("", {}, 24ull << 30), "D1_LAUNCHER_WIDTH") == "1920", "4K in a headset where the card has room");
     const std::string flat = "play.mode=monitor\n" + vr.substr(vr.find('\n') + 1);
@@ -98,6 +108,13 @@ int main(int argc, char** argv) {
           "the servers know of the AI players when there are some");
     Check(!Has(alone, "?D1_BOT_FRIENDS=${STAGING}/bot-friends.json") && Has(alone, "?D1_MM_MIN_PLAYERS=1"), "without the friends list if you want none");
     Check(Has(plan::Profile("", "play-1", true), "?D1_STORE_DIR=${STAGING}/player-store"), "with another place for the working files the save is there too");
+
+    if (settings::Of(Id::Talk).waits) {
+        const std::string chat = "players.who=all\nplayers.talk=all\n";
+        const plan::Pairs told = plan::BotsEnvironment(env, kAt, chat, "s", "c");
+        Check(plan::Profile(chat, "play-1").find("CHAT") == std::string::npos && plan::Profile(chat, "play-1").find("TALK") == std::string::npos && plan::Get(told, "CB_TALK").empty(),
+              "the chat waits: nothing of it is handed on, for these servers would drop the friends list");
+    }
 
     // --- The words
     const plan::Words words = plan::StartWords(kAt, "play.begin=tower\n", "play-1", "X:\\s.env", true);

@@ -208,6 +208,10 @@ void Choices() {
     Check(!b.Press(L"Turning") && !b.Press(L"Vibration") && b.asked == 0, "VR settings wait for VR, and no headset is asked by looking");
     b.file = "play.mode=stereo\n", b.Make<VrPage>();
     Check(!b.Press(L"Step") && b.Press(L"Turning") && settings::Now(b.file, Id::Turning) == 1 && !b.Press(L"Speed") && b.Press(L"Step"), "smooth has a speed, snap has a step");
+    Check(b.Press(L"Aim") && !b.Press(L"Red mark") && !b.Press(L"Shots from the muzzle") && settings::Now(b.file, Id::GunAim) == 1, "aimed with the head there is no mark, and no shot from the gun");
+    Check(b.Press(L"Interface") && !b.Press(L"Its size"), "no interface, no size of it");
+    const std::string before = b.file;
+    Check(b.Press(L"The two eyes") == settings::kBothEyesAtOnce && (settings::kBothEyesAtOnce || b.file == before), "both eyes at once is shown, and cannot be had before it is let out");
     b.file.clear(), b.Make<VrPage>();
     Check(b.Press(L"Ask") && b.desk->facts.answer == checks::Answer::Asking, "the button asks");
     b.host.Finish();
@@ -232,6 +236,7 @@ void Players() {
     b.Press(L"Six"), b.host.Finish();
     Check(b.crew.size() == 5 && b.crew.back() == "Six", "and another comes");
     Check(b.Press(L"Friends") && !b.Press(L"On patrol"), "with Friends no stranger is about");
+    Check(b.Press(L"Chat") != settings::Of(Id::Talk).waits, "the chat waits for its merge");
     std::vector<people::Person> read;
     Check(people::Read("a warning\n{\"friends\": [{\"name\": \"A\", \"kind\": \"sweat\", \"guardian\": \"Exo Titan\", \"crew\": true, \"with_you\": 2, \"doing\": \"on, Tower\"}]}\n", &read) && read.size() == 1 && read[0].crew &&
               people::Line(read[0]) == L"Plays to win. Exo Titan. 2 times with you. Now: on, Tower.",
