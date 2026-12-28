@@ -540,6 +540,74 @@ static void gp_report(double secs) {
 }
 static int g_gp_pass;  // the key of the open pass
 
+_Atomic u32 d1_ab_off;
+static void same_end(void);
+// Memory of images the GPU is done with, kept for the next texture that needs exactly as much. Where many players stand
+// the game keeps moving its textures to other addresses (260 a second), and each is a new image here. Making one on kept
+// memory takes about a microsecond; on Windows (AMD) allocating takes 0.4 ms and freeing 0.1 ms, which was an eighth of
+// the recording thread's time. Only textures take from it: an upload writes all of the image, so what was in the memory
+// before never shows. D1_TEX_KEEP_MB=n: how much is kept (default 256; 0: none).
+typedef struct { VkDeviceMemory mem; u64 size, at; u32 type; } KeptMem;
+#define KEPT_MAX 512
+#define KEPT_IDLE_NS 5000000000ull
+#define KEPT_MARGIN (768ull << 20)  // the GPU's free memory below which nothing is kept (as tex_limit's)
+static KeptMem g_kept[KEPT_MAX];  // oldest first
+static int g_nkept;
+static u64 g_kept_bytes, g_kept_checked, g_kept_taken, g_kept_missed;
+static u64 kept_limit(void) {
+    static s64 mb = -1;
+    if (mb < 0) { const char* e = getenv("D1_TEX_KEEP_MB"); mb = e && *e ? atoi(e) : 256; if (mb < 0) mb = 0; }
+    if (!d1_ab_on(D1_AB_KEEP) || (D.mem_budget_ok > 0 && D.vram_room < KEPT_MARGIN)) return 0;
+    return (u64)mb << 20;
+}
+static void kept_drop(int i) {  // takes entry i out; its memory is the caller's
+    g_kept_bytes -= g_kept[i].size;
+    memmove(&g_kept[i], &g_kept[i + 1], (size_t)(--g_nkept - i) * sizeof g_kept[0]);
+}
+static int kept_free(int n) {  // the n oldest go back to the driver
+    int done = 0;
+    for (; done < n && g_nkept; done++) { vkFreeMemory(D.dev, g_kept[0].mem, NULL); kept_drop(0); }
+    return done;
+}
+static VkDeviceMemory kept_take(u64 size, u32 type) {
+    for (int i = g_nkept - 1; i >= 0; i--)
+        if (g_kept[i].size == size && g_kept[i].type == type) {
+            VkDeviceMemory m = g_kept[i].mem;
+            kept_drop(i);
+            g_kept_taken++;
+            return m;
+        }
+    g_kept_missed++;
+    return VK_NULL_HANDLE;
+}
+static void kept_put(VkDeviceMemory mem, u64 size, u32 type) {
+    u64 lim = kept_limit();
+    if (size > lim / 4) { vkFreeMemory(D.dev, mem, NULL); return; }
+    while (g_nkept == KEPT_MAX || g_kept_bytes + size > lim) kept_free(1);
+    g_kept[g_nkept++] = (KeptMem){mem, size, D.now, type};
+    g_kept_bytes += size;
+}
+// A few at a time: many frees at once would be a hitch.
+static void kept_expire(void) {
+    if (!g_nkept || D.now - g_kept_checked < 20000000ull) return;
+    g_kept_checked = D.now;
+    if (g_kept_bytes > kept_limit()) kept_free(8);
+    else if (D.now - g_kept[0].at > KEPT_IDLE_NS) kept_free(2);
+}
+// The GPU is done with it.
+static void garbage_free(Garbage* g) {
+    if (g->view) vkDestroyImageView(D.dev, g->view, NULL);
+    if (g->img && g->mem && kept_limit()) {
+        VkMemoryRequirements mr;  // what image_memory() allocated for it, to the byte
+        vkGetImageMemoryRequirements(D.dev, g->img, &mr);
+        vkDestroyImage(D.dev, g->img, NULL);
+        kept_put(g->mem, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
+        return;
+    }
+    if (g->img) vkDestroyImage(D.dev, g->img, NULL);
+    if (g->mem) vkFreeMemory(D.dev, g->mem, NULL);
+}
+
 // A batch's slot is reused only once the GPU has finished the batch that last used it.
 static void slot_retire(Slot* sl) {
     if (!sl->pending) return;
@@ -563,12 +631,9 @@ static void slot_retire(Slot* sl) {
     vkResetFences(D.dev, 1, &sl->fence);
     vkResetCommandPool(D.dev, sl->pool, 0);
     vkResetDescriptorPool(D.dev, sl->dpool, 0);
-    for (int i = 0; i < sl->ngarbage; i++) {
-        vkDestroyImageView(D.dev, sl->garbage[i].view, NULL);
-        vkDestroyImage(D.dev, sl->garbage[i].img, NULL);
-        vkFreeMemory(D.dev, sl->garbage[i].mem, NULL);
-    }
+    for (int i = 0; i < sl->ngarbage; i++) garbage_free(&sl->garbage[i]);
     sl->ngarbage = 0;
+    kept_expire();
     sl->tex_cb_open = 0;
     tex_stage_retire(&D.ts, &sl->tstage, D.now ? D.now : now_ns());
     sl->pending = 0;
@@ -615,7 +680,9 @@ static int bind_cache(void) {
     return on;
 }
 DrawQ* d1_split;
+u64 d1_draw_count(void) { return __atomic_load_n(&D.draws, __ATOMIC_RELAXED); }
 static _Atomic u64 g_signals;  // goes up before anything the game may take as "that memory is free": a batch (labels), ...
+u64 d1_signal_epoch(void) { return atomic_load(&g_signals); }
 void d1_split_signal(void) { atomic_fetch_add(&g_signals, 1); }  // ... an interrupt, a flip, a label written by the CPU
 static void begin_batch(void) {
     if (D.recording) return;
@@ -2143,17 +2210,22 @@ static int spare_reclaim(void) {
     return n;
 }
 // Device-local memory for an image, bound to it; *mem is null when that fails.
-static VkResult image_memory(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size) {
+// whole: the caller writes all of the image before anything reads it, so it may get memory with old contents.
+static VkResult image_memory_for(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size, int whole) {
     VkMemoryRequirements mr;
     vkGetImageMemoryRequirements(D.dev, img, &mr);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    VkResult r = vkAllocateMemory(D.dev, &ai, NULL, mem);
+    VkResult r = VK_SUCCESS;
+    *mem = whole && kept_limit() ? kept_take(mr.size, ai.memoryTypeIndex) : VK_NULL_HANDLE;
+    if (!*mem) r = vkAllocateMemory(D.dev, &ai, NULL, mem);
+    if (r && kept_free(KEPT_MAX)) r = vkAllocateMemory(D.dev, &ai, NULL, mem);
     if (r && spare_reclaim()) r = vkAllocateMemory(D.dev, &ai, NULL, mem);
     if (!r && (r = vkBindImageMemory(D.dev, img, *mem, 0))) vkFreeMemory(D.dev, *mem, NULL);
     if (r) *mem = VK_NULL_HANDLE;
     else if (size) *size = mr.size;
     return r;
 }
+static VkResult image_memory(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size) { return image_memory_for(img, mem, size, 0); }
 // An image with its memory and one view: all three, or none.
 static int image_make(int site, const VkImageCreateInfo* ii, VkImageViewCreateInfo vi, VkImage* img, VkDeviceMemory* mem, VkImageView* view) {
     *mem = VK_NULL_HANDLE; *view = VK_NULL_HANDLE;
@@ -2342,6 +2414,7 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
         spare_forget(t);
         retire_swz(t);
     }
+    same_end();  // a texture there may be this target from now on
     memset(t, 0, sizeof *t);
     {   // the first targets made, with the sizes they come from (for resolution problems)
         static int logged;
@@ -3363,6 +3436,7 @@ static void tex_free(Tex* x) {
 }
 static void tex_remove(int i) {
     Tex* x = &g_tex[i];
+    same_end();
     tex_free(x);
     int* pp = &g_tex_head[tex_key_hash(x->key)];
     while (*pp != i) pp = &g_tex[*pp].next;
@@ -3489,7 +3563,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         if (vkCreateImage(D.dev, &ii, NULL, &x->img)) { x->img = VK_NULL_HANDLE; return -1; }
         D.img_made[IMG_TEX]++;
         VkDeviceSize size = 0;
-        if (image_memory(x->img, &x->mem, &size)) { vkDestroyImage(D.dev, x->img, NULL); x->img = VK_NULL_HANDLE; return -1; }
+        if (image_memory_for(x->img, &x->mem, &size, 1)) { vkDestroyImage(D.dev, x->img, NULL); x->img = VK_NULL_HANDLE; return -1; }
         u32 base = (t[3] >> 12) & 0xf;
         if (base >= L->levels) base = 0;
         u32 ba = (type == 13 || type == 12) ? t[5] & 0x1fff : 0;
@@ -3579,6 +3653,56 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
 #define TEX_FILM_NS 2000000000ull
 static int tex_film(const Tex* x) { return x->film && D.now - x->film < TEX_FILM_NS; }
 static u64 tex_look(const Tex* x, const u8* p, u64 n) { return tex_sum(p, n, x->film ? 4096 : 32); }
+// Most draws bind just what the draw before bound (nine of ten in a patrol). When the descriptors that came through the queue are the
+// same words for the same shaders' resources, and nothing that decides about a texture has happened since, the set is the same, too.
+// Only for draws whose images are all plain textures: a target is looked at every time (its copies, its passes). Ends with the batch,
+// and when one of the textures is due to be looked at again. D1_AB_OFF=same: every draw looks its textures up.
+static struct {
+    int ok, hits, nt;
+    const GcnResource *img[2], *smp[2];
+    int nimg[2], nsmp[2];
+    u32 words, data[2 * STAGE_MAX_RES * 12];
+    u64 until, batch, draw, now;
+    Tex* t[2 * STAGE_MAX_RES];
+    Tex* got;  // the plain texture the last texture_view() gave, or NULL
+} g_same;
+static u64 g_same_hits;
+static void same_end(void) {  // call before anything changes a texture, or makes a target
+    if (g_same.ok && g_same.hits)
+        for (int i = 0; i < g_same.nt; i++) { g_same.t[i]->used = g_same.now; g_same.t[i]->use_draw = g_same.draw; }
+    g_same.ok = g_same.hits = 0;
+}
+static int same_again(const ShaderEnt* vs, const ShaderEnt* ps, const u32* data, u32 words) {
+    const ShaderEnt* st[2] = {vs, ps};
+    if (!g_same.ok || g_same.batch != D.flushes || D.now >= g_same.until || words != g_same.words || !D.last_set ||
+        D.last_set_batch != D.flushes || g_cap_on || !d1_ab_on(D1_AB_SAME)) return 0;
+    for (int s = 0; s < 2; s++)
+        if ((st[s] ? st[s]->nimages : 0) != g_same.nimg[s] || (st[s] ? st[s]->nsamplers : 0) != g_same.nsmp[s] ||
+            (g_same.nimg[s] && st[s]->images != g_same.img[s]) || (g_same.nsmp[s] && st[s]->samplers != g_same.smp[s])) return 0;
+    if (memcmp(data, g_same.data, words * 4)) return 0;
+    g_same.hits++;
+    g_same.draw = D.draws;
+    g_same.now = D.now;
+    g_same_hits++;
+    return 1;
+}
+static void same_begin(void) { same_end(); g_same.nt = 0; g_same.until = ~0ull; }
+static int same_image(const u32 t[8]);  // after each texture_view(): 0: not a plain texture
+static void same_note(const ShaderEnt* vs, const ShaderEnt* ps, const u32* data, u32 words) {
+    const ShaderEnt* st[2] = {vs, ps};
+    if (words > sizeof g_same.data / 4 || g_cap_on) return;
+    for (int s = 0; s < 2; s++) {
+        g_same.nimg[s] = st[s] ? st[s]->nimages : 0; g_same.nsmp[s] = st[s] ? st[s]->nsamplers : 0;
+        g_same.img[s] = st[s] ? st[s]->images : NULL; g_same.smp[s] = st[s] ? st[s]->samplers : NULL;
+        if (g_same.nimg[s] > STAGE_MAX_RES || g_same.nsmp[s] > STAGE_MAX_RES) return;
+    }
+    memcpy(g_same.data, data, words * 4);
+    g_same.words = words;
+    g_same.batch = D.flushes;
+    g_same.hits = 0;
+    g_same.ok = 1;
+}
+
 // The view of a ready texture. A pad button's picture shows the key or mouse button instead while
 // those are in use; chosen at each draw, so it follows whichever was used last.
 static VkImageView tex_shown(Tex* x) {
@@ -3615,7 +3739,14 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
     if (x) {
         if (!x->size) return VK_NULL_HANDLE;  // known unusable
         x->used = D.now;
-        if (x->img && D.now - x->checked < (tex_film(x) ? 4000000ull : TEX_CHECK_NS)) return tex_shown(x);
+        u64 age = tex_film(x) ? 4000000ull : TEX_CHECK_NS;
+        if (x->img && D.now - x->checked < age) {
+            if (!x->icon) {
+                g_same.got = x;
+                if (x->checked + age < g_same.until) g_same.until = x->checked + age;
+            }
+            return tex_shown(x);
+        }
     }
     TexLayout L;
     int lr = tex_layout(t, type, &L);
@@ -3702,6 +3833,7 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
 // reuses could match there and leave the old picture in place.
 static void tex_note_write(u64 a, u64 len) {
     if (len < 4096) return;
+    same_end();
     for (int i = 0; i < g_ntex; i++)
         if (g_ta[i] < a + len && a < g_te[i] && g_tex[i].live && g_tex[i].img) {
             g_tex[i].checked = 0; g_tex[i].wr_tl = D.tl_val + 1; g_tex[i].dirty = 1;
@@ -3730,6 +3862,7 @@ static void cpuw_drain(void) {
     int n = atomic_exchange(&g_cpuw_n, 0);
     if (n <= CPUW_N) memcpy(w, g_cpuw, (size_t)n * sizeof *w);
     pthread_mutex_unlock(&g_cpuw_m);
+    same_end();
     if (n > CPUW_N) {  // notes were lost: look at every texture again
         for (int i = 0; i < g_ntex; i++) g_tex[i].checked = 0;
         return;
@@ -3846,7 +3979,17 @@ static int view_on_drawn(const GcnResource* r, const u32 t[8]) {
     return r->strict;
 }
 
+static int same_image(const u32 t[8]) {
+    Tex* x = g_same.got;
+    // a target there that nothing has drawn to yet, or an 8-bit view, which may be of a stencil buffer: decided anew each time
+    if (!x || g_same.nt == 2 * STAGE_MAX_RES || (((t[3] >> 20) & 0x1f) == 0 && ((t[1] >> 20) & 0x3f) == 1) ||
+        find_target(((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8)) return 0;
+    g_same.t[g_same.nt++] = x;
+    return 1;
+}
+
 static VkImageView texture_view(const GcnResource* r, const u32 t[8]) {
+    g_same.got = NULL;
     if (g_cap_on) note_texture(r->type, t);
     u32 type = r->type;
     int ph = type == 8 ? 0 : type == 10 ? 2 : type == 11 ? 3 : type == 12 ? 4 : type == 13 ? 5 : 1;
@@ -4347,11 +4490,8 @@ static u32 draw_prepare(DrawMsg* h, const u32* sh, const u32* uc, ShaderEnt* vs,
     memcpy(h->user, h->raw, sizeof h->user);
     h->buf_at = 0;
     for (int s = 0; s < 2; s++) {
-        DescCtx dc = {h->raw[s]};
-        for (int i = 0; i < stage_samplers(stages[s]); i++) {
-            memset(g_smp[s][i], 0, sizeof g_smp[s][i]);
-            d1_desc_value(&dc, &stages[s]->samplers[i].ref, 4, g_smp[s][i]);
-        }
+        DescChase c = {0};
+        for (int i = 0; i < stage_samplers(stages[s]); i++) d1_desc_next(h->raw[s], &stages[s]->samplers[i].ref, 4, g_smp[s][i], &c);
         h->buf_at += (u32)(stage_images(stages[s]) * 8 + stage_samplers(stages[s]) * 4);
     }
     h->stream_index = di->index_addr && in_stream(di->index_addr);
@@ -4642,6 +4782,11 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     ShaderEnt* stages[2] = {vs, ps};
     const u32* users[2] = {m ? m->raw[0] : &sh[0x4C], m ? m->raw[1] : &sh[0x0C]};
     const u32* in = m ? m->data : NULL;
+    // (ps can be gone since the message was made: its words are at the end, and not looked at)
+    u32 words = m ? (u32)((stage_images(vs) + stage_images(ps)) * 8 + (stage_samplers(vs) + stage_samplers(ps)) * 4) : 0;
+    int plain = m != NULL;
+    if (m && same_again(vs, ps, m->data, words)) { set = D.last_set; D.ds_reuse++; goto bound; }
+    same_begin();
     for (int s = 0; s < 2; s++) {
         ShaderEnt* e = stages[s];
         if (!e) continue;
@@ -4651,6 +4796,7 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
             if (m) in += 8;
             if (view_on_drawn(&e->images[i], t)) { skip("cube/array view on a drawn target"); goto out; }
             ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, texture_view(&e->images[i], t), VK_IMAGE_LAYOUT_GENERAL};
+            plain = plain && same_image(t);
             bind[nw] = (u32)e->images[i].binding;
             dtype[nw] = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             nw++;
@@ -4725,7 +4871,9 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
         memcpy(D.last_bind, bind, nw * sizeof bind[0]);
         memcpy(D.last_ii, ii, nw * sizeof ii[0]);
     }
+    if (plain) same_note(vs, ps, m->data, words);
 
+bound:;
     // index data
     VkBuffer ibuf = VK_NULL_HANDLE;
     u64 ioff = 0;
@@ -5343,6 +5491,7 @@ void d1_draw_stats(void) {
            D.pipe_async, D.pipe_cached, D.pipe_sync, D.pipe_skips);
     d1_log("[draw] texture bindings: %lu new descriptor sets, %lu reused from the draw before, %lu found by content, %lu batches ended early (sets used up), %lu (texture staging full); %lu barriers saved between DMA copies; %lu target rows copied for 1D reads; %lu draws with the depth bounds test; %lu depth/stencil clears limited to a scissor rectangle; %lu depth buffers grown to their colour targets",
            D.ds_new, D.ds_reuse, D.ds_cached, D.ds_full, D.tex_short_flushes, D.dma_bar_saved, D.tex_row_copies, D.depth_bounds_draws, D.partial_clears, D.depth_grown);
+    d1_log("[draw] draws whose bindings were the draw before's, seen before any lookup: %lu", g_same_hits);
     d1_log("[draw] fixed-function state: %lu driver calls, %lu draws needed none; table-dump lookups: %lu found by index, %lu needed the full search",
            (unsigned long)g_dyn_sets, (unsigned long)g_dyn_skips, (unsigned long)P.didx_hits, (unsigned long)P.didx_walks);
     d1_log("[draw] fence labels written at their pass's end: %lu", D.labels_waited);
@@ -5383,6 +5532,9 @@ void d1_draw_stats(void) {
             d1_log("[time] of the last %.1f s: waiting on the GPU %.0f%%, recording draws %.0f%% (no GPU timestamps)%s",
                    span / 1e9, D.wait_ns * pct, D.rec_ns * pct, split);
     }
+    if (D.tex_on && g_kept_taken + g_kept_missed)
+        d1_log("[tex] memory for new textures: %lu taken from what was kept, %lu allocated; %d pieces kept now (%lu MB)",
+               g_kept_taken, g_kept_missed, g_nkept, g_kept_bytes >> 20);
     gp_report(span / 1e9);
     d1vk_geo_stats(span / 1e9);
     D.gpu_ns = D.wait_ns = D.rec_ns = D.bb_ns = D.tu_ns = D.fl_ns = 0;

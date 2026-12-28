@@ -252,7 +252,7 @@ CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
 # clock_hooks_test maps the executable at its own address, which a test program on Windows doesn't get.
-CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test clock_hooks_test pass_merge_test direct_vsharp_test staging_spill_test copy_spare_test $(filter-out kernel_hle_test preview_test win_compat_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test clock_hooks_test pass_merge_test direct_vsharp_test staging_spill_test copy_spare_test draw_shortcuts_test shader_epoch_test $(filter-out kernel_hle_test preview_test win_compat_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -316,10 +316,10 @@ ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
 build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
-build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
+build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
 # Same-translation-unit tests retain only the offline functions they exercise.
-build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
-build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: CHECK_LIBS := -pthread
+build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test: CHECK_LIBS := -pthread
 # the flat loads take 40-bit pointers: the test's tables must lie low
 build/check/direct_vsharp_test: CHECK_EXTRA += -fno-pie -no-pie
 build/check/discord_test$(CHECK_SUFFIX): src/d1discord.c src/d1.h
@@ -336,9 +336,9 @@ build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c src/d1auto.c
 build/check/render_guard_test: CHECK_SOURCES := src/detour.c src/d1auto.c
 build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
-build/check/shader_reuse_test: CHECK_LIBS := -pthread
-build/check/shader_reuse_test: src/render.c src/render_int.h src/d1.h
-XLATE_TESTS := build/check/shader_reuse_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
+build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_LIBS := -pthread
+build/check/shader_reuse_test build/check/shader_epoch_test: src/render.c src/render_int.h src/d1.h
+XLATE_TESTS := build/check/shader_reuse_test build/check/shader_epoch_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
 $(XLATE_TESTS): CHECK_SOURCES := $(TEST_XLATE)
 $(XLATE_TESTS): src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_EXTRA := -DGCN_TILE_REFERENCE

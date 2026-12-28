@@ -16,6 +16,8 @@ static int flatten_on, direct_on, vs_features;
 int d1_draw_flatten(void) { return flatten_on; }
 int d1_draw_direct_vsharp(void) { return direct_on; }
 int d1_vk_enabled(void) { return 0; }
+_Atomic u32 d1_ab_off;
+u64 d1_signal_epoch(void) { static u64 n; return n++; }  // the code is looked at at every draw (shader_epoch_test: when not)
 int d1vk_min_lod(void) { return 1; }
 int d1vk_vs_features(void) { return vs_features; }
 void d1_draw_dma_read(u64 a, void* out, u64 n) { (void)a; (void)out; (void)n; abort(); }

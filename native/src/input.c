@@ -25,6 +25,7 @@
 #include "d1vrpad.h"
 #include "d1xrinput.h"
 #include "pad_select.h"
+#include "render_int.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -1536,8 +1537,9 @@ shown:
             if (++frames == 1 || frames == 120)
                 d1_log("[input] info screen frame %d presented", frames);
         }
-        // with interpolation, mouse motion is taken as it arrives
-        if (d1_interp_enabled() && pSDL_WaitEventTimeout) pSDL_WaitEventTimeout(NULL, 1);
+        // with interpolation, mouse motion is taken as it arrives. Not 1: SDL (3.4.22 on Windows) rounds what is left of the
+        // millisecond down to none and looks again without a pause, 50,000 times a second: a whole core. With 2 it sleeps, and an event still ends that at once.
+        if (d1_interp_enabled() && pSDL_WaitEventTimeout) pSDL_WaitEventTimeout(NULL, d1_ab_on(D1_AB_WINDOW) ? 2 : 1);
         else usleep(4000);
     }
     return 1;

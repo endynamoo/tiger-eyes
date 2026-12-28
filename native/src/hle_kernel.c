@@ -377,6 +377,9 @@ static void* thread_trampoline(void* p) {
     char nm[16];
     snprintf(nm, sizeof nm, "%s", t->name);
     pthread_setname_np(pthread_self(), nm);
+#ifdef _WIN32
+    if (!strcmp(nm, "job #1/4")) { void d1w_prof_add(const char*); d1w_prof_add("job"); }
+#endif
     if (!setjmp(t->exit_jb)) t->ret = (void*)d1_call_guest((void*)t->entry, (u64)t->arg, 0, 0);
     run_tls_destructors();
     cur_thread = NULL;

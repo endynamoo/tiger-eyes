@@ -842,7 +842,9 @@ static void flip_marker(const Work* w) {
 
 #ifdef _WIN32
 void d1w_own_core(void);  // win32.c
+void d1w_reader_core(int on);
 void d1w_prof_start(void);
+void d1w_prof_add(const char* name);
 #endif
 // On the thread that records the draws from now on: it gets the core of its own, and the profiler looks at it.
 static void recorder_setup(void) {
@@ -914,6 +916,49 @@ static void split_mode(void) {
     t0 = t; f0 = f;
 }
 
+// D1_AB, D1_AB_OFF (render_int.h). On the reader, at every flip.
+static u64 g_reader_idle_ns;
+static void ab_tick(void) {
+    static const struct { const char* name; u32 bit; } k[] = {{"window", D1_AB_WINDOW}, {"keep", D1_AB_KEEP}, {"core", D1_AB_CORE}, {"code", D1_AB_CODE}, {"same", D1_AB_SAME}};
+    enum { N = sizeof k / sizeof *k };
+    static int on = -1, phase;
+    static u32 fixed;
+    static u64 t0, f0, d0, ri0, ci0, cw0;
+    static struct { double frames, draws, secs, reader, recorder; } sum[N][2];  // [without it]: windows next to each other
+    if (on < 0) {
+        const char *e = getenv("D1_AB"), *off = getenv("D1_AB_OFF");
+        on = e && *e == '1';
+        for (int i = 0; off && i < N; i++) if (strstr(off, k[i].name)) fixed |= k[i].bit;
+        atomic_store(&d1_ab_off, fixed);
+        if (fixed) d1_log("[ab] off for this run: %s", off);
+    }
+#ifdef _WIN32
+    static int core;
+    int want = d1_split && d1_ab_on(D1_AB_CORE);  // (without the split this thread records, and has that core)
+    if (want != core) d1w_reader_core(core = want);
+#endif
+    if (!on || !d1_split) return;
+    u64 t = now_mono();
+    if (t0 && t - t0 < 10000000000ull) return;
+    u64 f = atomic_load(&g_flips), d = d1_draw_count(), ri = g_reader_idle_ns, ci = g_dq.idle_ns, cw = g_dq.wait_ns;
+    if (t0 && f > f0 && d > d0) {
+        double s = (double)(t - t0), fr = (double)(f - f0), dr = (double)(d - d0);
+        double reader = s - (double)(ri - ri0) - (double)(cw - cw0), recorder = s - (double)(ci - ci0);
+        int i = phase / 2 % N, without = phase & 1;  // even: all on, before the one that is left out next
+        d1_log("[ab] %s%s: %.1f frames/s, %.0f draws a frame; reader %.2f ms a frame (%.0f ns a draw), recorder %.2f ms (%.0f ns)",
+               without ? "without " : "all on", without ? k[i].name : "", fr * 1e9 / s, dr / fr, reader / 1e6 / fr, reader / dr, recorder / 1e6 / fr, recorder / dr);
+        sum[i][without].frames += fr; sum[i][without].draws += dr; sum[i][without].secs += s / 1e9;
+        sum[i][without].reader += reader; sum[i][without].recorder += recorder;
+        if (without)
+            d1_log("[ab] so far %s: on %.1f frames/s, reader %.0f and recorder %.0f ns a draw; off %.1f frames/s, %.0f and %.0f", k[i].name,
+                   sum[i][0].frames / sum[i][0].secs, sum[i][0].reader / sum[i][0].draws, sum[i][0].recorder / sum[i][0].draws,
+                   sum[i][1].frames / sum[i][1].secs, sum[i][1].reader / sum[i][1].draws, sum[i][1].recorder / sum[i][1].draws);
+        phase++;
+        atomic_store(&d1_ab_off, fixed | (phase & 1 ? k[phase / 2 % N].bit : 0));
+    }
+    t0 = t; f0 = f; d0 = d; ri0 = ri; ci0 = ci; cw0 = cw;
+}
+
 static void work_run(const Work* w) {
     if (!g_wsync) split_mode();
     if (d1_split) *(u64*)dq_put(d1_split, DM_WORK, 8) = w->seq;
@@ -940,6 +985,7 @@ static void work_run(const Work* w) {
         if (!d1_split) flip_marker(w);
         d1_capture_frame_boundary(w->idx);
         d1_render_frame();
+        if (!g_wsync) ab_tick();
         if (d1_split) *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
         else queue_flip(w->idx, w->arg, w->gnm_ns, w->tag);
         break;
@@ -980,10 +1026,17 @@ static void* gpu_thread(void* arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "d1 GPU");
     recorder_setup();
+#ifdef _WIN32
+    d1w_prof_add("reader");
+#endif
     for (;;) {
         pthread_mutex_lock(&g_wm);
         u64 ti = d1_ftl_now();
-        while (g_wh == g_wt) pthread_cond_wait(&g_wc, &g_wm);
+        if (g_wh == g_wt) {
+            u64 t = now_mono();
+            while (g_wh == g_wt) pthread_cond_wait(&g_wc, &g_wm);
+            g_reader_idle_ns += now_mono() - t;
+        }
         Work w = g_wq[g_wh % WQ];
         pthread_mutex_unlock(&g_wm);
         ftl_idle(ti);
