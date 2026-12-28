@@ -20,6 +20,8 @@ int main(void) {
 }
 #else
 #include "xr_actions_fake.h"
+#include "../src/d1carry.h"
+#include "../src/ui.h"
 
 static char g_said[16384];
 void d1_log(const char* fmt, ...) {
@@ -52,6 +54,18 @@ static void env(const char* name, const char* value) {
 #define KEY_Y FAKE_L "input/y/click"
 #define KEY_MENU FAKE_L "input/menu/click"
 
+// What the weapon logic (src/d1vrcarry.c, d1carry.c, linked in) is told by the rest of the runner: a Guardian with a full gun
+const char* g_userdir;
+static u32 g_asks;
+static D1CarryGame g_gun = {.known = 1, .slot = 0, .has = {1, 1, 1, 0}, .weapon = 7, .mag = 20, .size = 20, .reserve = 100, .per_load = 20, .direct = 0};
+D1MouseUiMode d1_mouse_ui_mode(void) { return D1_UI_MODE_NONE; }
+int d1_mouse_film(void) { return 0; }
+int d1_ui_open(void) { return 0; }
+int d1_mouse_in_vehicle(void) { return 0; }
+int d1_mouse_in_sword(void) { return 0; }
+int d1_carry_game(D1CarryGame* out) { *out = g_gun; return 1; }
+void d1_carry_game_ask(const D1CarryOut* o) { if (o) g_asks |= o->ask; }
+
 static const XrSession k_session = (XrSession)(uintptr_t)2;
 static u32 g_ever;  // every button of the pad seen so far
 static void begin(const char* holds) {  // a run up to the moment the player has the controllers in the hands
@@ -66,10 +80,17 @@ static void begin(const char* holds) {  // a run up to the moment the player has
     K.holds = holds;
 }
 static void fresh(void) { memset(&K, 0, sizeof K); begin(FAKE_TOUCH); }
+static XrTime g_when = 777;
 static int frame(void) {  // a headset frame, 90 a second
     g_ms += 11;
     K.asked = 0;
-    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, 777, 11000000);
+    static const D1VrHead ahead = {{{{-0.032f, 0, 0}, {0, 0, 0, 1}}, {{0.032f, 0, 0}, {0, 0, 0, 1}}}, {{0}}};
+    if (g_when > 777) {
+        g_when += 11000000;
+        V.id = V.pair[1].id = 1;  // the world is being drawn in stereo
+        V.pair[1].ns = vr_now();
+    }
+    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, g_when, 11000000, &ahead);
 }
 static PadState pad(void) {
     PadState p = {0};
@@ -532,6 +553,97 @@ static void test_left_handed(void) {
     env("D1_VR_HAND", "");
 }
 
+// The weapon logic at work (D1_VR=2): the squeezes that are the gun's are not grenade and melee, and not the super
+static void test_weapons(void) {
+    #define PALM(right, up, ahead) (XrPosef){{0, 0, 0, 1}, {right, up, -(ahead)}}
+    env("D1_VR", "2");
+    d1_vr_ready(1);
+    for (int left = 0; left < 2; left++) {
+        const char *grip = left ? GRIP_R : GRIP_L, *gun_grip = left ? GRIP_L : GRIP_R;
+        const int o = left, g = !left;  // the hands
+        const float m = left ? -1 : 1;
+        env("D1_VR_HAND", left ? "left" : "");
+        fresh();
+        g_when = 1000000000;
+        K.at[g] = PALM(m * 0.14f, -0.42f, 0.24f);
+        K.at[o] = PALM(m * -0.14f, -0.45f, 0.18f);
+        after(300);
+        press(grip); press(gun_grip);  // the hands apart: the super, as ever
+        assert(after(22).buttons == (D1VP_L1 | D1VP_R1));
+        release(grip); release(gun_grip);
+        after(300);
+        K.at[o] = PALM(m * 0.14f, -0.40f, 0.54f);  // the other hand to the fore-end
+        after(300);
+        press(grip);
+        for (int i = 0; i < 40; i++) assert(!after(11).buttons);
+        D1VrHands h;
+        assert(d1_xrin_hands(&h) && h.gun == g && h.kick < 1);
+        press(gun_grip);
+        for (int i = 0; i < 40; i++) assert(after(11).buttons == D1VP_R1);
+        release(gun_grip);
+        // the gun follows both hands, for the aim and for the mark
+        K.at[o].position.y += 0.12f;
+        after(300);
+        D1VrPose aim;
+        assert(d1_xrin_hands(&h) && h.hand[g].aim.q[0] > 0.05f && d1_xrin_points((XrSpace)(uintptr_t)3, g_when, &aim) && aim.q[0] > 0.05f);
+        assert(fabsf(aim.pos[0] - m * 0.14f) < 0.01f);
+        release(grip);
+        after(300);
+        assert(d1_xrin_hands(&h) && fabsf(h.hand[g].aim.q[0]) < 0.02f);
+        // over the shoulder: the special, by triangle here, as the stand-in for the game isn't asked directly; and a buzz of its own there
+        K.at[o] = PALM(m * -0.14f, -0.45f, 0.18f);
+        K.at[g] = PALM(m * 0.15f, 0, -0.145f);
+        after(100);
+        int before = K.buzz[g].given, others = K.buzz[o].given;
+        d1_xrin_rumble(30, 0);  // the game's own, weaker, gives way to it, there only
+        press(gun_grip);
+        u32 seen = 0;
+        float strongest = 0;
+        for (int i = 0; i < 20; i++) { seen |= after(11).buttons; strongest = fmaxf(strongest, K.buzz[g].strength); }
+        assert(seen == D1VP_TRIANGLE && K.buzz[g].given > before && K.buzz[o].given > others && strongest > 0.4f && K.buzz[o].strength < 0.2f);
+        d1_xrin_rumble(0, 0);
+        release(gun_grip);
+        g_gun.slot = 1; g_gun.weapon = 8;
+        after(300);
+        // raised to the eye: L2, all the way
+        K.at[g] = PALM(0, -0.09f, 0.3f);
+        after(500);
+        assert(pad().l2 == 255 && (pad().buttons & D1VP_L2));
+        K.at[g] = PALM(m * 0.14f, -0.42f, 0.24f);
+        after(500);
+        assert(!pad().l2 && !(pad().buttons & D1VP_L2));
+        g_gun.slot = 0; g_gun.weapon = 7;
+    }
+    // handed over: the trigger of the hand that has it fires, and it is that hand which points
+    env("D1_VR_HAND", "");
+    fresh();
+    K.at[1] = PALM(0.05f, -0.42f, 0.30f);
+    K.at[0] = PALM(-0.14f, -0.45f, 0.18f);
+    after(300);
+    K.at[0] = PALM(0.0f, -0.42f, 0.30f);
+    after(200);
+    press(GRIP_L); after(400);
+    press(GRIP_R); after(100);
+    release(GRIP_R); after(200);
+    K.at[1] = PALM(0.2f, -0.45f, 0.18f);
+    after(200);
+    D1VrHands h;
+    assert(d1_xrin_hands(&h) && h.gun == 0);
+    release(GRIP_L); after(300);
+    d1_xrin_rumble(255, 0);  // and that hand feels all of it
+    after(11);
+    assert(K.buzz[0].strength == 1 && K.buzz[1].strength == 0.5f);
+    d1_xrin_rumble(0, 0);
+    press(TRIGGER_L);
+    assert(after(22).buttons == D1VP_R2);
+    D1VrPose aim;
+    assert(d1_xrin_points((XrSpace)(uintptr_t)3, g_when, &aim) && fabsf(aim.pos[0]) < 0.01f);
+    g_when = 777;
+    atomic_store(&g_ready, 0);
+    V.id = 0;
+    env("D1_VR", "");
+}
+
 static void test_without(void) {
     PadState p;
     memset(&K, 0, sizeof K);
@@ -570,6 +682,7 @@ int main(void) {
     test_kinds();
     test_hands();
     test_left_handed();
+    test_weapons();
     test_without();
     puts("xr_input_test: ok");
     return 0;

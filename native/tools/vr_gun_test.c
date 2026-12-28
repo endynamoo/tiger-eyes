@@ -29,10 +29,13 @@ static void env(const char* name, const char* value) {
 
 // The runner's other parts
 static PadState g_pad;
-static int g_menu, g_vehicle, g_sword, g_hooks, g_refuse;
+static D1MouseUiMode g_ui;
+static int g_film, g_vehicle, g_sword, g_hooks, g_refuse;
 static float g_followed;
 void d1_input_get(PadState* out) { *out = g_pad; }
-int d1_mouse_menu(void) { return g_menu; }
+D1MouseUiMode d1_mouse_ui_mode(void) { return g_ui; }
+int d1_mouse_film(void) { return g_film; }
+int d1_ui_open(void) { return 0; }
 int d1_mouse_in_vehicle(void) { return g_vehicle; }
 int d1_mouse_in_sword(void) { return g_sword; }
 void d1_mouse_vr_angles(float* late, float* ref) { *late = 0; *ref = g_followed; }
@@ -52,7 +55,7 @@ static int the_head(D1VrHead* out) { *out = g_head; return 1; }
 static int the_hands(D1VrHands* out) { *out = g_two; return g_controllers; }
 static void point(float yaw, float up, float x, float y, float z) {  // the gun's hand; to the left and up positive; OpenXR's axes
     float a = cosf(yaw / 2), b = sinf(yaw / 2), c = cosf(up / 2), d = sinf(up / 2);
-    g_two = (D1VrHands){.gun = 1};
+    g_two = (D1VrHands){.gun = 1, .kick = 1};
     g_two.hand[1] = (D1VrHand){.aim = {{x, y, z}, {a * d, b * c, -b * d, a * c}}, .placed = 1, .seen = 1};
     g_controllers = 1;
 }
@@ -109,7 +112,7 @@ static int untouched(void) {  // did a hook leave the frame alone?
     run(on_action);
     return !memcmp(was, g_frame, sizeof was);
 }
-static void draw(void) {  // a pair in stereo: the player is in first person
+static float draw(void) {  // a pair in stereo: the player is in first person. How far up the gun is seen to point
     D1VrCam c = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
     float sh[3], m[16] = {0};
     m[0] = 1 / tanf(0.6f);
@@ -118,13 +121,15 @@ static void draw(void) {  // a pair in stereo: the player is in first person
     d1_vr_projection(tag, c.fov, m);
     c = (D1VrCam){{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f};
     assert(d1_vr_view(&c, 0, 0, 1, &aim, sh));
+    return asinf(aim.fwd[2]);
 }
 static void begin(void) {
     memset(&G, 0, sizeof G);
     memset(&g_pad, 0, sizeof g_pad);
     g_pad.lx = g_pad.ly = g_pad.rx = g_pad.ry = 128;
     g_said[0] = 0;
-    g_menu = g_vehicle = g_sword = g_refuse = g_hooks = 0;
+    g_ui = D1_UI_MODE_NONE;
+    g_film = g_vehicle = g_sword = g_refuse = g_hooks = 0;
     g_followed = g_near = 0;
     g_wall = k_eye[0] + 10;
     d1_vr_gun_install();
@@ -249,6 +254,21 @@ static void test_walls_and_kick(void) {
     lands(g_wall, at);
     raised = at[2];
     assert(near(raised - level, 9.3f * tanf(0.1f), 0.05f));
+    g_two.kick = 0.5f;  // held in both hands
+    action(0, 0.1f, 0, 0);
+    run(on_action);
+    lands(g_wall, at);
+    assert(near(at[2] - level, 9.3f * tanf(0.05f), 0.05f));
+    float seen = 0;
+    for (int i = 0; i < 30; i++) {  // the picture shows as much of it, evenly
+        struct timespec rest = {0, 5000000};
+        nanosleep(&rest, NULL);
+        run(on_action);
+        seen = draw();
+        action(0, 0.1f, 0, 0);
+    }
+    assert(near(seen, 0.05f, 0.002f));
+    g_two.kick = 1;
     action(0, -0.1f, 0, 0);  // below it: not a kick
     run(on_action);
     lands(g_wall, at);
@@ -262,7 +282,9 @@ static void test_the_head_aims(void) {
     assert(!untouched());  // else the rest says nothing
     action(0, 0, 1, 0); g_controllers = 0;                               assert(untouched() && !G.ms);
     begin(); point(0.5f, 0, 0, 0, 0); g_two.hand[1].placed = 0;          action(0, 0, 1, 0); assert(untouched());
-    begin(); point(0.5f, 0, 0, 0, 0); g_menu = 1;                        action(0, 0, 1, 0); assert(untouched());
+    begin(); point(0.5f, 0, 0, 0, 0); g_ui = D1_UI_MODE_CURSOR;          action(0, 0, 1, 0); assert(untouched());
+    begin(); point(0.5f, 0, 0, 0, 0); g_ui = D1_UI_MODE_PROMPT;          action(0, 0, 1, 0); assert(!untouched());  // "Super charged" stays up for minutes
+    begin(); point(0.5f, 0, 0, 0, 0); g_ui = D1_UI_MODE_PROMPT; g_film = 1; action(0, 0, 1, 0); assert(untouched());
     begin(); point(0.5f, 0, 0, 0, 0); g_vehicle = 1;                     action(0, 0, 1, 0); assert(untouched());
     begin(); point(0.5f, 0, 0, 0, 0); g_sword = 1;                       action(0, 0, 1, 0); assert(untouched());
     begin(); point(0.5f, 0, 0, 0, 0); action(0, 0, 1, 0); setu(ACT(ACT_FLAGS), ACT_NO_AIM); assert(untouched());

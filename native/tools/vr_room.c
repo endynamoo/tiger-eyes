@@ -20,7 +20,9 @@
 #include <unistd.h>
 
 #include "../src/d1vr.h"
+#include "../src/d1carry.h"
 #include "../src/d1xr.h"
+#include "../src/ui.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -52,6 +54,15 @@ void d1_log(const char* fmt, ...) {
     puts("");
     fflush(stdout);
 }
+// No menus and no weapons here: two hands and the sights are tried with the stick, holsters and magazines need the game.
+const char* g_userdir;
+D1MouseUiMode d1_mouse_ui_mode(void) { return D1_UI_MODE_NONE; }
+int d1_mouse_film(void) { return 0; }
+int d1_ui_open(void) { return 0; }
+int d1_mouse_in_vehicle(void) { return 0; }
+int d1_mouse_in_sword(void) { return 0; }
+int d1_carry_game(D1CarryGame* out) { *out = (D1CarryGame){.slot = -1, .next = -1}; return 0; }
+void d1_carry_game_ask(const D1CarryOut* o) { (void)o; }
 #define CK(x) do { VkResult r_ = (x); if (r_) { d1_log("%s failed: %d", #x, r_); return 1; } } while (0)
 
 // ---- the room: z up, metres ----

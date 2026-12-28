@@ -54,6 +54,7 @@ typedef struct {
     float kick;
     int both;             // one frame for both eyes; mid: the edges it was drawn with, depth: how its matrices make depth
     float mid[4], depth[2][2];
+    float palm[3], held[3];  // armed: the hand's place, OpenXR's axes; the point of the model that goes there, from the eye, camera axes, metres
     u64 ns;
 } Pair;
 
@@ -75,6 +76,7 @@ static struct {
     float kick_shown;
     struct { u32 slot, nodes; float pos[3]; } part[8];
     int nparts, parts_said;
+    struct { u32 slot, nodes; float at[3]; u64 ns; } weapon;  // its first bone, from the eye, camera axes, game units; ns 0: not seen yet
     int have_knobs, own_edges;
     int cut_said;
     u32 flat;             // frames since the last one drawn from the head
@@ -102,11 +104,9 @@ static float knob(int i) {  // under g_m
         }
         V.knob[GUN_PITCH] = d1_vr_env("D1_VR_GUN_PITCH", 0.0f, -60.0f, 60.0f);  // the barrel over the controller's own pointing line, degrees
         V.knob[MUZZLE] = d1_vr_env("D1_VR_MUZZLE", 0.3f, 0.0f, 1.5f);         // from the hand to the barrel's end, metres
-        // The point of the first-person model that lies in the hand, from the game's camera: metres ahead, left, up. A guess for a gun
-        // held at the hip; the log names the model's parts.
+        // From the weapon's first bone to the point of the first-person model that lies in the hand: metres ahead, left, up
         static const char* const name[3] = {"D1_VR_GUN_AHEAD", "D1_VR_GUN_LEFT", "D1_VR_GUN_UP"};
-        static const float def[3] = {0.32f, -0.13f, -0.14f};
-        for (int k = 0; k < 3; k++) V.knob[GUN_AHEAD + k] = d1_vr_env(name[k], def[k], -1.0f, 1.0f);
+        for (int k = 0; k < 3; k++) V.knob[GUN_AHEAD + k] = d1_vr_env(name[k], 0.0f, -1.0f, 1.0f);
         V.have_knobs = 1;
     }
     return V.knob[i];
@@ -171,11 +171,12 @@ static int headset(D1VrHead* out) {
 }
 int d1_vr_on(void) { return atomic_load_explicit(&g_ready, memory_order_relaxed); }
 void d1_vr_hand_source(D1VrHandSource hands) { atomic_store(&g_hands, hands); }
-static int gun_hand(D1VrPose* aim) {  // where the gun's hand points
+static int gun_hand(D1VrHand* out, float* kick) {  // the gun's; kick: how much of it is seen
     D1VrHandSource s = atomic_load(&g_hands);
     D1VrHands h;
     if (!s || !s(&h) || !h.hand[h.gun].placed) return 0;
-    *aim = h.hand[h.gun].aim;
+    *out = h.hand[h.gun];
+    *kick = h.kick;
     return 1;
 }
 
@@ -309,8 +310,12 @@ static void gun_axes(const float q[4], float base, float kick, float fwd[3], flo
 }
 int d1_vr_barrel(float base, float kick, D1VrBarrel* out) {
     D1VrHead head;
+    D1VrHand h;
     D1VrPose hand, mid;
-    if (!headset(&head) || !gun_hand(&hand)) return 0;
+    float share;
+    if (!headset(&head) || !gun_hand(&h, &share)) return 0;
+    hand = h.aim;
+    out->kick = kick *= share;
     middle(&head, &mid);
     float d[3], rel[3], up[3], org[3], lean[3];
     for (int i = 0; i < 3; i++) d[i] = hand.pos[i] - mid.pos[i];
@@ -363,24 +368,42 @@ int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* s
     *size = sqrtf(d2) * 0.006f;          // a third of a degree, however far
     return 1;
 }
-void d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3]) {
-    if (!d1_vr_on()) return;
-    int say = 0;
+// Under g_m. Is this part the weapon, and where is it? The game's animation moves it (sights up, a reload, running): that is taken out, for the
+// gun has to stay in the hand, but not at once, so a kick is still seen.
+static void weapon_at(u32 slot, u32 nodes, const float bone[3]) {
+    float k = 1 / knob(SCALE), a = bone[0] * k, l = bone[1] * k, u = bone[2] * k;
+    if (!(a > -0.3f && a < 1.3f && fabsf(l) < 0.7f && u > -1.0f && u < 0.4f)) return;  // the arms, or put away
+    u64 now = vr_now(), since = now - V.weapon.ns;
+    int same = V.weapon.ns && V.weapon.slot == slot && V.weapon.nodes == nodes;
+    if (!same && V.weapon.ns && since < 200000000ull) return;  // one at a time: the next when this one is gone
+    float to = same && since < 500000000ull ? 1 - expf(-(float)since * 1e-9f / 0.08f) : 1.0f;
+    for (int i = 0; i < 3; i++) V.weapon.at[i] += (bone[i] - V.weapon.at[i]) * to;
+    V.weapon.slot = slot;
+    V.weapon.nodes = nodes;
+    V.weapon.ns = now;
+}
+int d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3], const float bone[3], const float ahead[3]) {
+    if (!d1_vr_on()) return 0;
+    int say = 0, fresh = 0;
     pthread_mutex_lock(&g_m);
+    weapon_at(slot, nodes, bone);
     int i = 0;
     while (i < V.nparts && (V.part[i].slot != slot || V.part[i].nodes != nodes)) i++;
     float moved = 0;
-    if (i < V.nparts) for (int k = 0; k < 3; k++) moved = fmaxf(moved, fabsf(V.part[i].pos[k] - pos[k]));
+    if (i < V.nparts) for (int k = 0; k < 3; k++) moved = fmaxf(moved, fabsf(V.part[i].pos[k] - bone[k]));
+    fresh = i == V.nparts;
     if ((i == V.nparts || moved > 0.05f) && V.parts_said < 60) {
         if (i == V.nparts) V.nparts < 8 ? V.nparts++ : (i = (int)(slot % 8));
         V.part[i].slot = slot;
         V.part[i].nodes = nodes;
-        memcpy(V.part[i].pos, pos, sizeof V.part[i].pos);
+        memcpy(V.part[i].pos, bone, sizeof V.part[i].pos);
         V.parts_said++;
         say = 1;
     }
     pthread_mutex_unlock(&g_m);
-    if (say) d1_log("[vr] first-person model: part %u, %u bones, %.3f ahead, %.3f left, %.3f up from the eye", slot, nodes, pos[0], pos[1], pos[2]);
+    if (say) d1_log("[vr] first-person model: part %u, %u bones, root %.3f ahead, %.3f left, %.3f up from the eye, first bone %.3f %.3f %.3f, points %.2f %.2f %.2f", slot, nodes,
+                    pos[0], pos[1], pos[2], bone[0], bone[1], bone[2], ahead[0], ahead[1], ahead[2]);
+    return fresh;
 }
 
 // Under g_m. The field of view, in the game's unit, whose picture covers both eyes.
@@ -399,8 +422,9 @@ static float cover(const D1VrHead* h, float unit_of) {
 u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D1VrCam* aim, float shift[3]) {
     if (!d1_vr_on()) return 0;
     D1VrHead head;
-    D1VrPose hand;
-    int tracked = first_person && headset(&head), armed = tracked && gun_hand(&hand);
+    D1VrHand hand;
+    float share;
+    int tracked = first_person && headset(&head), armed = tracked && gun_hand(&hand, &share);
     u64 now = vr_now();
     pthread_mutex_lock(&g_m);
     if (!tracked || V.k == 0) {  // the first view with a headset on is the game's own: its projection is what we learn from
@@ -426,7 +450,12 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
         V.base = p->base;
         V.have_base = 1;
         p->armed = armed && V.gun.in_hand && now - V.gun.ns < k_pair_ns;
-        if (p->armed) p->hand = hand;
+        if (p->armed) {
+            static const float guess[3] = {0.32f, -0.13f, -0.14f};  // of a gun at the hip, until its bone has been seen
+            p->hand = hand.aim;
+            memcpy(p->palm, hand.grip.pos, sizeof p->palm);
+            for (int i = 0; i < 3; i++) p->held[i] = knob(GUN_AHEAD + i) + (V.weapon.ns ? V.weapon.at[i] / knob(SCALE) : guess[i]);
+        }
         const Pair* last = &V.pair[(V.id - 1) % PAIRS];  // the simulation says how far it kicked, 30 times a second: shown evenly
         float dt = last->id == V.id - 1 ? (float)(now - last->ns) * 1e-9f : 1.0f;
         V.kick_shown += (V.gun.kick - V.kick_shown) * (1 - expf(-dt / 0.02f));
@@ -456,13 +485,13 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
         game->pos[i] = p->game.pos[i] + scale * (p->lean[i] + shift[i]);
         shift[i] *= -scale;
     }
-    if (p->armed) {  // the model lies in the hand: turned as the gun is, and moved so that its grip is where the hand is
+    if (p->armed) {  // the model lies in the hand: turned as the gun is, and moved so that the weapon's bone is where the palm is
         const float *f = aim->fwd, *u = aim->up;
         gun_axes(p->hand.q, p->base, p->kick, aim->fwd, aim->up);
         float left[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]}, held[3];
-        for (int i = 0; i < 3; i++) d[i] = p->hand.pos[i] - mid.pos[i];
+        for (int i = 0; i < 3; i++) d[i] = p->palm[i] - mid.pos[i];
         to_game(d, p->base, held);
-        for (int i = 0; i < 3; i++) shift[i] += scale * (held[i] - f[i] * knob(GUN_AHEAD) - left[i] * knob(GUN_LEFT) - u[i] * knob(GUN_UP));
+        for (int i = 0; i < 3; i++) shift[i] += scale * (held[i] - f[i] * p->held[0] - left[i] * p->held[1] - u[i] * p->held[2]);
     }
     // One field of view for the world and the weapon: two would put the weapon at a depth of its own. It is also why aiming
     // down sights doesn't zoom.

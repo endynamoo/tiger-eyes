@@ -386,11 +386,18 @@ static void test_gun_in_hand(void) {
         learn();
         head(rnd(-3, 3), rnd(-1, 1), rnd(-0.4f, 0.4f), rnd(-0.2f, 0.2f), rnd(-0.2f, 0.2f), rnd(-0.2f, 0.2f), 0);
         float hy = rnd(-3, 3), hp = rnd(-1.2f, 1.2f), qy[4] = {0, sinf(hy / 2), 0, cosf(hy / 2)}, qp[4] = {sinf(hp / 2), 0, 0, cosf(hp / 2)}, gy = rnd(-3, 3), ref = rnd(-3, 3);
-        g_two = (D1VrHands){.gun = n & 1};
+        g_two = (D1VrHands){.gun = n & 1, .kick = 1};
         D1VrHand* h = &g_two.hand[g_two.gun];
         h->placed = 1;
         qmul(qy, qp, h->aim.q);
-        for (int i = 0; i < 3; i++) h->aim.pos[i] = rnd(-0.6f, 0.6f);
+        for (int i = 0; i < 3; i++) { h->aim.pos[i] = rnd(-0.6f, 0.6f); h->grip.pos[i] = h->aim.pos[i] + rnd(-0.05f, 0.05f); }
+        // the weapon is wherever the game's animation has its first bone; the arms' is at the feet, and says nothing
+        float bone[3] = {0.32f, -0.13f, -0.14f}, feet[3] = {0.012f, 0, -1.66f}, x[3] = {1, 0, 0};
+        if (n & 2) {
+            for (int i = 0; i < 3; i++) bone[i] = i ? rnd(-0.4f, 0.3f) : rnd(0.1f, 0.8f);
+            assert(d1_vr_gun_part(9, 8, feet, bone, x) == 1);
+        }
+        assert(d1_vr_gun_part(3, 72, feet, feet, x) == 1 && d1_vr_gun_part(3, 72, feet, feet, x) == 0);
         d1_vr_gun(1, 0, 5);
         D1VrCam game = camera(gy, 0), eye[2], aim[2];
         float shift[2][3], at[3], points[3], d[3], base = wrap(gy - ref);
@@ -403,19 +410,40 @@ static void test_gun_in_hand(void) {
         to_game(d, base, points);
         for (int i = 0; i < 3; i++) d[i] = h->aim.pos[i] - mid.pos[i];
         to_game(d, base, at);
-        for (int i = 0; i < 3; i++) at[i] += game.pos[i] + p->lean[i];  // the hand in the game's world
+        float palm[3];
+        for (int i = 0; i < 3; i++) d[i] = h->grip.pos[i] - mid.pos[i];
+        to_game(d, base, palm);
+        for (int i = 0; i < 3; i++) { at[i] += game.pos[i] + p->lean[i]; palm[i] += game.pos[i] + p->lean[i]; }  // the hand in the game's world
         for (int e = 0; e < 2; e++) {
             const float *f = aim[e].fwd, *u = aim[e].up;
             float left[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]};
             assert(dot(f, points) > 0.99999f);
             for (int i = 0; i < 3; i++)  // the game draws the model at the eye, turned by aim, moved by shift
-                assert(fabsf(eye[e].pos[i] + shift[e][i] + f[i] * 0.32f + left[i] * -0.13f + u[i] * -0.14f - at[i]) < 2e-4f);
+                assert(fabsf(eye[e].pos[i] + shift[e][i] + f[i] * bone[0] + left[i] * bone[1] + u[i] * bone[2] - palm[i]) < 2e-4f);
         }
         D1VrBarrel b;
         assert(d1_vr_barrel(base, 0, &b) && dot(b.dir, points) > 0.99999f);
         for (int i = 0; i < 3; i++) assert(fabsf(game.pos[i] + b.muzzle[i] - (at[i] + points[i] * 0.3f)) < 2e-4f);
-        assert(d1_vr_barrel(base, 0.1f, &b) && fabsf(dot(b.dir, points) - cosf(0.1f)) < 1e-5f && b.dir[2] > points[2]);  // a kick raises it
+        assert(d1_vr_barrel(base, 0.1f, &b) && fabsf(dot(b.dir, points) - cosf(0.1f)) < 1e-5f && b.dir[2] > points[2] && b.kick == 0.1f);  // a kick raises it
+        g_two.kick = 0.5f;
+        assert(d1_vr_barrel(base, 0.1f, &b) && fabsf(dot(b.dir, points) - cosf(0.05f)) < 1e-5f && b.kick == 0.05f);  // less of it through both hands
     }
+    // the animation is followed, but not at once: a kick is seen. Another part of it doesn't take over while the weapon is there
+    fresh();
+    float bone[3] = {0.4f, -0.1f, -0.2f}, up[3] = {0.4f, 0, 0}, x[3] = {1, 0, 0};
+    d1_vr_gun_part(9, 8, bone, bone, x);
+    V.weapon.ns -= 10000000ull;  // 10 ms later
+    d1_vr_gun_part(9, 8, up, up, x);
+    assert(V.weapon.at[2] < -0.15f && V.weapon.at[2] > -0.199f);
+    for (int i = 0; i < 40; i++) {
+        V.weapon.ns -= 10000000ull;
+        d1_vr_gun_part(9, 8, up, up, x);
+        d1_vr_gun_part(10, 20, bone, bone, x);
+    }
+    assert(fabsf(V.weapon.at[2]) < 0.002f && V.weapon.slot == 9);
+    V.weapon.ns -= 300000000ull;  // put away: the next one is where it is
+    d1_vr_gun_part(10, 20, bone, bone, x);
+    assert(V.weapon.slot == 10 && V.weapon.at[2] == -0.2f && strstr(g_said, "part 9, 8 bones") && strstr(g_said, "first bone 0.400 -0.100 -0.200"));
     // not in the hand: before the face, as ever. The same when the hand isn't seen, or the simulation hasn't said so for a while
     for (int how = 0; how < 4; how++) {
         fresh();

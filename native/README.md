@@ -393,7 +393,7 @@ Closing the window stops the game and prints the summary.
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_gun_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_gun_test.c`, `tools/vr_carry_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -418,7 +418,7 @@ What to know:
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and one hand holds the gun: no second hand, holsters or reloading by hand yet.
+- In stereo there is no zoom when aiming, and the HUD is at the picture's edges and far away.
 
 The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
 and no made-up gamepad behind it: what they press goes where the game reads its pad. A real controller, the keyboard and the
@@ -458,17 +458,34 @@ and the vibration.
 - `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
   for Touch's menu button, which only the left controller has.
 
-In stereo the gun is in the hand. **Not yet tried in a headset.**
+In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand while the head looks elsewhere.
 
 - The shot lands where the barrel points. The game shoots from the Guardian's eye, so the aim is turned from there to what
   the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
   view and says nothing about the gun.
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
-- The first-person model lies in the hand as well as a guess can put it there: `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` name the point of
-  it that is held. The log says where its parts are (`[vr] first-person model: ...`).
+- The first-person model is put so that the weapon's own first bone lies in the palm; what the game's animation does to its place (sights,
+  a reload, running) is taken out again within a tenth of a second. `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is
+  held. The arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
 
-What these say is read when the game starts: a change takes a restart.
+Weapons are drawn, held and loaded by hand, in stereo with controllers. **Not yet tried in a headset**; each part can be turned off.
+
+- **Two hands**: squeeze the grip with the other hand at the gun's fore-end and the barrel runs through both hands: steadier, less kick. At
+  the gun's own grip that hand takes the gun over once the first one lets go.
+- **Holsters**: the primary at the gun hand's hip, the special over its shoulder, the heavy weapon over the other one. Squeeze the grip there
+  and that weapon is asked for; the game decides, and the weapon is in the hand when it says so.
+- **Reloading**: an empty gun waits. Take a magazine from the other hip with the grip (look down: a mark shows it) and bring it to the gun, or push
+  the empty gun down onto it. A gun with rounds left takes one, too, with the eyes on the hip. The game's own reload then runs.
+- **Sights**: raise the gun to an eye and L2 is pressed for as long as it is there.
+- A squeeze anywhere else is still grenade or melee, and both grips are still the super; but the hand that holds the gun or a magazine throws
+  nothing. The buttons do what they did.
+- Holsters and reloads need the weapon's numbers from the game's memory. They are checked against each other, and where they don't fit, the
+  log says so (`[carry] the weapon cannot be read`) and both are off.
+- All of its places, distances and times are words in a text file, `vr-hands.txt` beside `settings.ini`, a word and a number to a line (`hip_out 26`,
+  `rocket.kick_one 2`). It is read again when it is saved, while the game runs. `build/carry_session --words` lists them, and so does `src/d1carry.h`.
+
+What these say is read when the game starts: a change takes a restart (but for what `vr-hands.txt` says).
 
 | variable | default | |
 |---|---|---|
@@ -485,13 +502,17 @@ What these say is read when the game starts: a change takes a restart.
 | `D1_VR_DOT` | 1 | 0: no mark where the gun points |
 | `D1_VR_GUN_PITCH` | 0 | the barrel over the controller's own pointing line, degrees (-60 to 60) |
 | `D1_VR_MUZZLE` | 0.3 | from the hand to the barrel's end, metres (0 to 1.5) |
-| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0.32, -0.13, -0.14 | the point of the first-person model that lies in the hand, from the eye, metres (-1 to 1) |
-| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair`: both eyes side by side; `eyes`: whichever eye is drawn |
-| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0 | from the weapon's first bone to the point of it that lies in the palm, metres (-1 to 1) |
+| `D1_VR_CARRY` | 1 | 0: weapons are drawn, held and loaded with the buttons only |
+| `D1_VR_TWO_HANDS`, `D1_VR_HOLSTERS`, `D1_VR_RELOAD`, `D1_VR_SIGHTS` | 1 | 0: without that part. With `D1_VR_AIM=head` there are no two hands and no sights |
+| `D1_VR_HEIGHT` | 175 | the player's height, cm (100 to 230): where the hips are |
+| `D1_VR_HINTS` | 1 | 0: no marks where magazines and weapons are |
+| `D1_VR_CARRY_WORDS` | - | another file than `vr-hands.txt` |
+| `D1_VR_CARRY_LOG` | 0 | 1: the log has everything the hands do, not only what matters and the first 600 lines |
+| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair` or `both`: both eyes side by side; `eyes`: whichever eye is drawn |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
-| `D1_VR_WINDOW` | - | `both`, with `D1_VR=3`: the window shows both eyes' pictures side by side instead of the left one's (screenshots too) |
 | `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
 
 ## Network (Project Tiger This PC servers)
@@ -610,6 +631,8 @@ Not yet tested in the game, or between two PCs.
 - `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
 - `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
+- `src/d1carry.c`: what the hands do with weapons in VR: two hands, holsters, magazines, sights; the logic alone. `src/d1carry_game.c`: the
+  weapon as the game has it, and what is asked of the game. `src/d1vrcarry.c`: both between the controllers and the picture
 - `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants
   and makes each eye's
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client

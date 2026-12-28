@@ -1798,10 +1798,7 @@ static int stereo_view(const CamPose* live, int is_fp, FpFrame* fp) {
     memcpy(cam.up, tl_blend.up, 12);
     cam.fov = tl_blend.fov;
     cam.fp_fov = tl_blend.fp_fov;
-    // Menus and the settings panel are read on the flat screen. A prompt ("Super Charged ... Dismiss") is a strip at the bottom of the
-    // world's picture and stays there until it is dismissed: it doesn't take the world away.
-    D1MouseUiMode ui = d1_mouse_ui_mode();
-    int stereo = is_fp && g_phase2_fp_ok && (ui == D1_UI_MODE_NONE || (ui == D1_UI_MODE_PROMPT && !d1_mouse_film())) && !d1_ui_open();
+    int stereo = is_fp && g_phase2_fp_ok && !d1_ui_over_world();  // menus and the settings panel are read on the flat screen
     tl_vr.first_person = is_fp;
     tl_vr.tag = d1_vr_view(&cam, late, ref, stereo, &aim, shift);
     if (!tl_vr.tag) return 0;
@@ -2169,6 +2166,24 @@ static void skin_slot_step(SkinSlot* s, u32 handle, Xform* root, Xform* nodes, u
     spin_unlock(&s->lock);
 }
 
+// A part of the first-person model for d1vr.c. root: from the eye, camera axes; the bones are relative to it (0x897170 multiplies the
+// two, and only then takes the rest pose out of them).
+static void gun_part(u32 slot, u32 count, const Xform* root, const Xform* nodes) {
+    Xform bone = nodes[0], x = {.ps = {1, 0, 0, 0}};
+    if (!xform_finite(&bone)) return;
+    rotate_root(root->q, &bone);
+    for (int i = 0; i < 3; i++) bone.ps[i] = root->ps[i] + bone.ps[i] * root->ps[3];
+    rotate_root(bone.q, &x);
+    if (!d1_vr_gun_part(slot, count, root->ps, bone.ps, x.ps)) return;
+    char line[256];  // once a part: where all its bones are, to tell the hands by
+    for (u32 i = 0, n = 0; i < count; i++) {
+        bone = nodes[i];
+        rotate_root(root->q, &bone);
+        n += (u32)snprintf(line + n, sizeof line - n, " %.2f,%.2f,%.2f", root->ps[0] + bone.ps[0], root->ps[1] + bone.ps[1], root->ps[2] + bone.ps[2]);
+        if (n > 160 || i + 1 == count) { d1_log("[vr] bones of part %u to %u:%s", slot, i, line); n = 0; }
+    }
+}
+
 // 0x897FD9 and 0x898016 run after animation/cloth solve and FP twin fill,
 // respectively. Both draw the same shared pose on the same packet clock.
 static void on_prepare_skin(const InterpRegs* r, int twin) {
@@ -2195,7 +2210,7 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         if (dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] == 0.0f || !xform_finite(root)) return;
         local = *root;
         rotate_root(fp.inv_live, &local);
-        d1_vr_gun_part(slot, count, local.ps);
+        gun_part(slot, count, &local, (const Xform*)nodes);
         // 0x896D40 derives nodes 1..n-1 from the already blended parent
         // when +0x79 is set. Otherwise all nodes come from the raw FP packet.
         u64 parent = *(const u64*)(r->rbp - 0x50);

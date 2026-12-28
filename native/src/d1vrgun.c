@@ -120,7 +120,7 @@ static void on_action(u64* r, float* x) {
     if (!(kick > 0.003f)) kick = 0;                                 // (also when it isn't a number)
     if (kick > 0.5f) kick = 0.5f;
     D1VrBarrel gun;
-    int held = !(at32(act + ACT_FLAGS) & ACT_NO_AIM) && d1_vr_first_person() && !d1_mouse_menu() && !d1_mouse_in_vehicle() && !d1_mouse_in_sword() &&
+    int held = !(at32(act + ACT_FLAGS) & ACT_NO_AIM) && d1_vr_first_person() && !d1_ui_over_world() && !d1_mouse_in_vehicle() && !d1_mouse_in_sword() &&
                d1_vr_barrel(base, kick, &gun);
     if (!held) { d1_vr_gun(0, 0, 0); return; }
 
@@ -140,7 +140,7 @@ static void on_action(u64* r, float* x) {
     for (int i = 0; i < 3; i++) { G.dir[i] = aim[i] / len; G.muzzle[i] = from[i] - eye[i]; }
     G.ms = gun_ms();
     int sprint = sprinting();
-    d1_vr_gun(1, kick, sprint ? 0 : fmaxf(far / d1_vr_scale(), 0.01f));
+    d1_vr_gun(1, gun.kick, sprint ? 0 : fmaxf(far / d1_vr_scale(), 0.01f));
     if (!G.said++) d1_log("[vr] the gun is in the hand: the aim follows it, the view the head");
     if (!G.help) {
         u32 flags = at32(act + ACT_HELP) & ~2u;

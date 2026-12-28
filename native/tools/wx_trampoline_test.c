@@ -37,7 +37,8 @@ int d1_render_cap(void) { return 0; }
 int d1_rate_current(void) { return 0; }
 int d1_ui_open(void) { return 0; }
 void d1_mouse_vr_angles(float* late, float* ref) { *late = *ref = 0; }
-int d1_mouse_menu(void) { return 0; }
+D1MouseUiMode d1_mouse_ui_mode(void) { return D1_UI_MODE_NONE; }
+int d1_mouse_film(void) { return 0; }
 void d1_teleport(float metres, char* status, int n);
 int d1_teleport_on(void);
 

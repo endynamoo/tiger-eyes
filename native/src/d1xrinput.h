@@ -22,8 +22,8 @@ void d1_xrin_rumble(u8 large, u8 small);     // the game's vibration, until the 
 u32 d1_xrin_extensions(PFN_xrGetInstanceProcAddr get, const char** ext);
 void d1_xrin_attach(XrInstance inst, XrSession session);  // once, before the first headset frame, without d1vk_lock()
 // Each headset frame, on its thread; space, time and period: what the hands are to be located in, for when, and how long until the
-// next frame (ns). 1: the player asks for a recentre.
-int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period);
+// next frame (ns); head: the eyes at that moment, NULL if they aren't known. 1: the player asks for a recentre.
+int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period, const D1VrHead* head);
 int d1_xrin_points(XrSpace space, XrTime time, D1VrPose* aim);  // the headset's thread's: where the gun's hand points at that moment. 1: known
 void d1_xrin_stop(void);                                  // before the session goes
 #endif

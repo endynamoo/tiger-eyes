@@ -20,6 +20,7 @@ void d1_xrin_rumble(u8 large, u8 small) { (void)large, (void)small; }
 #include <string.h>
 #include <time.h>
 
+#include "d1vrcarry.h"
 #include "d1vrpad.h"
 
 #define XRIN_FUNCS(X)                                                                                                  \
@@ -80,13 +81,15 @@ static struct {  // the headset's thread's, and before that the starting thread'
     XrPath hand[2], profile[2];
     XrSpace space[4];   // of GRIP_LEFT and the three after it
     int ok, ours, failed;
-    int left;           // the gun is in the left hand
+    int left;           // the player's gun hand is the left one
+    int gun;            // the hand that has it now: 0 left, 1 right
     u64 looked;         // at the profiles, last
     D1VrPad pad;
     float strength;
     u32 buzz;           // sent last, and when
     u64 buzz_at;
     int buzzing[2];
+    struct { u64 until; float strength; } own[2];  // by hand, left and right: a buzz of the weapon logic's, which the game's gives way to
 } in;
 static atomic_uint g_xrin_rumble;  // large << 8 | small
 static struct { pthread_mutex_t m; PadState pad; D1VrHands hands[2]; u64 at, at_ns; } now_held = {.m = PTHREAD_MUTEX_INITIALIZER};  // at: ms; 0: nothing to give
@@ -223,6 +226,8 @@ void d1_xrin_attach(XrInstance inst, XrSession session) {
     }
     in.strength = d1_vr_env("D1_VR_RUMBLE", 1.0f, 0.0f, 4.0f);
     d1vp_reset(&in.pad);
+    d1_vr_carry_start(in.left);
+    in.gun = !in.left;
     in.ok = 1;
     d1_log("[xr] controls ready: %s%s", known, in.left ? "; the gun is in the left hand" : "");
 }
@@ -251,14 +256,16 @@ static void stick(XrSession s, int a, float* x, float* y, int* on) {
     *x = st.currentState.x;
     *y = st.currentState.y;
 }
-static int read_controls(XrSession s, D1VrControls* h) {  // 0: neither controller is on
-    int on = 0;
+static int read_controls(XrSession s, D1VrControls* h, u8 hand[2]) {  // 0: neither controller is on; hand: which one, left and right
+    int on = 0, other = 0, gun = 0;
     stick(s, MOVE, &h->lx, &h->ly, &on);
     stick(s, LOOK, &h->rx, &h->ry, &on);
-    h->l2 = amount(s, AIM, &on);
-    h->r2 = amount(s, FIRE, &on);
-    h->l1 = amount(s, GRENADE, &on);
-    h->r1 = amount(s, MELEE, &on);
+    h->l2 = amount(s, AIM, &other);
+    h->r2 = amount(s, FIRE, &gun);
+    h->l1 = amount(s, GRENADE, &other);
+    h->r1 = amount(s, MELEE, &gun);
+    hand[in.left] = (u8)other;
+    hand[!in.left] = (u8)gun;
     h->a = (u8)button(s, JUMP, &on);
     h->b = (u8)button(s, CROUCH, &on);
     h->x = (u8)button(s, RELOAD, &on);
@@ -266,7 +273,7 @@ static int read_controls(XrSession s, D1VrControls* h) {  // 0: neither controll
     h->l3 = (u8)button(s, SPRINT, &on);
     h->r3 = (u8)button(s, HIGHLIGHT, &on);
     h->menu = (u8)button(s, MENU, &on);
-    return on;
+    return on | other | gun;
 }
 
 static int locate(XrSpace what, XrSpace space, XrTime time, D1VrPose* out, int* seen) {
@@ -278,7 +285,7 @@ static int locate(XrSpace what, XrSpace space, XrTime time, D1VrPose* out, int* 
     return 1;
 }
 static void find_hands(const D1VrControls* c, XrSpace space, XrTime time, D1VrHands* out) {
-    *out = (D1VrHands){.gun = !in.left, .time = time};
+    *out = (D1VrHands){.gun = !in.left, .kick = 1, .time = time};
     for (int i = 0; i < 2; i++) {
         D1VrHand* h = &out->hand[i];
         int gun = i == out->gun, aim_seen;
@@ -303,14 +310,14 @@ static void which_controllers(XrSession s, u64 now) {
     }
 }
 
-static void buzz(XrSession s, int hand, float strength, int ms) {  // hand: 1 the gun's
-    XrHapticActionInfo ai = {.type = XR_TYPE_HAPTIC_ACTION_INFO, .action = in.act[hand ? BUZZ_GUN : BUZZ_OTHER]};
+static void buzz(XrSession s, int hand, float strength, int ms, float hz) {  // hand: 0 left, 1 right; hz 0: as the runtime likes
+    XrHapticActionInfo ai = {.type = XR_TYPE_HAPTIC_ACTION_INFO, .action = in.act[hand == !in.left ? BUZZ_GUN : BUZZ_OTHER]};
     if (strength <= 0) {
         if (in.buzzing[hand]) in.xrStopHapticFeedback(s, &ai);
         in.buzzing[hand] = 0;
         return;
     }
-    XrHapticVibration v = {.type = XR_TYPE_HAPTIC_VIBRATION, .duration = (XrDuration)ms * 1000000, .frequency = XR_FREQUENCY_UNSPECIFIED, .amplitude = strength};
+    XrHapticVibration v = {.type = XR_TYPE_HAPTIC_VIBRATION, .duration = (XrDuration)ms * 1000000, .frequency = hz > 0 ? hz : XR_FREQUENCY_UNSPECIFIED, .amplitude = strength};
     in.xrApplyHapticFeedback(s, &ai, (const XrHapticBaseHeader*)&v);
     in.buzzing[hand] = 1;
 }
@@ -322,12 +329,25 @@ static void rumble(XrSession s, u64 now) {
     if (v && !in.buzz_at) d1_log("[xr] first vibration on the controllers (%u, %u)", v >> 8, v & 255);
     in.buzz = v;
     in.buzz_at = now;
-    float hand[2];
+    float hand[2];  // the other one, the gun's
     d1vp_rumble((u8)(v >> 8), (u8)v, in.strength, hand);
-    for (int i = 0; i < 2; i++) buzz(s, i, hand[i], XRIN_BUZZ_MS);
+    for (int i = 0; i < 2; i++) {
+        float strength = hand[i == in.gun];
+        if (now >= in.own[i].until || strength > in.own[i].strength) buzz(s, i, strength, XRIN_BUZZ_MS, 0);
+    }
+}
+static void own_buzz(XrSession s, u64 now, const D1VrCarried* c) {  // short ones: taken, drawn, loaded
+    for (int i = 0; i < 2; i++) {
+        float strength = fminf(1, c->buzz[i].strength * in.strength);
+        if (!(strength > 0) || !(c->buzz[i].seconds > 0)) continue;
+        int ms = (int)lrintf(fminf(c->buzz[i].seconds, 1) * 1000);
+        buzz(s, i, strength, ms, c->buzz[i].hz);
+        in.own[i].until = now + (u64)ms;
+        in.own[i].strength = strength;
+    }
 }
 
-int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period) {
+int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period, const D1VrHead* head) {
     if (!in.ok) return 0;
     XrActiveActionSet active = {in.set, XR_NULL_PATH};
     XrActionsSyncInfo si = {.type = XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets = 1, .activeActionSets = &active};
@@ -338,8 +358,10 @@ int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period) {
     in.ours = ours;
     u64 now = xrin_ms();
     D1VrControls c = {0};
+    u8 on[2];
     if (ours) which_controllers(session, now);
-    if (!ours || !read_controls(session, &c)) {
+    if (!ours || !read_controls(session, &c, on)) {
+        d1_vr_carry_rest();
         d1vp_reset(&in.pad);
         in.buzz = 0;
         hand_over(NULL, NULL, 0);
@@ -347,24 +369,32 @@ int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period) {
     }
     PadState pad;
     D1VrHands hands[2];
-    int recenter = d1vp_step(&in.pad, &c, now, &pad);
+    D1VrCarried carried;
     find_hands(&c, space, time, &hands[0]);
     find_hands(&c, space, time + (XrTime)period, &hands[1]);
+    d1_vr_carry_frame(head, hands, on, &c.l1, &c.r1, &c.l2, &c.r2, &carried);  // whose is a squeeze? What isn't the weapon's is the pad's
+    in.gun = hands[0].gun;
+    int recenter = d1vp_step(&in.pad, &c, now, &pad);
+    pad.buttons |= carried.press;
+    if (carried.press & D1VP_L2) pad.l2 = 255;
     hand_over(&pad, hands, now);
+    own_buzz(session, now, &carried);
     rumble(session, now);
     if (recenter) {
         d1_log("[xr] recentred");
-        buzz(session, 1, 0.6f, 80);
+        buzz(session, !in.left, 0.6f, 80, 0);
+        d1_vr_carry_recentred();
     }
     return recenter;
 }
 
 int d1_xrin_points(XrSpace space, XrTime time, D1VrPose* aim) {
     int seen;
-    return in.ok && in.ours && locate(in.space[in.left ? 2 : 3], space, time, aim, &seen);
+    return in.ok && in.ours && (d1_vr_carry_aim(time, aim) || locate(in.space[2 + in.gun], space, time, aim, &seen));
 }
 
 void d1_xrin_stop(void) {
+    if (in.ok) d1_vr_carry_rest();
     in.ok = 0;
     hand_over(NULL, NULL, 0);
 }

@@ -27,6 +27,7 @@
 #include "d1.h"
 #include "settings.h"
 #include "d1vr.h"
+#include "d1carry.h"
 #include "ui.h"
 
 Module g_modules[MAX_MODULES];
@@ -1439,6 +1440,7 @@ int main(int argc, char** argv) {
     d1_mouse_install();  // after it: which look path depends on whether interpolation came up
     d1_prompts_install();
     d1_ammo_install();
+    d1_carry_game_install();
     d1_shadnet_start();
     d1_discord_start();
     if (stub_code) {
