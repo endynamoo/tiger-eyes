@@ -319,6 +319,8 @@ build/check/abilities_test$(CHECK_SUFFIX): src/d1abilities.c src/d1abilities.h s
 build/check/abilities_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 build/check/travel_test$(CHECK_SUFFIX): src/d1travel.c src/d1travel.h src/d1.h
 build/check/travel_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
+# gcc 16 stops here as gcc 15 does on win_compat_test: an internal error (choose_baseaddr), see there
+build/check/travel_test.exe: CHECK_EXTRA := -UNDEBUG -fno-asynchronous-unwind-tables
 build/check/discord_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
 build/check/code_poke_test$(CHECK_SUFFIX): src/detour.c src/trampoline.h src/d1.h
 build/check/code_poke_test$(CHECK_SUFFIX): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
