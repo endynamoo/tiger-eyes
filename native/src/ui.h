@@ -42,6 +42,11 @@ int d1_camera_place(float pos[3]);         // and where it stands
 D1MouseUiMode d1_mouse_ui_mode(void);
 int d1_mouse_film(void);  // a film is on the screen
 int d1_mouse_menu(void);
+// d1hud.c: the screen the interface is laid out for. The render size, except in a picture that isn't 16:9: then a band in its middle.
+int d1_ui_width(void);
+int d1_ui_height(void);
+int d1_ui_band(u32 w, u32 h, u32* top, u32* high);  // 1: of a finished picture of this size, the lines the flat screen shows
+void d1_hud_boot(void);
 int d1_fov_available(void);
 void d1_mouse_cursor_norm(float* nx, float* ny);
 void d1_mouse_sync_cursor_norm(float nx, float ny);

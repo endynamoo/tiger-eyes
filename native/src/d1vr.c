@@ -633,6 +633,45 @@ void d1_vr_packet(u64 packet, u32 tag) {
     V.packet[i].tag = tag;
     pthread_mutex_unlock(&g_m);
 }
+static u32 packet_tag(u64 packet) {  // under g_m
+    for (u32 k = 1; k <= FRAMES; k++) {
+        u32 i = (V.npacket - k) % FRAMES;
+        if (packet && V.packet[i].key == packet) return V.packet[i].tag;
+    }
+    return 0;
+}
+int d1_vr_packet_stereo(u64 packet) {
+    if (!d1_vr_on()) return 0;
+    pthread_mutex_lock(&g_m);
+    int stereo = packet_tag(packet) != 0;
+    pthread_mutex_unlock(&g_m);
+    return stereo;
+}
+float d1_vr_packet_apart(u64 packet) {
+    if (!d1_vr_on()) return 0;
+    float apart = 0, wide = 0;
+    pthread_mutex_lock(&g_m);
+    u32 tag = packet ? packet_tag(packet) : V.npacket ? V.packet[(V.npacket - 1) % FRAMES].tag : 0;
+    const Pair* p = &V.pair[d1_vr_pair(tag) % PAIRS];
+    if (tag && p->id == d1_vr_pair(tag)) {
+        for (int i = 0; i < 3; i++) {
+            float d = p->head.eye[1].pos[i] - p->head.eye[0].pos[i];
+            apart += d * d;
+        }
+        for (int e = 0; e < 2; e++) wide = fmaxf(wide, fmaxf(fabsf(p->head.tan[e][0]), fabsf(p->head.tan[e][1])));
+        apart = wide > 0 ? sqrtf(apart) * 0.5f / wide : 0;
+        if (d1_vr_eye(tag)) apart = -apart;
+    }
+    pthread_mutex_unlock(&g_m);
+    return apart;
+}
+int d1_vr_showing(void) {
+    if (!d1_vr_on()) return 0;
+    pthread_mutex_lock(&g_m);
+    int stereo = V.npacket && V.packet[(V.npacket - 1) % FRAMES].tag;
+    pthread_mutex_unlock(&g_m);
+    return stereo;
+}
 void d1_vr_record(u64 record, u64 packet) {
     if (!d1_vr_on() || !record) return;
     pthread_mutex_lock(&g_m);
