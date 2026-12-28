@@ -347,6 +347,9 @@ static void test_stereo(void) {
     build_view(208, 40, 1, &seen[1]);
     near3(seen[1].fwd, (float[3]){0, cosf(pitch), sinf(pitch)});
     g_late_yaw = -1.5707963f;
+    D1VrLook turned;
+    float followed = 0;
+    d1_vr_look(&(D1VrGameLook){.have_ref = 1, .turns = 1, .mouse = g_late_yaw}, &followed, 1 / 30.0f, 0, &turned);  // the look pass that took it
     build_view(209, 40, 1, &seen[0]);
     build_view(210, 40, 1, &seen[1]);
     for (int e = 0; e < 2; e++) near3(seen[e].fwd, (float[3]){cosf(pitch), 0, sinf(pitch)});

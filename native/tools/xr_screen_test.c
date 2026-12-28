@@ -852,7 +852,7 @@ static void test_mark(void) {
             assert(headset_frame());
         }
         assert(F.stereo && F.layers == 1 && g_clears == (off ? 0 : MARK_KINDS));  // filled once; the gun isn't in the hand yet
-        d1_vr_gun(1, 0, 10);
+        d1_vr_gun(1, (D1VrKick){0, 0}, 10);
         assert(headset_frame() && F.stereo && F.layers == 1 + !off);
         if (off) continue;
         // 10 metres from the muzzle, which is 30 cm before the hand; the aim pose is 5 cm before the grip
@@ -871,11 +871,11 @@ static void test_mark(void) {
         K.at[1].orientation.w = 0;
         assert(headset_frame() && F.layers == 1);  // the hand isn't seen
         K.at[1].orientation.w = 1;
-        d1_vr_gun(0, 0, 0);
+        d1_vr_gun(0, (D1VrKick){0, 0}, 0);
         assert(headset_frame() && F.layers == 1);  // the head aims
-        d1_vr_gun(1, 0, 0);
+        d1_vr_gun(1, (D1VrKick){0, 0}, 0);
         assert(headset_frame() && F.layers == 1);  // sprinting: the gun is in the hand, but doesn't aim
-        d1_vr_gun(1, 0, 10);
+        d1_vr_gun(1, (D1VrKick){0, 0}, 10);
         F.yaw = 1.2f;                              // (the player has turned round in the room meanwhile)
         for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
         assert(!F.layers);                         // a menu: dark for a blink, the mark with it

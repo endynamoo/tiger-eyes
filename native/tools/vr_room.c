@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
             yaw += fly_yaw; pitch += fly_pitch;
             fly_yaw = fly_pitch = 0;
             D1VrLook l;
-            if (d1_vr_look(have, &ref, pitch, 1 / 30.0f, stick, &l)) {
+            if (d1_vr_look(&(D1VrGameLook){.have_ref = have, .turns = 1, .pitch = pitch}, &ref, 1 / 30.0f, stick, &l)) {
                 ref += l.head;
                 have = 1;
                 fly_yaw = l.head + l.turn;

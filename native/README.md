@@ -536,6 +536,8 @@ In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand w
   the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
   view and says nothing about the gun.
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
+- Only the player turns the world: with the head, the stick or the mouse. A shot's kick and being hit move the gun and the next shot, never the
+  view, and all of it goes back: with the weapon's own recovery at the latest. (The game itself takes back only half of a kick to the side.)
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
 - The first-person model is put so that the weapon's own first bone lies in the palm; what the game's animation does to its place (sights,
   a reload, running) is taken out again within a tenth of a second, and so are the few degrees the game holds the barrel off straight ahead.

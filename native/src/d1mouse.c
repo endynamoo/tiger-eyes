@@ -88,6 +88,7 @@ enum {
     CUI_TEXT_RICH      = 0x1B0,     // s_rich_text* list head of UTF-16 runs (0x8dc334)
     CUI_TEXT_LAYOUT    = 0x1C8,     // laid-out text bounds (+0x60..+0x6C: x0,y0,x1,y1; 0x970830)
     LOOK_RECORD_BIAS   = 0x20,
+    LOOK_YAW_OFFSET    = 0x38,
     LOOK_PITCH_OFFSET  = 0x3C,
     LOOK_RECENTER_OFF  = 0xE8,
     RECOIL_OFFSET_OFF  = 0xD0,
@@ -465,8 +466,10 @@ void d1_mouse_vr_angles(float* late_yaw, float* ref_yaw) {
     float dx = g_dx < -16384.0f ? -16384.0f : g_dx > 16384.0f ? 16384.0f : g_dx;
     float sens = g_set.mouse ? g_set.look_sens * (g_last_aiming ? g_set.ads_mult : 1.0f) : 0.0f;
     // what is on its way to the camera stays so when a window opens: without it the world would turn for a frame or two
-    *late_yaw = g_in_flight_yaw - (active ? dx * k_rad_per_count * sens * g_zoom_yaw : 0.0f);
+    float mouse = active ? -dx * k_rad_per_count * sens * g_zoom_yaw : 0.0f;
+    *late_yaw = g_in_flight_yaw + mouse;
     *ref_yaw = g_vr_ref;
+    d1_vr_note_facing(mouse);
     pthread_mutex_unlock(&g_mm);
 }
 
@@ -1197,35 +1200,38 @@ static void on_look(u64* r, float* x) {
     d1_vr_aiming(aiming);
     float est_zy = g_zoom_yaw, est_zp = g_zoom_pitch;
     float vr_ref = g_vr_ref;
+    const float lim = 16384.0f;
+    if (dx > lim) dx = lim; else if (dx < -lim) dx = -lim;
+    if (dy > lim) dy = lim; else if (dy < -lim) dy = -lim;
+    float rates[2] = {0.0f, 0.0f};
+    memcpy(rates, (const void*)(rbp - 0x228), 8);
+    int yaw_ok = isfinite(rates[0]) && fabsf(rates[0]) > 1e-4f;
+    int pitch_ok = isfinite(rates[1]) && fabsf(rates[1]) > 1e-4f;
+    float sens = g_set.look_sens * (aiming ? g_set.ads_mult : 1.0f);
+    float rad = k_rad_per_count * sens;
+    u64 ls = look_state_base();
+    D1VrGameLook seen = {.have_ref = g_vr_have_ref, .turns = yaw_ok, .have_yaw = ls != 0, .rides = d1_mouse_in_vehicle(), .pitch = d1_vr_game_pitch() + g_in_flight_pitch,
+                         .mouse = -dx * rad * est_zy};
+    if (ls) memcpy(&seen.yaw, (const void*)(ls + LOOK_YAW_OFFSET), 4);
+    if (!isfinite(seen.yaw)) seen.have_yaw = 0;
     D1VrLook vr;
-    int vr_look = d1_vr_look(g_vr_have_ref, &vr_ref, d1_vr_game_pitch() + g_in_flight_pitch, dt, ((float)pad.rx - 127.5f) / 127.5f, &vr);
+    int vr_look = d1_vr_look(&seen, &vr_ref, dt, ((float)pad.rx - 127.5f) / 127.5f, &vr);
 
     if (dx == 0.0f && dy == 0.0f && !vr_look) {
         pthread_mutex_unlock(&g_mm);
         return;  // idle mouse leaves controller stick look completely untouched
     }
 
-    const float lim = 16384.0f;
-    if (dx > lim) dx = lim; else if (dx < -lim) dx = -lim;
-    if (dy > lim) dy = lim; else if (dy < -lim) dy = -lim;
-
-    float rates[2] = {0.0f, 0.0f};
-    memcpy(rates, (const void*)(rbp - 0x228), 8);
-
-    float sens = g_set.look_sens * (aiming ? g_set.ads_mult : 1.0f);
-    float rad = k_rad_per_count * sens;
     float target_yaw_rad = -dx * rad;
     float target_pitch_in = (g_set.invert_y ? -dy : dy) * rad;        // input-record sign (+ = down)
     float target_pitch_geom = (g_set.invert_y ? dy : -dy) * rad;      // world elevation sign (+ = up)
     if (vr_look) {  // the engine scales look by the weapon's zoom; a head turns as far as it turns
         float zy = est_zy > 0.05f ? est_zy : 1.0f, zp = est_zp > 0.05f ? est_zp : 1.0f;
-        target_yaw_rad += (vr.head + vr.turn) / zy;
+        target_yaw_rad += (vr.head + vr.turn + vr.steer) / zy;
         target_pitch_geom = vr.pitch / zp;  // the mouse turns the body, and leaves up and down to the neck
         target_pitch_in = -target_pitch_geom;
     }
 
-    int yaw_ok = isfinite(rates[0]) && fabsf(rates[0]) > 1e-4f;
-    int pitch_ok = isfinite(rates[1]) && fabsf(rates[1]) > 1e-4f;
     float kbm_yaw = yaw_ok ? (target_yaw_rad / rates[0]) : 0.0f;
     float kbm_pitch = pitch_ok ? (target_pitch_in / rates[1]) : 0.0f;
     float raw_yaw = yaw_ok ? target_yaw_rad : 0.0f;
@@ -1333,6 +1339,7 @@ static int mouse_clears_recoil_offset(float pitch_delta, float pitch_offset) {
     return ((pitch_delta > 0.0f) == (pitch_offset > 0.0f)) || (fabsf(pitch_delta) >= fabsf(pitch_offset));
 }
 
+__attribute__((weak)) int d1_vr_kick_keep(u64 look);  // d1vrgun.c; not in every test
 static void on_recoil_offset(u64* r, float* x) {
     (void)x;
     u64 rbp = r[11], r15 = r[1];
@@ -1344,6 +1351,7 @@ static void on_recoil_offset(u64* r, float* x) {
     memcpy(&input_rec, (const void*)(rbp - 0x340), 8);
     u64 ls = look_state_base();
     if (!ls || look_rec != ls + LOOK_RECORD_BIAS || input_rec != EB + VA_PLAYER0_INPUT) return;
+    if (d1_vr_kick_keep && d1_vr_kick_keep(look_rec)) return;  // in stereo no kick reaches the look: nothing to pull against
     float delta = 0.0f, offset = 0.0f;
     memcpy(&delta, (const void*)(r15 + 0x18), 4);
     memcpy(&offset, (const void*)(look_rec + RECOIL_OFFSET_OFF), 4);

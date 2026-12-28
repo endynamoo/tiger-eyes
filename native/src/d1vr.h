@@ -83,22 +83,35 @@ void d1_vr_effects_boot(void);        // d1vrfx.c: the game's picture effects an
 
 // Aim follows the head (d1mouse.c), once a look pass: what to add to the look angles, radians, left and up positive.
 // ref_yaw: as above, the caller's to keep: head is what it moves by. turn: the stick's. 0: no headset, nothing to add.
-typedef struct { float head, turn, pitch; } D1VrLook;  // (turn: smooth, or D1_VR_SNAP degrees at once)
-int d1_vr_look(int have_ref, float* ref_yaw, float game_pitch, float dt, float stick_x, D1VrLook* out);
+// steer: what brings the game's look back to where the player really looks, after something else has turned it.
+typedef struct { float head, turn, pitch, steer; } D1VrLook;  // (turn: smooth, or D1_VR_SNAP degrees at once)
+typedef struct {
+    int have_ref, turns;   // ref_yaw is one; the game takes turns now (a cutscene, a stun: it doesn't, and then the player doesn't turn either)
+    int have_yaw, rides;   // yaw is known; a vehicle turns the player
+    float yaw, pitch;      // the game's look before this pass, pitch with what is on its way to it; up positive
+    float mouse;           // what the mouse adds in this pass
+} D1VrGameLook;
+int d1_vr_look(const D1VrGameLook* game, float* ref_yaw, float dt, float stick_x, D1VrLook* out);
+// The way the player's body faces: the room's own yaw in the game. It is kept here and only the player turns it: with the stick, the mouse, or
+// by being put somewhere else. What the game adds to its look by itself (a kick, a flinch, a pull) never gets here. otherwise: the answer
+// while no stereo picture is being drawn.
+float d1_vr_facing(float otherwise);
+void d1_vr_note_facing(float mouse);  // for the next view, with the yaw d1_mouse_vr_angles gives, in one moment; mouse: counts not taken yet, radians
 void d1_vr_aiming(int aiming);  // the aim button is held: the weapon comes from between the eyes to the one that aims
 void d1_vr_set_pitch(float pitch);  // of the latest simulated camera
 float d1_vr_head_pitch(void);       // the head's, as d1_vr_look took it last; up positive
 
 // The gun in the hand (d1vrgun.c), beside the head's view.
 int d1_vr_first_person(void);       // stereo pairs are being drawn: the player sees through the Guardian's eyes
+typedef struct { float up, left; } D1VrKick;  // of a shot, or of being hit; radians
 // Where the gun is held now, for a body turned by base: the muzzle, from the game's own camera, and the way the barrel points,
-// raised by kick (radians), or as much of it as the hands let through. Game axes and units. 0: no controller to aim with.
-typedef struct { float muzzle[3], dir[3], kick; } D1VrBarrel;
-int d1_vr_barrel(float base, float kick, D1VrBarrel* out);
+// moved by kick, or as much of it as the hands let through. Game axes and units. 0: no controller to aim with.
+typedef struct { float muzzle[3], dir[3]; D1VrKick kick; } D1VrBarrel;
+int d1_vr_barrel(float base, D1VrKick kick, D1VrBarrel* out);
 float d1_vr_scale(void);            // game units in a metre
-// Once a simulation tick: is the gun in the hand, how far has recoil raised it, and how far along the barrel (metres) is what a shot
+// Once a simulation tick: is the gun in the hand, how far has it been kicked, and how far along the barrel (metres) is what a shot
 // would hit; 0: the gun isn't what aims now.
-void d1_vr_gun(int in_hand, float kick, float far);
+void d1_vr_gun(int in_hand, D1VrKick kick, float far);
 // The headset's thread's: a mark at that place. aim: where the gun's hand points at the moment shown; head: where it is seen from.
 // size: its edge, metres. 0: none now.
 int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* size);
