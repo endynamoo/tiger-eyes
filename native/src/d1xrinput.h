@@ -8,7 +8,7 @@
 
 // Any thread; the last headset frame's. 1: a controller is on, and they are ours.
 int d1_xrin_get(PadState* out);              // what they press, as the game's pad
-int d1_xrin_hands(D1VrHands* out);           // where the hands are: for everything that is done by a motion
+int d1_xrin_hands(D1VrHands* out);           // where the hands are when a picture begun now is seen, as the head: for everything done by a motion
 void d1_xrin_rumble(u8 large, u8 small);     // the game's vibration, until the next call
 
 #if defined(__has_include)
@@ -21,8 +21,10 @@ void d1_xrin_rumble(u8 large, u8 small);     // the game's vibration, until the 
 // Before xrCreateInstance: puts the extensions the controllers want and the runtime has into ext, and returns how many (0 or 1).
 u32 d1_xrin_extensions(PFN_xrGetInstanceProcAddr get, const char** ext);
 void d1_xrin_attach(XrInstance inst, XrSession session);  // once, before the first headset frame, without d1vk_lock()
-// Each headset frame, on its thread; space and time: what the hands are to be located in, and for. 1: the player asks for a recentre.
-int d1_xrin_frame(XrSession session, XrSpace space, XrTime time);
+// Each headset frame, on its thread; space, time and period: what the hands are to be located in, for when, and how long until the
+// next frame (ns). 1: the player asks for a recentre.
+int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period);
+int d1_xrin_points(XrSpace space, XrTime time, D1VrPose* aim);  // the headset's thread's: where the gun's hand points at that moment. 1: known
 void d1_xrin_stop(void);                                  // before the session goes
 #endif
 #endif

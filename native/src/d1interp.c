@@ -2215,6 +2215,7 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         if (dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] == 0.0f || !xform_finite(root)) return;
         local = *root;
         rotate_root(fp.inv_live, &local);
+        d1_vr_gun_part(slot, count, local.ps);
         // 0x896D40 derives nodes 1..n-1 from the already blended parent
         // when +0x79 is set. Otherwise all nodes come from the raw FP packet.
         u64 parent = *(const u64*)(r->rbp - 0x50);

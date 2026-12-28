@@ -70,6 +70,7 @@ PFN_vkCmdPipelineBarrier vkCmdPipelineBarrier;
 PFN_vkCmdBlitImage vkCmdBlitImage;
 PFN_vkCmdCopyImage vkCmdCopyImage;
 PFN_vkDeviceWaitIdle vkDeviceWaitIdle;
+PFN_vkCmdClearColorImage vkCmdClearColorImage;
 PFN_vkCreateImage vkCreateImage;
 PFN_vkDestroyImage vkDestroyImage;
 PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements;
@@ -115,6 +116,12 @@ static void VKAPI_CALL f_copy(VkCommandBuffer cb, VkImage s, VkImageLayout sl, V
     assert((uintptr_t)s >= MID && (uintptr_t)s < SWAP && (uintptr_t)d >= SWAP && g_layout[(uintptr_t)s] == sl && g_layout[(uintptr_t)d] == dl);
     g_copies++;
 }
+static int g_clears;
+static void VKAPI_CALL f_clear(VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue* c, u32 n, const VkImageSubresourceRange* r) {
+    (void)cb, (void)c, (void)r;
+    assert((uintptr_t)im >= SWAP && g_layout[(uintptr_t)im] == l && l == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && n == 1);
+    g_clears++;
+}
 static VkResult VKAPI_CALL f_idle(VkDevice d) { (void)d; g_idles++; return VK_SUCCESS; }
 static VkResult VKAPI_CALL f_mkimage(VkDevice d, const VkImageCreateInfo* ci, const VkAllocationCallbacks* a, VkImage* out) {
     (void)d, (void)a;
@@ -144,7 +151,9 @@ static struct {
     XrSessionState events[8];
     int nev, begun, ended, frames, layers;
     int space_moved;    // the player recentred in the headset's own menu
-    XrCompositionLayerQuad quad;
+    int in_frame;       // the headset's thread is at its frame: from xrWaitFrame to xrEndFrame
+    float moves;        // how far the head goes in a headset frame, x
+    XrCompositionLayerQuad quad, mark;
     XrCompositionLayerProjectionView view[2];
     int stereo;         // the last frame's layer was a pair
     XrTime asked;       // of xrLocateViews
@@ -262,6 +271,8 @@ static XrResult XRAPI_CALL f_ReleaseSwapchainImage(XrSwapchain s, const XrSwapch
 static XrResult XRAPI_CALL f_WaitFrame(XrSession s, const XrFrameWaitInfo* w, XrFrameState* f) {
     (void)s, (void)w;
     assert(!holds_lock());  // it sleeps: the game's submissions must not wait behind it
+    F.in_frame = 1;
+    F.asked = 0;
     f->shouldRender = XR_TRUE;
     f->predictedDisplayTime = 1234;
     return XR_SUCCESS;
@@ -273,22 +284,26 @@ static XrResult XRAPI_CALL f_EndFrame(XrSession s, const XrFrameEndInfo* e) {
     assert(e->displayTime == 1234);
     // whatever the game draws while it waits has somewhere to go: else only every other headset frame gets a new picture
     assert(F.wait != XR_SUCCESS || ((!xr.flat.sc || xr.flat.state != IMG_NONE) && (!xr.eyes.sc || xr.eyes.state != IMG_NONE)));
+    F.in_frame = 0;
     F.frames++;
     F.layers = (int)e->layerCount;
     F.stereo = e->layerCount && e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
     if (F.stereo) memcpy(F.view, ((const XrCompositionLayerProjection*)e->layers[0])->views, sizeof F.view);
     else if (e->layerCount) F.quad = *(const XrCompositionLayerQuad*)e->layers[0];
+    if (e->layerCount > 1) F.mark = *(const XrCompositionLayerQuad*)e->layers[1];
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL f_LocateViews(XrSession s, const XrViewLocateInfo* li, XrViewState* st, u32 cap, u32* n, XrView* v) {
     (void)s;
     assert(cap == 2 && li->space == H(XrSpace, 3));
+    assert(F.in_frame && !holds_lock());  // only the headset's thread asks, never the game's
+    float head = F.head + (li->displayTime >= F.asked + 1000000 && F.asked ? F.moves : 0);  // the second question: a headset frame later
     F.asked = li->displayTime;
     st->viewStateFlags = F.untracked ? XR_VIEW_STATE_ORIENTATION_VALID_BIT : XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     *n = 2;
     for (int e = 0; e < 2; e++) {
         float side = e ? 0.03f : -0.03f;
-        v[e].pose = (XrPosef){{0, sinf(F.yaw / 2), 0, cosf(F.yaw / 2)}, {F.head + side * cosf(F.yaw), 0, -side * sinf(F.yaw)}};
+        v[e].pose = (XrPosef){{0, sinf(F.yaw / 2), 0, cosf(F.yaw / 2)}, {head + side * cosf(F.yaw), 0, -side * sinf(F.yaw)}};
         v[e].fov = (XrFovf){-0.9f, 0.8f, 0.7f, -0.8f};
     }
     return XR_SUCCESS;
@@ -373,7 +388,7 @@ static void fresh(void) {
     memset(&own, 0, sizeof own);
     g_submit = NULL;
     g_submits = 0;
-    pose.session = 0; pose.display = 0; pose.lag_ns = 0;
+    pose.tracked = 0; pose.told_ns = 0; pose.lag_ns = 0;
     atomic_store(&g_ready, 0);
     g_mids = g_mems = 0;
     memset(g_layout, 0, sizeof g_layout);
@@ -400,7 +415,6 @@ static void session(void) {
     assert(session_make(H(VkInstance, 0xA), H(VkPhysicalDevice, 0xB), dev, 3));
     queue_leave(locked);
     d1_xrin_attach(xr.inst, xr.session);
-    pose.session = xr.session;
 }
 static void event(XrSessionState s) { F.events[F.nev++] = s; }
 static int g_plain;
@@ -491,6 +505,14 @@ static void test_picture(int asks) {
     assert(!F.chains && !g_mids && !g_mems);
 }
 
+// The head moves, and the headset's thread has seen it
+static void look(float x) {
+    F.head = x;
+    F.in_frame = 1;
+    F.asked = 0;
+    head_publish(1234, 11000000);
+    F.in_frame = 0;
+}
 // One frame of a made-up game, through the camera code: what vk.c would be told about it
 static u32 draw(void) {
     D1VrCam c = {{10, 20, 30}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
@@ -505,6 +527,7 @@ static u32 draw(void) {
 static void test_stereo(void) {
     fresh();
     env("D1_VR", "2");
+    env("D1_VR_DOT", "0");  // test_mark has it
     session();
     d1_vr_ready(1);
     D1VrHead h;
@@ -517,9 +540,9 @@ static void test_stereo(void) {
     assert(!present(960, 540) && headset_frame() && present(960, 540) && headset_frame() && F.layers == 1 && !F.stereo);  // so it is on the flat screen
     l0 = draw(); r0 = draw();
     assert(!present_tag(960, 540, l0) && !present_tag(960, 540, r0) && headset_frame() && !F.stereo);  // the eyes' screen is made
-    F.head = 0.1f;
+    look(0.1f);
     u32 l = draw();
-    F.head = 0.2f;
+    look(0.2f);
     u32 r = draw();
     int flat = released();
     g_blits = 0;
@@ -574,12 +597,12 @@ static void test_stereo(void) {
     F.wait = XR_SUCCESS;
     // two pairs before the headset's next frame: the newer one, with its own head pose
     assert(headset_frame());
-    F.head = 0.3f;
+    look(0.3f);
     l = draw(); r = draw();
-    F.head = 0.5f;
+    look(0.5f);
     l2 = draw(); r2 = draw();
     assert(!present_tag(960, 540, l) && present_tag(960, 540, r));
-    F.head = 0.9f;
+    look(0.9f);
     assert(!present_tag(960, 540, l2) && present_tag(960, 540, r2) && headset_frame() && released() == flat + 2);
     assert(fabsf(F.view[0].pose.position.x - 0.47f) < 1e-6f);
     // a menu: after a few flat pictures the flat screen, and stereo again with the next pair
@@ -592,7 +615,21 @@ static void test_stereo(void) {
     float shift[3];
     l = d1_vr_view(&c, 0, 0, 1, &aim, shift); r = draw();
     assert(l && !present_tag(960, 540, l) && !present_tag(960, 540, r));
+    // between two headset frames the head goes on as the headset says it will; a thread that is stuck says nothing any more
+    F.moves = 0.1f;
+    look(0);
+    u64 told = pose.told_ns;
+    float before = h.eye[0].pos[0];
+    pose.told_ns = xr_now() - 5500000;
+    assert(headset_eyes(&h) && h.eye[0].pos[0] >= -0.03f + 0.05f && h.eye[0].pos[0] < -0.03f + 0.2f + 1e-6f && h.eye[0].pos[0] != before);
+    pose.told_ns = xr_now() - 100000000;
+    assert(headset_eyes(&h) && fabsf(h.eye[0].pos[0] - (-0.03f + 0.2f)) < 1e-6f);  // but no further than two frames
+    pose.told_ns = xr_now() - 600000000;
+    assert(!headset_eyes(&h));
+    pose.told_ns = told;
+    F.moves = 0;
     F.untracked = 1;
+    look(0);
     assert(!headset_eyes(&h) && !draw());
     F.untracked = 0;
     screen_free(&xr.flat);
@@ -628,7 +665,7 @@ static void test_controllers(void) {
     K.at[1] = (XrPosef){{0, 0, 0, 1}, {0.2f, -0.3f, -0.4f}};
     pose.lag_ns = 30000000;
     assert(headset_frame() && d1_xrin_hands(&two) && two.gun == 1 && two.hand[1].placed && two.hand[1].grip.pos[1] == -0.3f && !two.hand[0].placed);
-    assert(two.time == 1234 + 30000000 && K.located_in == H(XrSpace, 3));
+    assert(two.time >= 1234 + 30000000 && two.time < 1234 + 30000000 + 25000000 && K.located_in == H(XrSpace, 3));
     pose.lag_ns = 0;
     assert(!present(1920, 1080) && headset_frame() && present(1920, 1080) && headset_frame() && F.quad.pose.position.z == -2.5f && F.quad.pose.orientation.w == 1);
 
@@ -660,6 +697,55 @@ static void test_controllers(void) {
     screen_free(&xr.flat);
 }
 
+// Where the gun points: a second layer over the pair, and only over the pair
+static void test_mark(void) {
+    screen_free(&xr.flat);
+    env("D1_VR", "2");
+    for (int off = 0; off < 2; off++) {
+        env("D1_VR_DOT", off ? "0" : "");
+        fresh();
+        d1_vr_hand_source(d1_xrin_hands);
+        session();
+        d1_vr_ready(1);
+        K.holds = FAKE_TOUCH;
+        K.at[1] = (XrPosef){{0, 0, 0, 1}, {0.2f, -0.3f, -0.4f}};
+        event(XR_SESSION_STATE_READY);
+        assert(pump_events() && headset_frame() && !draw());
+        g_clears = 0;
+        for (int i = 0; i < 4; i++) {
+            u32 l = draw(), r = draw();
+            present_tag(960, 540, l);
+            present_tag(960, 540, r);
+            assert(headset_frame());
+        }
+        assert(F.stereo && F.layers == 1 && g_clears == !off);  // filled once; the gun isn't in the hand yet
+        d1_vr_gun(1, 0, 10);
+        assert(headset_frame() && F.stereo && F.layers == 1 + !off);
+        if (off) continue;
+        // 10 metres from the muzzle, which is 30 cm before the hand; the aim pose is 5 cm before the grip
+        assert(fabsf(F.mark.pose.position.x - 0.2f) < 1e-5f && fabsf(F.mark.pose.position.y + 0.3f) < 1e-5f && fabsf(F.mark.pose.position.z + 10.75f) < 1e-4f);
+        assert(F.mark.size.width > 0.05f && F.mark.size.width < 0.08f && F.mark.eyeVisibility == XR_EYE_VISIBILITY_BOTH && F.mark.layerFlags);
+        K.at[1].position.x = 0.5f;  // with the newest hand, not the one of the last picture
+        assert(headset_frame() && fabsf(F.mark.pose.position.x - 0.5f) < 1e-5f && g_clears == 1);
+        K.at[1].orientation.w = 0;
+        assert(headset_frame() && F.layers == 1);  // the hand isn't seen
+        K.at[1].orientation.w = 1;
+        d1_vr_gun(0, 0, 0);
+        assert(headset_frame() && F.layers == 1);  // the head aims
+        d1_vr_gun(1, 0, 0);
+        assert(headset_frame() && F.layers == 1);  // sprinting: the gun is in the hand, but doesn't aim
+        d1_vr_gun(1, 0, 10);
+        for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
+        assert(!F.stereo && F.layers == 1);        // a menu
+    }
+    screen_free(&xr.flat);
+    screen_free(&xr.eyes);
+    screen_free(&xr.mark);
+    d1_vr_hand_source(NULL);
+    env("D1_VR_DOT", "");
+    env("D1_VR", "1");
+}
+
 static void test_choices(void) {
     fresh();
     F.rgba_only = 1;
@@ -681,6 +767,7 @@ static void test_choices(void) {
 int main(void) {
     d1_vr_source(headset_eyes);
     vkCmdPipelineBarrier = f_barrier; vkCmdBlitImage = f_blit; vkCmdCopyImage = f_copy; vkDeviceWaitIdle = f_idle;
+    vkCmdClearColorImage = f_clear;
     vkCreateImage = f_mkimage; vkDestroyImage = f_rmimage; vkGetImageMemoryRequirements = f_req; vkAllocateMemory = f_alloc;
     vkFreeMemory = f_free; vkBindImageMemory = f_bind;
     test_not_available();
@@ -688,6 +775,7 @@ int main(void) {
     test_picture(1);  // a runtime that uses the queue functions we give it
     test_stereo();
     test_controllers();
+    test_mark();
     test_choices();
     puts("xr_screen_test: ok");
     return 0;
