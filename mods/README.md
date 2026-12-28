@@ -45,9 +45,11 @@ artifact gives it and nothing else of the artifact. Switch it off and the game's
 - Only your own sprint changes, on your own PC. It isn't any faster.
 - A slide still costs a third of your breath, as it does with the artifact: after three without a pause you have to wait.
 - It runs on **This PC** and the **Test server**. Not on Our servers: there it would change the game for one player in a world shared
-  with others.
+  with others. To work online it needs something on the server's side first, which allows it for everybody in that world or for nobody.
 
-How it goes together was read from the game's code and tested without the game. Nobody has seen it in the game yet.
+Seen in the game on This PC (build 56578, native): after eight seconds of sprinting the next sprint began 0.2 seconds after the last one
+with the mod, and 1.9 seconds after it without. Not tried yet: beside a real Memory of Jolder, after a death or a change of gear, and on
+the Test server.
 
 ### Item maker
 
