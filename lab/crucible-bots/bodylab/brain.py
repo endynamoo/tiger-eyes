@@ -6176,6 +6176,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         guardbe10.install(game, say)
         import guard65b                    # 13 Dec 21:25 the 0x65B7F2 crash guard (null object after a bot rebuild)
         guard65b.install(game, say)
+        import guard5f5                    # the 0x5F50C3 crash guard: an ability of a bot, and the record only the player has
+        guard5f5.install(game, say)
         import guard65c                    # 13 Dec 23:45 the 0x65BDDC crash, only on its own path (guard65a was too wide)
         guard65c.install(game, say)
         import guard7de                    # 13 Dec 23:20 the 0x7DE8EF crash (stale object/index after rebuilds)
