@@ -393,7 +393,7 @@ Closing the window stops the game and prints the summary.
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_gun_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -412,11 +412,12 @@ What to know:
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window flickers between the two eyes.
-- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and the gun is aimed with the head, not with the hand.
+- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and one hand holds the gun: no second hand, holsters or reloading by hand yet.
 
 The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
 and no made-up gamepad behind it: what they press goes where the game reads its pad. A real controller, the keyboard and the
-mouse work beside them. **Not yet tried in a headset.**
+mouse work beside them. Tried on a Quest 3 over Virtual Desktop, on patrol: shooting, melee, grenade, the super with both grips, menus
+and the vibration.
 
 | Touch (Quest) | pad | on foot | on a vehicle | in menus |
 |---|---|---|---|---|
@@ -451,6 +452,18 @@ mouse work beside them. **Not yet tried in a headset.**
 - `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
   for Touch's menu button, which only the left controller has.
 
+In stereo the gun is in the hand. **Not yet tried in a headset.**
+
+- The shot lands where the barrel points. The game shoots from the Guardian's eye, so the aim is turned from there to what
+  the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
+  view and says nothing about the gun.
+- The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
+- While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
+- The first-person model lies in the hand as well as a guess can put it there: `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` name the point of
+  it that is held. The log says where its parts are (`[vr] first-person model: ...`).
+
+What these say is read when the game starts: a change takes a restart.
+
 | variable | default | |
 |---|---|---|
 | `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
@@ -458,7 +471,15 @@ mouse work beside them. **Not yet tried in a headset.**
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. Menus have the same shape then |
-| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_SNAP` | 0 | 0: smooth turning. 15 to 90: each push of the turning stick turns by so many degrees at once |
+| `D1_VR_AIM` | hand | `hand`: with a controller the gun is aimed by the hand. `head`: always by the head |
+| `D1_VR_SHOT` | eye | where a shot starts: `eye`, as the game has it, or `gun`, at the muzzle. Only for servers on this PC: it changes more than the aim |
+| `D1_VR_AIM_HELP` | 1 | 0: the game doesn't bend the player's shots towards enemies |
+| `D1_VR_DOT` | 1 | 0: no mark where the gun points |
+| `D1_VR_GUN_PITCH` | 0 | the barrel over the controller's own pointing line, degrees (-60 to 60) |
+| `D1_VR_MUZZLE` | 0.3 | from the hand to the barrel's end, metres (0 to 1.5) |
+| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0.32, -0.13, -0.14 | the point of the first-person model that lies in the hand, from the eye, metres (-1 to 1) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
@@ -579,6 +600,7 @@ Not yet tested in the game, or between two PCs.
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
 - `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
+- `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

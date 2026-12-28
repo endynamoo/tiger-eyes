@@ -35,6 +35,8 @@ static struct {
     struct { int given, stopped; float strength; XrDuration lasts; } buzz[2];  // left, right
     XrPosef at[2];                         // the hands; all 0: not to be found. The aim is 5 cm ahead of the grip
     int guessed[2], no_spaces;
+    float moves;                           // how far they go in a headset frame, x
+    XrTime asked;                          // the first moment asked for in this frame
     XrSpace located_in;
     uintptr_t space_of[8];                 // an action
     int nspace;
@@ -183,6 +185,7 @@ static XrResult XRAPI_CALL k_xrLocateSpace(XrSpace what, XrSpace base, XrTime t,
     uintptr_t n = (uintptr_t)what - 0x100;
     assert(n < (uintptr_t)K.nspace && t > 0 && K.sync == XR_SUCCESS);
     K.located_in = base;
+    if (!K.asked) K.asked = t;
     l->locationFlags = 0;
     int k = 0;
     while (k < K.nlayout && (!K.holds || strcmp(K.layout[k].profile, K.holds))) k++;
@@ -192,6 +195,7 @@ static XrResult XRAPI_CALL k_xrLocateSpace(XrSpace what, XrSpace base, XrTime t,
         int right = !strncmp(path, FAKE_R, 17);
         if (K.off[right] || K.at[right].orientation.w == 0) continue;
         l->pose = K.at[right];
+        if (K.asked && t > K.asked) l->pose.position.x += K.moves;
         if (strstr(path, "aim")) l->pose.position.z -= 0.05f;
         l->locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | (K.guessed[right] ? 0 : XR_SPACE_LOCATION_POSITION_TRACKED_BIT);
     }
