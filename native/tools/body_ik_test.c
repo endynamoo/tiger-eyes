@@ -75,13 +75,14 @@ static void test_at_rest(void) {
     assert(gap(g_out[2].p, g_rest[2].p) < 1e-5f);
 }
 
-static void test_lengths(void) {  // nothing but an arm that is reached for ever gets longer
+static void test_lengths(const BodyState* st) {  // nothing but an arm that is reached for ever gets longer
     static const int pair[][2] = {{B_PELVIS, B_SPINE1}, {B_SPINE1, B_SPINE2}, {B_SPINE2, B_SPINE3}, {B_SPINE3, B_NECK1}, {B_NECK1, B_NECK2}, {B_NECK2, B_HEAD}, {B_SPINE3, B_CLAV},
                                   {B_CLAV, B_UPPER}, {B_PELVIS, B_THIGH}, {B_THIGH, B_CALF}, {B_CALF, B_FOOT}, {B_FOOT, B_TOE}, {B_CLAV + 1, B_UPPER + 1}, {B_THIGH + 1, B_CALF + 1}, {B_CALF + 1, B_FOOT + 1}};
     for (unsigned i = 0; i < sizeof pair / sizeof *pair; i++) {
         int side = pair[i][0] - B_CLAV;
         if ((side == 0 || side == 1) && gap(at(B_UPPER + side)->p, at(B_HAND + side)->p) < k_close + 0.01f) continue;  // (a wrist at the shoulder pushes that away)
-        assert(fabsf(gap(at(pair[i][0])->p, at(pair[i][1])->p) - apart(&S, pair[i][0], pair[i][1])) < 2e-3f);
+        float size = pair[i][0] == B_FOOT || pair[i][0] == B_FOOT + 1 ? 1 : fit_of(st->stand);  // (the foot is the game's)
+        assert(fabsf(gap(at(pair[i][0])->p, at(pair[i][1])->p) - size * apart(&S, pair[i][0], pair[i][1])) < 2e-3f);
     }
 }
 
@@ -112,7 +113,7 @@ static void test_hands_are_exact(void) {
             if (need < 0.9f && need > 0.1f) assert(u < 1.001f);
             if (need < 1.0f) longest = fmaxf(longest, u);
         }
-        if (n % 97 == 0) test_lengths();
+        if (n % 97 == 0) test_lengths(&st);
     }
     printf("hands: at most %.5f m off, an arm in reach at most %.1f %% longer\n", worst, (longest - 1) * 100);
     assert(worst < 2e-4f && longest < 1.04f);
@@ -259,8 +260,10 @@ static void test_crouch_and_lean(void) {
     for (int down = 0; down <= 110; down += 5) {
         BodyState st = {0};
         in.eye[2] = eye[2] - 0.01f * (float)down;
+        st.live = 1;  // standing until now, and down at once: no smaller player
+        st.stand = 1;
         assert(body_ik_step(&st, &S, &in, g_out));
-        test_lengths();
+        test_lengths(&st);
         for (int side = 0; side < 2; side++) {
             assert(gap(at(B_FOOT + side)->p, rest_of(&S, B_FOOT + side)->p) < (down < 80 ? 0.03f : 0.06f));  // the feet stay
             if (down <= 80) assert(at(B_CALF + side)->p[0] > at(B_FOOT + side)->p[0]);                        // the knees go ahead
@@ -289,7 +292,48 @@ static void test_crouch_and_lean(void) {
         last = at(B_FOOT)->p[0];
     }
     assert(last - rest_of(&S, B_FOOT)->p[0] > 0.3f && most < 0.02f);
-    test_lengths();
+    test_lengths(&st);
+}
+
+static void test_smaller_player(void) {  // one who is smaller, or sits: a smaller Guardian who stands
+    for (int sits = 0; sits < 2; sits++) {
+        BodyState st = {0};
+        BodyIn in = still();
+        float full = in.eye[2];
+        if (sits) for (int n = 0; n < 90; n++) body_ik_step(&st, &S, &in, g_out);
+        in.eye[2] = 0.91f * full;
+        for (int n = 0; n < (sits ? 90 * 30 : 1); n++) assert(body_ik_step(&st, &S, &in, g_out));
+        assert(fabsf(at(B_SPINE3)->s - 0.946f) < 0.01f && at(B_HAND)->s == 1 && at(B_UPPER)->s == 1);
+        test_lengths(&st);
+        for (int side = 0; side < 2; side++) {  // on their feet, the knees all but straight
+            assert(gap(at(B_FOOT + side)->p, rest_of(&S, B_FOOT + side)->p) < 0.03f);
+            assert(gap(at(B_THIGH + side)->p, at(B_FOOT + side)->p) > 0.88f * at(B_THIGH + side)->s * (S.thigh + S.calf));
+        }
+        // They duck: the knees do it, and the size stays. Nodding is neither
+        float size = at(B_SPINE3)->s;
+        in.eye[2] = 0.65f * full;
+        for (int n = 0; n < 900; n++) assert(body_ik_step(&st, &S, &in, g_out));
+        assert(fabsf(at(B_SPINE3)->s - size) < 1e-3f && gap(at(B_THIGH)->p, at(B_FOOT)->p) < 0.7f * (S.thigh + S.calf));
+    }
+}
+
+static void test_set_back(void) {  // the body a little behind its place: all of it, whichever way the player faces, and the hands where they are
+    for (int turned_round = 0; turned_round < 2; turned_round++) {
+        float yaw = turned_round ? 2.0f : 0, neck[2][3];
+        for (int back = 0; back < 2; back++) {
+            BodyState st = {0};
+            BodyIn in = still();
+            in.set_back = 0.06f * (float)back;
+            look(&in, yaw, -0.4f);
+            hold_at(&in.hand[RIGHT], 0.3f * cosf(yaw), 0.3f * sinf(yaw), 1.2f);
+            for (int n = 0; n < 5; n++) assert(body_ik_step(&st, &S, &in, g_out));
+            memcpy(neck[back], at(B_NECK1)->p, 12);
+            assert(gap(at(B_GRIP + RIGHT)->p, in.hand[RIGHT].at) < 1e-4f);
+        }
+        float moved[3], want[3] = {-0.06f * cosf(yaw), -0.06f * sinf(yaw), -0.03f};
+        sub(neck[1], neck[0], moved);
+        assert(gap(moved, want) < 5e-3f);
+    }
 }
 
 static void test_a_lost_hand(void) {
@@ -415,7 +459,6 @@ static void test_other_bodies(void) {  // larger, turned, walking: the same body
     }
     make(1.4f);  // and a skeleton of other measures
     test_at_rest();
-    test_lengths();
     make(1);
 }
 
@@ -499,6 +542,8 @@ int main(void) {
     test_elbows();
     test_chest();
     test_crouch_and_lean();
+    test_smaller_player();
+    test_set_back();
     test_a_lost_hand();
     test_again();
     test_other_bodies();

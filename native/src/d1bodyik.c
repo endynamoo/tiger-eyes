@@ -15,6 +15,10 @@ static const float k_waist = 50;                        // degrees between chest
 static const float k_hip_share = 0.35f;                 // of a lean: how far the pelvis goes along
 static const float k_squat = 0.35f, k_squat_max = 0.2f; // the pelvis goes back as the head goes down
 static const float k_low = 0.25f;                       // the pelvis is never lower
+// A player who is smaller than the Guardian, or sits, gets a smaller one, not one with bent knees: chest and legs go by how high the neck
+// is at ease. Higher counts soon, a little lower after a while, much lower is ducking. The arms stay as long as they are.
+static const float k_fit_least = 0.85f, k_fit_most = 1.08f, k_fit_up = 0.5f, k_fit_down = 6, k_duck = 0.12f;
+static const float k_easy = 1.04f;                      // ... and no smaller than that asks for: straight legs don't walk
 static const float k_feet_free = 0.18f, k_feet_time = 0.15f, k_feet_settle = 2.5f;  // how far the body leaves its feet before they follow; how fast
 static const float k_clav = 22;                         // degrees a collarbone gives
 static const float k_close = 0.12f;                     // a wrist nearer to the shoulder than this pushes the shoulder away
@@ -238,6 +242,7 @@ typedef struct {
     BodyXf src[BODY_BONES];     // the game's pose, world axes
     uint8_t set[BODY_BONES];    // solved here; the others hang on their parent as they do in src
     float spine[4], spine_at[3];  // the chest: its turn from rest, and where spine 3 is
+    float body;                   // the size of chest and legs
 } Work;
 
 static void place(const BodySkeleton* s, Work* w, BodyXf* out, int bone, const float turn[4], const float at[3], float size) {  // turn: from the rest pose
@@ -254,8 +259,9 @@ static void from_rest(const BodySkeleton* s, int from, int to, const float turn[
     add(at, d, size, o);
 }
 
+static float fit_of(float stand) { return clamp(fmaxf(stand, fminf(stand * k_easy, 1)), k_fit_least, k_fit_most); }
 static void torso(BodyState* st, const BodySkeleton* s, const BodyIn* in, Work* w, BodyXf* out) {
-    float k = in->size, up[3], left[3], ahead[3], head_q[4], head[3], v[3];
+    float k = w->body = in->size * (st->live ? fit_of(st->stand) : 1), up[3], left[3], ahead[3], head_q[4], head[3], v[3];
     memcpy(ahead, in->ahead, 12);
     unit(ahead);
     add(in->up, ahead, -dot(in->up, ahead), up);
@@ -278,7 +284,9 @@ static void torso(BodyState* st, const BodySkeleton* s, const BodyIn* in, Work* 
     float off = wrap(aim - in->base - st->chest), free = k_glance * k_deg;
     if (fabsf(off) > free) st->chest += (off - copysignf(free, off)) * part(in->dt, k_follow);
     st->chest = wrap(st->chest + off * part(in->dt, in->speed > 1 ? k_settle * 0.3f : k_settle));
-    float yaw = in->base + st->chest, fwd[3] = {cosf(yaw), sinf(yaw), 0};
+    float yaw = in->base + st->chest, fwd[3] = {cosf(yaw), sinf(yaw), 0}, set[3] = {fwd[0] * in->set_back, fwd[1] * in->set_back, 0.5f * in->set_back};
+    add(head, set, -in->size, head);
+    st->glance = wrap(aim - yaw);
 
     // From the head down to the neck's foot: the neck takes part of the head's turn. How the chest leans depends on where that is, so twice.
     float chest[4], neck1[4], neck2[4], at2[3], at1[3], hip[3] = {0};
@@ -290,6 +298,19 @@ static void torso(BodyState* st, const BodySkeleton* s, const BodyIn* in, Work* 
         qmix(chest, head_q, 0.33f, neck1);
         from_rest(s, B_HEAD, B_NECK2, neck2, k, head, at2);
         from_rest(s, B_NECK2, B_NECK1, neck1, k, at2, at1);
+        if (!pass) {
+            float high = at1[2] / (rest_of(s, B_NECK1)->p[2] * in->size), more = high - st->stand;
+            if (!st->live) st->stand = high > k_fit_least && high < k_fit_most ? high : 1;
+            else if (more > -k_duck) st->stand += more * part(in->dt, more > 0 ? k_fit_up : k_fit_down);
+            if (!st->live) {  // the first time: with the size found just now
+                k = w->body = in->size * fit_of(st->stand);
+                full = s->back * k;
+                add(in->eye, v, -k, head);
+                add(head, set, -in->size, head);
+                from_rest(s, B_HEAD, B_NECK2, neck2, k, head, at2);
+                from_rest(s, B_NECK2, B_NECK1, neck1, k, at2, at1);
+            }
+        }
         float drop = rest_of(s, B_NECK1)->p[2] * k - at1[2], back = clamp(k_squat * (drop - 0.1f * k), 0, k_squat_max * k);
         float stand[3], still[4], d[3];
         yaw_turn(yaw, still);
@@ -417,7 +438,7 @@ static void grip_place(const BodySkeleton* s, const BodyXf* hand, int side, floa
 }
 static void at_ease(const BodySkeleton* s, const Work* w, int side, float k, Goal* g) {  // an arm nobody holds: by the side
     float shoulder[3], down[3] = {0.12f, side ? -0.1f : 0.1f, -1}, along[3], turn[4];
-    from_rest(s, B_SPINE3, B_UPPER + side, w->spine, k, w->spine_at, shoulder);
+    from_rest(s, B_SPINE3, B_UPPER + side, w->spine, w->body, w->spine_at, shoulder);
     rot(w->spine, down, down);
     unit(down);
     add(shoulder, down, 0.94f * (s->upper + s->fore) * k, g->p);
@@ -449,10 +470,10 @@ static void elbow_way(const float chest[4], int side, const float reach[3], floa
 static void arm(BodyState* st, const BodySkeleton* s, Work* w, BodyXf* out, int side, const Goal* g, float k, float dt) {
     float joint[3], v0[3], to[3], shoulder[3], turn[4], clav[4], v[3], a = s->upper * k, b = s->fore * k;
     // The collarbone
-    from_rest(s, B_SPINE3, B_CLAV + side, w->spine, k, w->spine_at, joint);
+    from_rest(s, B_SPINE3, B_CLAV + side, w->spine, w->body, w->spine_at, joint);
     sub(rest_of(s, B_UPPER + side)->p, rest_of(s, B_CLAV + side)->p, v0);
     rot(w->spine, v0, v0);
-    add(joint, v0, k, shoulder);
+    add(joint, v0, w->body, shoulder);
     sub(g->p, shoulder, v);
     float need = len(v) / (a + b);
     sub(g->p, joint, to);
@@ -468,8 +489,8 @@ static void arm(BodyState* st, const BodySkeleton* s, Work* w, BodyXf* out, int 
         }
     }
     qmul(turn, w->spine, clav);
-    place(s, w, out, B_CLAV + side, clav, joint, k);
-    from_rest(s, B_CLAV + side, B_UPPER + side, clav, k, joint, v);
+    place(s, w, out, B_CLAV + side, clav, joint, w->body);
+    from_rest(s, B_CLAV + side, B_UPPER + side, clav, w->body, joint, v);
     sub(v, shoulder, st->clav[side]);
     memcpy(shoulder, v, 12);
 
@@ -666,7 +687,7 @@ static int fill(const BodySkeleton* s, const BodyIn* in, Work* w) {
     memset(w->set, 0, sizeof w->set);
     BodyXf root = {.s = in->size};
     memcpy(root.q, in->turn, sizeof root.q);
-    if (!body_sane(&root) || !finite3(in->eye) || !finite3(in->ahead) || !finite3(in->up) || !isfinite(in->base) || !(in->dt >= 0 && in->dt < 10)) return 0;
+    if (!body_sane(&root) || !finite3(in->eye) || !finite3(in->ahead) || !finite3(in->up) || !isfinite(in->base + in->set_back) || !(in->dt >= 0 && in->dt < 10)) return 0;
     if (!(len(in->ahead) > 0.5f) || !(len(in->up) > 0.5f)) return 0;
     for (int i = 0; i < s->count; i++) {
         const BodyXf* g = in->game && body_sane(&in->game[i]) ? &in->game[i] : &s->rest[i];
@@ -695,11 +716,41 @@ void body_ik_arms(BodyState* st, const BodySkeleton* s, const BodyIn* in, BodyXf
     qinv(rest_of(s, B_SPINE3)->q, back);
     qmul(chest->q, back, w.spine);
     memcpy(w.spine_at, chest->p, 12);
+    w.body = chest->s;
     arms(st, s, in, &w, out, 0);
     // What hangs on an arm goes with it
     uint8_t on[BODY_BONES] = {0};
     for (int i = 0; i < s->count; i++) on[i] = i == s->at[B_CLAV] || i == s->at[B_CLAV + 1] || (s->parent[i] >= 0 && on[s->parent[i]]);
     hang(s, &w, on, out);
+}
+// The gun's own middle is the plane through the right hand's grip, along the barrel and up. The skeleton at rest is its own mirror image, so
+// a hand's turn from rest, seen in the mirror, is the other hand's.
+void body_ik_swap_hands(const BodySkeleton* s, BodyXf* bones) {
+    static const int which[17] = {B_HAND, B_GRIP, B_FINGER, B_FINGER + 1, B_FINGER + 2, B_FINGER + 3, B_FINGER + 4, B_FINGER + 5, B_FINGER + 6, B_FINGER + 7,
+                                  B_FINGER + 8, B_FINGER + 9, B_FINGER + 10, B_FINGER + 11, B_FINGER + 12, B_FINGER + 13, B_FINGER + 14};
+    const BodyXf gun = bones[s->at[B_GRIP + RIGHT]];
+    float back[4];
+    qinv(gun.q, back);
+    for (int n = 0; n < 17; n++) {
+        int at[2] = {s->at[which[n]], s->at[which[n] + (n < 2 ? 1 : 15)]};
+        const BodyXf was[2] = {bones[at[0]], bones[at[1]]};
+        for (int side = 0; side < 2; side++) {
+            const BodyXf* from = &was[!side];
+            float q[4], d[3];
+            qinv(s->rest[at[!side]].q, q);
+            qmul(from->q, q, q);
+            qmul(back, q, q);
+            q[0] = -q[0]; q[2] = -q[2];
+            qmul(gun.q, q, q);
+            qmul(q, s->rest[at[side]].q, bones[at[side]].q);
+            sub(from->p, gun.p, d);
+            rot(back, d, d);
+            d[1] = -d[1];
+            rot(gun.q, d, d);
+            add(gun.p, d, 1, bones[at[side]].p);
+            bones[at[side]].s = from->s;
+        }
+    }
 }
 void body_ik_headless(const BodySkeleton* s, const BodyXf* in, BodyXf* out) {
     if (out != in) memcpy(out, in, (size_t)s->count * sizeof *out);
