@@ -63,6 +63,7 @@ Enter. The game goes there by itself: orbit is only passed on the loading screen
 - Your fireteam comes along, as when the leader launches from orbit, but there is no countdown to warn them. Only the
   fireteam's leader has the list.
 - With a controller only, there is no list: it needs a keyboard.
+- It runs on **This PC** and the **Test server**. On Our servers once somebody has tried it on a shared server and with a fireteam.
 
 Seen in the game on This PC (build 56578, native): patrol in the Cosmodrome, a story mission and two strikes, each straight from the
 Tower. Not tried yet: raids, with a fireteam, and on a shared server. There the matchmaking stays the server's: a strike still waits as

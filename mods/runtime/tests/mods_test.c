@@ -649,6 +649,10 @@ static void tower_travel(void) {
     start(mods_dir, NULL, "this-pc", "");
     snprintf(where, sizeof where, "world");
     CHECK(info("tower-travel").name[0] && !info("tower-travel").on); /* off until switched on */
+    /* not on Our servers yet, switched on or not */
+    CHECK(start(mods_dir, NULL, "our", "tower-travel") == 0);
+    CHECK(start(mods_dir, NULL, "test", "tower-travel") == 1);
+    start(mods_dir, NULL, "this-pc", "");
     frame(0.1);
     CHECK(!press(M) && !count("capture"));
     CHECK(start(mods_dir, NULL, "this-pc", "tower-travel") == 1);

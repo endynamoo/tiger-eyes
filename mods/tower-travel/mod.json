@@ -8,7 +8,7 @@
     "game": "56578",
     "api": 1,
     "main": "main.js",
-    "servers": ["our", "test", "this-pc"],
+    "servers": ["test", "this-pc"],
     "settings": [
         { "key": "open", "type": "key", "label": "Open the list", "default": "m" },
         { "key": "hint", "type": "bool", "label": "Name the key on arrival", "default": true }
