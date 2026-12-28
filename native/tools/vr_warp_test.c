@@ -23,6 +23,11 @@ void d1_body_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const Body
 void d1_body_first(u64 packet, u64 rec) { (void)packet, (void)rec; }
 void d1_body_gun_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const BodyXf* first_nodes) { (void)packet, (void)acc, (void)rec, (void)first, (void)first_nodes; }
 void d1_body_gun_first(u64 packet, u64 rec) { (void)packet, (void)rec; }
+#define dot gun_dot  // (d1vr.c has names of its own)
+#define k_pi gun_pi
+#include "../src/d1vrgun.c"
+#undef dot
+#undef k_pi
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
@@ -44,9 +49,11 @@ int d1_ui_open(void) { return 0; }
 static int g_stick_x = 128;
 void d1_input_get(PadState* out) { memset(out, 0, sizeof *out); out->lx = out->ly = out->ry = 128; out->rx = (u8)g_stick_x; }
 
+int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm)) { (void)va, (void)span, (void)len, (void)cb; return 1; }
+
 static const double k_tick = 1.0 / 30.0;
 static double g_frame = 1.0 / 90.0, g_uneven;  // a frame's time, and how much of it comes and goes
-static const float k_rate = 2.5f;  // the engine's look rate, whatever it is: the look pass divides by it
+static float g_rate = 2.5f;  // the engine's look rate, whatever it is: the look pass divides by it
 static u8 g_cam_mem[CAM_VIS_OFF + CAM_VIS_LEN];
 static struct { float yaw, pitch, pos[3]; } g_game;
 static u32 g_ticks;
@@ -78,15 +85,74 @@ static int headset_now(D1VrHead* out) {  // the pose for the moment a frame is s
 
 // A gun held out to the right of where the player looks
 static int g_armed;
-static const float k_hand_yaw = -0.4f;
+static float g_hand_yaw = -0.4f;
 static int hands_now(D1VrHands* out) {
     memset(out, 0, sizeof *out);
     out->gun = 1;
+    out->kick = 1;
     out->hand[1].placed = g_armed;
-    out->hand[1].aim = (D1VrPose){{0.2f, -0.3f, -0.3f}, {0, sinf(k_hand_yaw / 2), 0, cosf(k_hand_yaw / 2)}};
+    out->hand[1].aim = (D1VrPose){{0.2f, -0.3f, -0.3f}, {0, sinf(g_hand_yaw / 2), 0, cosf(g_hand_yaw / 2)}};
     return g_armed;
 }
 static float g_barrel;  // the way the last tick's shots go, as a yaw in the game
+static D1VrKick g_gun_kick;
+
+// The game's look of player 0, its kicks (0x91B500, 0x900AD0) and the player's own body
+static _Alignas(16) u8 g_look[0x400], g_guardian[0x700];
+static struct { float up, left, hit_up, hit_left; int since; } g_shot;  // this tick's kicks: by the own shot, by a hit; ticks since the last shot
+static float* booked(void) { return (float*)(void*)(g_look + LOOK_BOOKED); }  // down, right
+static void look_kicked(u8* rbp) {
+    float* d = booked();
+    float right = -g_shot.left - g_shot.hit_left, down = -g_shot.up - g_shot.hit_up;
+    if (g_shot.up != 0 || g_shot.left != 0) {
+        d[0] -= g_shot.up;
+        d[1] -= g_shot.left * 0.5f;
+        g_shot.since = 0;
+    } else if (++g_shot.since > 3 && hypotf(d[0], d[1]) > 1e-4f) {  // it hasn't fired for a moment
+        float is = hypotf(d[0], d[1]), keep = fmaxf(0, is - 0.012f) / is;
+        down -= d[0] * (1 - keep);
+        right -= d[1] * (1 - keep);
+        d[0] *= keep;
+        d[1] *= keep;
+    }
+    g_shot.up = g_shot.left = g_shot.hit_up = g_shot.hit_left = 0;
+    float both[2] = {right, down};
+    memcpy(rbp + LU_KICK, both, sizeof both);
+    u64 r[16] = {[11] = (u64)rbp};
+    on_kick(r, NULL);
+    memcpy(both, rbp + LU_KICK, sizeof both);
+    g_game.yaw = wrap(g_game.yaw - both[0]);
+    g_game.pitch -= both[1];
+}
+// At the end of it: a player who pulls against a kick has the less taken back (0x91C6E1)
+static void look_pulled(u8* rbp, float down) {
+    float deltas[8] = {0};
+    deltas[6] = down;
+    u64 rec = (u64)(g_look + 0x20), in = EB + VA_PLAYER0_INPUT, r[16] = {[1] = (u64)deltas, [11] = (u64)rbp};
+    memcpy(rbp - 0x330, &rec, 8);
+    memcpy(rbp - 0x340, &in, 8);
+    on_recoil_offset(r, NULL);
+    float* d = booked();
+    if (fabsf(down) > 1e-4f && fabsf(d[0]) > 1e-4f && (down > 0) != (d[0] > 0)) d[0] = fabsf(down) < fabsf(d[0]) ? d[0] + down : 0;
+}
+static void PS4_SYSV_ABI no_eye(u32 unit, float at[4]) { (void)unit; memset(at, 0, 16); }
+static u8 PS4_SYSV_ABI no_ray(const Ray* q, RayHit* h) { (void)q, (void)h; return 0; }  // a wide open place
+static u32 PS4_SYSV_ABI no_number(u32 n) { return n; }
+static void players_update(void) {
+    static _Alignas(16) u8 frame[0x800];
+    u8* bp = frame + 0x700;
+    memset(frame, 0, sizeof frame);
+    u64 player = (u64)g_guardian;
+    u32 unit = 7;
+    memcpy(g_guardian + PLAYER_UNIT, &unit, 4);
+    memcpy(g_look + LOOK_UNIT, &unit, 4);
+    memcpy(bp + PU_PLAYER, &player, 8);
+    float to[2] = {g_game.yaw, -g_game.pitch};
+    memcpy(bp + PU_ACTION + ACT_YAW, to, sizeof to);
+    u64 r[16] = {[11] = (u64)bp};
+    on_action(r, NULL);
+    g_gun_kick = V.gun.kick;
+}
 
 static void write_camera(void) {
     float cy = cosf(g_game.yaw), sy = sinf(g_game.yaw), cp = cosf(g_game.pitch), sp = sinf(g_game.pitch), fov = 1.2f, fp = 0.9f;
@@ -96,36 +162,57 @@ static void write_camera(void) {
     memcpy(g_cam_mem + CAM_FOV, &fov, 4);
     memcpy(g_cam_mem + CAM_FP_FOV, &fp, 4);
 }
+// A frame drawn in the middle of a tick: 1: the look is taken, 2: the camera is written, too, but the tick isn't announced yet
+static int g_between;
+static void view_between(void);
 // One tick: the look pass on made-up input records, what the engine makes of it, and the camera after it
 static void tick(void) {
     static u64 frame[0x100];
     u8* rbp = (u8*)(frame + 0xF0);
-    float dt = (float)k_tick, rates[2] = {k_rate, k_rate}, axes[6];
+    float dt = (float)k_tick, rates[2] = {g_rate, g_rate}, axes[6];
     memcpy(rbp - 0x2DC, &dt, 4);
     memcpy(rbp - 0x228, rates, 8);
+    u64 look = (u64)g_look;
+    memcpy((u8*)(EB + VA_LOOK_STATE_PTR), &look, 8);
+    float angles[2] = {g_game.yaw, -g_game.pitch};
+    memcpy(g_look + LOOK_YAW_OFFSET, angles, sizeof angles);
     u8* rec = (u8*)(EB + VA_PLAYER0_INPUT);
     memset(rec + 0x2C8, 0, 24);
     u64 r[16] = {[3] = EB + VA_PLAYER0_INPUT, [11] = (u64)rbp};
     on_look(r, NULL);
     memcpy(axes, rec + 0x2C8, sizeof axes);
+    look_kicked(rbp);
     g_game.yaw = wrap(g_game.yaw + axes[0] * rates[0]);
     g_game.pitch -= axes[2] * rates[1];
+    look_pulled(rbp, axes[2] * rates[1]);
     on_restore_look(r, NULL);
+    players_update();
+    if (g_between == 1) view_between();
     // the players' update comes right after the look pass (the game's list of steps, 0x1944380), and asks for the barrel (d1vrgun.c)
     D1VrBarrel gun;
-    if (g_armed && d1_vr_barrel(wrap(g_game.yaw - g_vr_ref), 0, &gun)) g_barrel = atan2f(gun.dir[1], gun.dir[0]);
+    if (g_armed && d1_vr_barrel(d1_vr_facing(wrap(g_game.yaw - g_vr_ref)), (D1VrKick){0, 0}, &gun)) g_barrel = atan2f(gun.dir[1], gun.dir[0]);
     write_camera();
+    if (g_between == 2) view_between();
     g_ticks++;
     queue_dir_run(1, 0, g_ticks);
 }
+static const Pair* view(float alpha);
+static float g_mid_base, g_seen[3];  // the body in the picture drawn in a tick; the way the last picture looks
+static int g_mids;
+static void view_between(void) {
+    const Pair* p = view(1);
+    if (p) g_mid_base = p->base, g_mids++;
+}
 // One frame: the ticks that are due, then the view. The pair the eye was drawn with, or NULL.
 static const Pair* frame(void) {
-    static u8 rec[0x38];
-    rec[REC_LAST] = 1;
     static unsigned n;
     g_time += g_frame * (1 + g_uneven * ((double)((++n * 7u) % 11u) / 5.0 - 1.0));
     while (g_time >= g_next_tick) { tick(); g_next_tick += k_tick; }
-    float alpha = (float)(1.0 - (g_next_tick - g_time) / k_tick);
+    return view((float)(1.0 - (g_next_tick - g_time) / k_tick));
+}
+static const Pair* view(float alpha) {
+    static u8 rec[0x38];
+    rec[REC_LAST] = 1;
     FpFrame fp = {0};
     CamPose live, seen;
     read_cam((u64)g_cam_mem, &live);
@@ -137,6 +224,7 @@ static const Pair* frame(void) {
     tl_out[0] = (u64)seen.pos; tl_out[1] = (u64)seen.fwd; tl_out[2] = (u64)seen.up;
     on_getter_after();
     on_fov_after(&seen.fov);
+    memcpy(g_seen, seen.fwd, sizeof g_seen);
     float* m = (float*)(EB + VA_MAIN_VIEW + VIEW_PROJECTION);
     memset(m, 0, 64);
     m[0] = 1 / tanf(seen.fov / 2);
@@ -153,6 +241,12 @@ static void start(HeadAt head) {
     g_stick_x = 128;
     g_head_at = head;
     g_game.yaw = 1.0f;
+    memset(&G, 0, sizeof G);
+    memset(&K, 0, sizeof K);
+    memset(g_look, 0, sizeof g_look);
+    memset(&g_shot, 0, sizeof g_shot);
+    G.hand = G.help = K.hooked = 1;
+    game.eye = no_eye; game.ray = no_ray; game.entity = game.body = no_number;
     g_game.pos[2] = 1.7f;
     g_next_tick = g_time + k_tick * 0.5;
     write_camera();
@@ -242,7 +336,7 @@ static float shot_beside(void) {
     u32 ticks = g_ticks;
     for (int f = 0; f < 720; f++) {
         const Pair* p = frame();
-        if (g_ticks != ticks) worst = fmaxf(worst, fabsf(wrap(g_barrel - k_hand_yaw - p->base)));
+        if (g_ticks != ticks) worst = fmaxf(worst, fabsf(wrap(g_barrel - g_hand_yaw - p->base)));
         ticks = g_ticks;
     }
     g_armed = 0;
@@ -283,6 +377,147 @@ static float sway_seen(void) {
     return hi - lo;
 }
 
+// ---- nothing but the player turns the world ----
+static float g_hand_yaw;
+static void head_and_hand(double t, float* y, float* p, float pos[3]) {
+    look_around(t, y, p, pos);
+    g_hand_yaw = -0.4f + 0.3f * sinf((float)(t - g_t0) * 3.1f);
+}
+static void nearly_still(double t, float* y, float* p, float pos[3]) {
+    double s = t - g_t0;
+    *y = (float)(0.06 * sin(s * 0.9) + 0.0009 * sin(s * 50) + 0.0004 * sin(s * 83));  // 3 degrees a second, and a tremor of a twentieth
+    *p = (float)(0.03 * sin(s * 0.7));
+    pos[0] = pos[1] = pos[2] = 0;
+    g_hand_yaw = -0.4f + 0.02f * (float)sin(s * 40);
+}
+enum { NO_KICK, ONE_SHOT, AUTOMATIC, HITS, ALL_OF_IT, KICKS, RUN = 700 };
+// The world's yaw and the picture's direction in each frame of a run. most: the gun's farthest kick, up and left; rest: what is left of it a
+// moment after the game has taken its own part back
+static void run_with(int kick, int stick, HeadAt head, float base[RUN], float seen[RUN][3], float most[2], float* rest) {
+    set_env("D1_VR_SNAP", stick == 2 ? "30" : "");
+    g_t0 = g_time = 200;  // the same moments in every run
+    g_armed = 1;
+    start(head);
+    most[0] = most[1] = *rest = 0;
+    int quiet = 0;
+    for (int f = 0; f < RUN; f++) {
+        int on = f >= 100 && f < 400;
+        if (on && (kick == ONE_SHOT ? f == 100 : (kick == AUTOMATIC || kick == ALL_OF_IT) && f % 9 == 0)) g_shot.up = 0.03f, g_shot.left = f % 27 ? -0.02f : 0.01f;
+        if (on && (kick == HITS || kick == ALL_OF_IT) && f % 40 == 0) g_shot.hit_up = -0.04f, g_shot.hit_left = 0.05f;
+        g_stick_x = f > 200 && f < 260 ? stick ? 255 : 128 : f > 300 && f < 310 && stick ? 0 : 128;
+        const Pair* p = frame();
+        assert(p);
+        base[f] = p->base;
+        memcpy(seen[f], g_seen, sizeof g_seen);
+        most[0] = fmaxf(most[0], fabsf(g_gun_kick.up));
+        most[1] = fmaxf(most[1], fabsf(g_gun_kick.left));
+        float* d = booked();
+        quiet = f >= 400 && hypotf(d[0], d[1]) <= 1e-4f ? quiet + 1 : 0;
+        if (quiet > 40) *rest = fmaxf(*rest, hypotf(g_gun_kick.up, g_gun_kick.left));
+    }
+    assert(quiet > 40 || kick == NO_KICK);
+    g_armed = 0;
+    set_env("D1_VR_SNAP", "");
+}
+static void kicks_and_flinches(int measure) {
+    static const char* const what[KICKS] = {"", "one shot", "automatic fire", "being hit", "all of it"};
+    static float base[2][RUN], seen[2][RUN][3];
+    for (int head = 0; head < 2; head++)
+        for (int stick = 0; stick < 3; stick++) {
+            float most[2], rest;
+            run_with(NO_KICK, stick, head ? head_and_hand : still, base[0], seen[0], most, &rest);
+            assert(measure || (most[0] == 0 && most[1] == 0));
+            for (int kick = ONE_SHOT; kick < KICKS; kick++) {
+                run_with(kick, stick, head ? head_and_hand : still, base[1], seen[1], most, &rest);
+                float turned = 0, looks = 0;
+                for (int f = 0; f < RUN; f++) {
+                    float d = 0;
+                    for (int i = 0; i < 3; i++) d += (seen[1][f][i] - seen[0][f][i]) * (seen[1][f][i] - seen[0][f][i]);
+                    turned = fmaxf(turned, fabsf(wrap(base[1][f] - base[0][f])));
+                    looks = fmaxf(looks, sqrtf(d));
+                }
+                float off = deg(wrap(g_game.yaw - V.body.yaw - g_vr_ref));  // and the game's own look, at the end
+                printf("%s, head and hand %s, %s: the world turned by %.4f deg, the view by %.4f; the gun was kicked %.1f up, %.1f sideways, %.3f left of it; the game's look is %.3f off\n", what[kick],
+                       head ? "moving" : "still", stick == 2 ? "turning in steps" : stick ? "turning" : "not turning", deg(turned), deg(looks), deg(most[0]), deg(most[1]), deg(rest), off);
+                assert(measure || (deg(turned) < 0.005f && deg(looks) < 0.005f && deg(rest) < 0.01f && deg(hypotf(most[0], most[1])) > 1 && fabsf(off) < 0.2f));
+            }
+        }
+}
+// The head nearly still and trembling a little, as a head does: the world must not. Frames are drawn in the middle of a tick, too.
+static void trembling(int measure) {
+    for (int b = 0; b < 3; b++) {
+        g_t0 = g_time;
+        g_between = 0;
+        g_armed = 1;
+        start(nearly_still);
+        g_between = b;
+        float base = 0, worst = 0, sum = 0, last = 0;
+        int n = 0;
+        for (int f = 0; f < 900; f++) {
+            g_mids = 0;
+            const Pair* p = frame();
+            float at[2] = {g_mid_base, p->base};
+            for (int i = g_mids ? 0 : 1; i < 2; i++) {
+                if (!n++) base = last = at[i];
+                worst = fmaxf(worst, fabsf(deg(wrap(at[i] - base))));
+                sum += deg(wrap(at[i] - last)) * deg(wrap(at[i] - last));
+                last = at[i];
+            }
+        }
+        printf("head and hand trembling, a frame drawn %s: the world turned by up to %.4f deg, in steps of %.4f deg (rms)\n",
+               b == 0 ? "between the ticks" : b == 1 ? "in a tick, the look taken" : "in a tick, the camera written", worst, sqrtf(sum / (float)n));
+        assert(measure || worst < 0.005f);
+    }
+    g_between = g_armed = 0;
+}
+// Put elsewhere, facing another way (a portal, a scripted turn): the player faces that way, too, and soon
+static void put_elsewhere(int measure) {
+    start(still);
+    float base = frame()->base;
+    g_game.yaw = wrap(g_game.yaw + 1.5f);
+    int f = 0;
+    while (f < 60 && fabsf(wrap(frame()->base - base - 1.5f)) > 0.01f) f++;
+    printf("put elsewhere, 86 deg round: the world follows after %d frames\n", f);
+    assert(measure || f < 30);
+    // pulled round by something in the game (a lunge at an enemy): not the player's doing. The game's look comes back to them
+    start(still);
+    base = frame()->base;
+    g_game.yaw = wrap(g_game.yaw + 0.15f);
+    float turned = 0;
+    for (f = 0; f < 90; f++) turned = fmaxf(turned, fabsf(deg(wrap(frame()->base - base))));
+    float off = deg(wrap(g_game.yaw - V.body.yaw - g_vr_ref));
+    printf("pulled round by 8.6 deg: the world turned by %.4f deg, a second later the game's look is %.3f deg off\n", turned, off);
+    assert(measure || (turned < 0.005f && fabsf(off) < 0.05f));
+    // on a vehicle the player turns with it
+    start(still);
+    base = frame()->base;
+    float worst = 0, way = 0;
+    for (f = 0; f < 90; f++) {
+        atomic_store(&g_vehicle_ctx, 2);
+        atomic_store(&g_vehicle_ctx_ms, now_ms());
+        u32 ticks = g_ticks;
+        g_game.yaw = wrap(g_game.yaw + 0.01f);
+        way += 0.01f;
+        const Pair* p = frame();
+        if (g_ticks != ticks) worst = fmaxf(worst, fabsf(wrap(p->base - base - way)));
+    }
+    atomic_store(&g_vehicle_ctx, 0);
+    printf("on a vehicle that turns by 52 deg: the world stays behind it by up to %.1f deg\n", deg(worst));
+    assert(measure || deg(worst) < 3);
+    // the game takes no turns (a stun): then the stick doesn't turn the picture either
+    start(still);
+    base = frame()->base;
+    g_rate = 0;
+    g_stick_x = 255;
+    turned = 0;
+    for (f = 0; f < 90; f++) {
+        if (f == 45) g_stick_x = 128, g_rate = 2.5f;
+        turned = fmaxf(turned, fabsf(deg(wrap(frame()->base - base))));
+    }
+    printf("the stick held while the game takes no turns: the world turned by %.4f deg\n", turned);
+    assert(measure || turned < 0.005f);
+}
+
 static int g_measure;
 static void run(void) {
     int measure = g_measure;
@@ -314,6 +549,10 @@ static void run(void) {
     float seen = sway_seen();
     printf("swaying 20 cm, a metre from where the play space began: the picture's eye moved %.1f cm\n", seen * 100);
     assert(measure || fabsf(seen - 0.2f) < 0.005f);
+    kicks_and_flinches(measure);
+    g_hand_yaw = -0.4f;
+    trembling(measure);
+    put_elsewhere(measure);
 }
 
 int main(int argc, char** argv) {

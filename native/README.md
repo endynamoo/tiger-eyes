@@ -541,6 +541,8 @@ In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand w
   the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
   view and says nothing about the gun.
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
+- Only the player turns the world: with the head, the stick or the mouse. A shot's kick and being hit move the gun and the next shot, never the
+  view, and all of it goes back: with the weapon's own recovery at the latest. (The game itself takes back only half of a kick to the side.)
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
 - The body under the headset is the Guardian's own, in the armour it wears. Tried on a Quest 3 as a Titan. The head is where the
   player's is, the chest turns after head and hands, the legs walk as the game has them walk. The gun and the fingers around it
