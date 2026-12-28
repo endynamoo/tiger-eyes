@@ -19,6 +19,9 @@ typedef struct {
 void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2], float* l1, float* r1, float* l2, float* r2, D1VrCarried* out);
 void d1_vr_carry_rest(void);       // the controllers are off, or the headset's own menu has them: nothing is asked of the game
 void d1_vr_carry_recentred(void);  // the room was moved: the player's body is found anew
+// Any thread's: the grips are the weapon's alone now, and the pad has its second layout (d1vrpad.h): D1_VR_LAYOUT=hands, the default, while a
+// Guardian with a gun is seen from their own eyes and that gun can be read from the game. on_foot: as it was there last, also in a menu.
+int d1_vr_carry_layout(int on_foot);
 int d1_vr_carry_aim(s64 time, D1VrPose* aim);  // where the gun points at that moment (hands[0].time's clock). 0: not known here
 
 // What the hands have to do with, as plain marks: no picture of the game's is used.

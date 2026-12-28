@@ -5,9 +5,11 @@
 // Settings: D1_VR_CARRY=0 turns all of it off; D1_VR_HOLSTERS, D1_VR_RELOAD, D1_VR_TWO_HANDS and D1_VR_SIGHTS=0 one part each;
 // D1_VR_HEIGHT is the player's, cm. Every number of d1carry.h is a word in a text file, D1_VR_CARRY_WORDS or vr-hands.txt beside
 // settings.ini, which is read again whenever it changes, while the game runs. The file has the last word.
+// D1_VR_LAYOUT: whose the grips are, hands or buttons.
 #include "d1vrcarry.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,7 @@
 enum { PAST = 8, WORDS_MOST = 16384, LOG_MOST = 600 };
 #define GAP 0.1            // s between two frames after which the last ones say nothing about the next
 #define AWAY_AFTER 1000    // ms without a first-person picture (a hitch, a cut) before the hands are out of play
+#define UNREAD_AFTER 5000  // ms of play in which the weapon can't be read before the hands do without that
 
 static struct {
     int on, left, all;                  // all: D1_VR_CARRY_LOG=1, every event is logged
@@ -35,10 +38,14 @@ static struct {
     struct { s64 time; D1VrPose aim; } past[PAST];  // the gun's, newest first
     int npast, had;                     // how many; the hand it was in
     int read_once, said_unread;         // the game's weapon could be read before
+    int hands, said_hands;              // D1_VR_LAYOUT is hands
+    u64 read_ms;                        // when it was read last
     u64 unread_ms;                      // the first frame of play in which it could not
     int lines;
     const char* why;
 } C;
+static atomic_int g_layout, g_on_foot;  // C's one part for other threads: the hands layout, now and on foot
+int d1_vr_carry_layout(int on_foot) { return atomic_load_explicit(on_foot ? &g_on_foot : &g_layout, memory_order_relaxed); }
 
 static u64 carry_ms(void) {
     struct timespec t;
@@ -83,6 +90,8 @@ static float part(const char* name) {
 void d1_vr_carry_start(int left) {
     d1_carry_free(C.carry);
     memset(&C, 0, sizeof C);
+    atomic_store(&g_layout, 0);
+    atomic_store(&g_on_foot, 0);
     if (!d1_vr_wanted()) return;
     if (!part("D1_VR_CARRY")) { d1_log("[carry] D1_VR_CARRY=0: weapons are drawn, held and loaded with the buttons"); return; }
     C.left = left;
@@ -99,6 +108,10 @@ void d1_vr_carry_start(int left) {
     C.given.sights = by_hand ? part("D1_VR_SIGHTS") : 0;
     C.given.height = d1_vr_env("D1_VR_HEIGHT", 175, 100, 230);
     C.words = C.given;
+    const char* layout = getenv("D1_VR_LAYOUT");
+    int buttons = layout && !strcmp(layout, "buttons");
+    if (layout && *layout && !buttons && strcmp(layout, "hands")) d1_log("[carry] D1_VR_LAYOUT=%s is neither hands nor buttons: using hands", layout);
+    C.hands = by_hand && !buttons;
     if (file && *file) snprintf(C.file, sizeof C.file, "%s", file);
     else if (g_userdir) snprintf(C.file, sizeof C.file, "%s/vr-hands.txt", g_userdir);
 #define SAY(x) (C.given.x ? "on" : "off")
@@ -163,12 +176,20 @@ static int mode_now(const D1VrHead* head) {
 // The weapon in the hands. If it can never be read, there is one all the same: enough for two hands and the sights, which only need the hands,
 // and nothing that holsters or magazines would believe.
 static void weapon_now(D1CarryGame* g, int play, u64 now) {
-    if (d1_carry_game(g)) { C.read_once = 1; return; }
+    if (d1_carry_game(g)) { C.read_once = 1; C.read_ms = now; return; }
     if (C.read_once || !play) return;
     if (!C.unread_ms) C.unread_ms = now;
-    if (now - C.unread_ms < 5000) return;
+    if (now - C.unread_ms < UNREAD_AFTER) return;
     if (!C.said_unread++) d1_log("[carry] the weapon can't be read from the game: two hands and sights work, holsters and magazines don't");
     *g = (D1CarryGame){.known = 1, .slot = D1C_SUPER, .next = D1C_SUPER, .weapon = 1, .kind = D1C_AUTO};
+}
+// Whose are the grips? In menus, on vehicles, with a sword and out of first person the game's own; a hitch in the picture changes nothing.
+static void layout_now(u64 now) {
+    int foot = !d1_ui_over_world() && !d1_mouse_in_vehicle() && !d1_mouse_in_sword() && C.played_ms && now - C.played_ms < AWAY_AFTER;
+    int on = foot && C.hands && C.read_ms && now - C.read_ms < UNREAD_AFTER;
+    if (on && !C.said_hands++) d1_log("[carry] the grips hold things now: grenade on the other hand's trigger, melee on the turning stick pushed down, both together the super");
+    atomic_store_explicit(&g_layout, on, memory_order_relaxed);
+    if (foot) atomic_store_explicit(&g_on_foot, on, memory_order_relaxed);
 }
 void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2], float* l1, float* r1, float* l2, float* r2, D1VrCarried* out) {
     memset(out, 0, sizeof *out);
@@ -187,6 +208,7 @@ void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2],
         in->hand[h] = (D1CarryHand){.grip = a->grip, .aim = a->aim, .placed = a->placed, .seen = a->seen, .on = on[h], .squeeze = a->squeeze, .trigger = a->trigger};
     }
     weapon_now(&in->game, in->mode == D1C_PLAY, now);
+    layout_now(now);
     D1CarryOut* o = &C.out;
     d1_carry_step(C.carry, &C.words, in, o);
     d1_carry_game_ask(o);
@@ -212,6 +234,13 @@ void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2],
         remember(hands[0].time, &aim, o->gun);
     } else {
         C.npast = 0;
+    }
+    for (int h = 0; h < 2; h++) {
+        D1VrHand *a = &hands[0].hand[h], *b = &hands[1].hand[h];
+        a->holds = h == o->gun ? D1VR_GUN : o->two ? D1VR_GUN_TOO : o->mag.stage != D1C_MAG_NONE && !o->mag.own && o->mag.hand == h ? D1VR_MAGAZINE : D1VR_EMPTY;
+        b->holds = a->holds;
+        if (a->placed) a->shown = o->hand[h];
+        for (int i = 0; i < 3; i++) b->shown.pos[i] = b->grip.pos[i] + (a->shown.pos[i] - a->grip.pos[i]);
     }
     for (int k = 0; k < 2; k++) {
         hands[k].gun = o->gun;

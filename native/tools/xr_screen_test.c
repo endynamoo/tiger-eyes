@@ -128,6 +128,7 @@ void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2],
     g_with_head = head != NULL;
 }
 void d1_vr_carry_rest(void) {}
+int d1_vr_carry_layout(int on_foot) { (void)on_foot; return 0; }
 void d1_vr_carry_recentred(void) { g_recentred++; }
 int d1_vr_carry_aim(s64 time, D1VrPose* aim) { (void)time, (void)aim; return 0; }
 int d1_vr_carry_marks(const D1VrHead* head, D1VrCarryMark out[D1VC_MARKS]) { assert(head); memcpy(out, g_hint, sizeof g_hint); return g_hints; }

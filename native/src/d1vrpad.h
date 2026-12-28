@@ -10,6 +10,11 @@
 // down before the chord keeps its own meaning. So neither ever does both.
 //
 // Not on the menu button: a long press of that is Virtual Desktop's own, which takes the button away after 1.2 s.
+//
+// In a Guardian's own eyes, with the gun in the hand, the grips are for holding things (d1carry.c) and press nothing. That is the second
+// layout, `hands`: the other hand's trigger is the grenade, the turning stick pushed down the melee, both at once the super, and
+// the same stick held up aims for as long as the gun isn't raised to the eye. All the rest is the same. d1vrcarry.c says when it is in force;
+// menus, vehicles and everything seen from outside have the first one. What is held while they change means nothing until it is let go.
 #pragma once
 #include <math.h>
 #include <string.h>
@@ -29,6 +34,7 @@ enum { D1VP_RECENTER_MS = 800, D1VP_TAP_MS = 500, D1VP_PULSE_MS = 100, D1VP_CHOR
 typedef struct {
     float lx, ly, rx, ry, l2, r2, l1, r1;
     u8 a, b, x, y, menu, l3, r3;
+    u8 hands;  // the second layout is in force
 } D1VrControls;
 
 typedef struct {
@@ -40,8 +46,19 @@ typedef struct {
     u64 r3_at, menu_at;   // when they went down; 0: up
     u8 chorded, turned, spent;  // this stick click: was part of a chord; the stick it is on was pushed; has recentred
     u64 dir_until, r3_until, options_until;  // pressed at least, or only, until then
+    // the second layout
+    u8 hands;             // it was in force
+    u8 stale;             // held since the first one took over again: 1 the trigger, 2 and 4 the grips
+    u8 lever;             // the turning stick: D1VP_MID, TURN, UP or DOWN
+    u8 act[2];            // the grenade and the melee: D1VP_NOT, WAIT, ON, BOTH or SPENT
+    u64 act_at[2], from[2], until[2], both_until;  // since when; a tap's own press; the super's
 } D1VrPad;
 enum { D1VP_FREE, D1VP_OWN, D1VP_CHORD };
+enum { D1VP_MID, D1VP_TURN, D1VP_LEVER_UP, D1VP_LEVER_DOWN };
+enum { D1VP_NOT, D1VP_WAIT, D1VP_ON, D1VP_BOTH, D1VP_SPENT };
+// The first of grenade and melee waits this long for the other: together they are the super, and neither is thrown away for it. A tap that
+// ends sooner counts when it ends. (Ours, not the game's: what it forgives itself isn't known.)
+enum { D1VP_SUPER_MS = 100 };
 
 static inline PadState d1vp_rest(void) { return (PadState){0, 0x80, 0x80, 0x80, 0x80, 0, 0}; }
 static inline void d1vp_reset(D1VrPad* p) { memset(p, 0, sizeof *p); p->wait = 1; }
@@ -64,18 +81,80 @@ static inline u8 d1vp_trigger(float v) {
 static inline u8 d1vp_grip(u8 was, float v) { return v >= (was ? 0.4f : 0.6f); }  // more than a hand that just holds it
 static inline u8 d1vp_owner(u8 was, int down, int layer) { return !down ? D1VP_FREE : was ? was : layer ? D1VP_CHORD : D1VP_OWN; }
 
+// The turning stick in the second layout. A push up or down is one that comes from the middle, goes far and stays clear of the sides: a
+// turn never becomes one, however the thumb slides, before the stick was back in the middle. While it is one, nothing turns.
+static inline void d1vp_lever(D1VrPad* p, float x, float y, int clicked) {
+    if (fabsf(x) < 0.35f && fabsf(y) < 0.35f) p->lever = D1VP_MID;
+    else if (p->lever == D1VP_MID && (clicked || fabsf(x) > 0.42f)) p->lever = D1VP_TURN;
+    else if (p->lever == D1VP_MID && fabsf(y) >= 0.75f) p->lever = y > 0 ? D1VP_LEVER_UP : D1VP_LEVER_DOWN;
+    else if ((p->lever == D1VP_LEVER_UP && y < 0.5f) || (p->lever == D1VP_LEVER_DOWN && y > -0.5f)) p->lever = D1VP_TURN;
+}
+// Grenade (0) and melee (1), as L1 and R1. Both within SUPER_MS: both are pressed in the same moment. One after the other: never both at
+// once, or the game would take that for the super: the first one's press ends when the second's begins.
+static inline u32 d1vp_acts(D1VrPad* p, const int on[2], u64 now) {
+    for (int i = 0; i < 2; i++) {
+        if (on[i]) {
+            if (p->act[i] == D1VP_NOT) p->act[i] = D1VP_WAIT, p->act_at[i] = now;
+            continue;
+        }
+        if (p->act[i] == D1VP_WAIT) {  // a tap
+            p->from[i] = now > p->until[1 - i] ? now : p->until[1 - i];
+            p->until[i] = p->from[i] + D1VP_PULSE_MS;
+            if (p->act[1 - i] == D1VP_ON) p->act[1 - i] = D1VP_SPENT;
+        }
+        if (p->act[i] == D1VP_BOTH) p->act[1 - i] = D1VP_SPENT;
+        p->act[i] = D1VP_NOT;
+    }
+    if (p->act[0] == D1VP_WAIT && p->act[1] == D1VP_WAIT) {
+        p->act[0] = p->act[1] = D1VP_BOTH;
+        p->both_until = now + D1VP_PULSE_MS;
+        p->until[0] = p->until[1] = 0;
+    }
+    for (int i = 0; i < 2; i++)
+        if (p->act[i] == D1VP_WAIT && now - p->act_at[i] >= D1VP_SUPER_MS && now >= p->until[1 - i]) {
+            p->act[i] = D1VP_ON;
+            if (p->act[1 - i] == D1VP_ON) p->act[1 - i] = D1VP_SPENT;
+        }
+    if (p->act[0] == D1VP_BOTH || now < p->both_until) return D1VP_L1 | D1VP_R1;
+    u32 out = 0;
+    for (int i = 0; i < 2; i++)
+        if (p->act[i] == D1VP_ON || (now >= p->from[i] && now < p->until[i])) out |= i ? D1VP_R1 : D1VP_L1;
+    return out;
+}
+
 // One look at the controllers. now: ms, never 0. 1: recentre the view.
 static inline int d1vp_step(D1VrPad* p, const D1VrControls* in, u64 now, PadState* out) {
     D1VrControls h = *in;
     int recenter = 0;
     for (int i = 0; i < 2; i++) p->grip[i] = d1vp_grip(p->grip[i], i ? h.r1 : h.l1);
     if (p->wait) {
-        if (h.a | h.b | h.x | h.y | h.menu | h.l3 | h.r3 | p->grip[0] | p->grip[1] || h.l2 > 0.3f || h.r2 > 0.3f) {
+        if (h.a | h.b | h.x | h.y | h.menu | h.l3 | h.r3 | (!h.hands && (p->grip[0] | p->grip[1])) || h.l2 > 0.3f || h.r2 > 0.3f) {
             h.a = h.b = h.x = h.y = h.menu = h.l3 = h.r3 = p->grip[0] = p->grip[1] = 0;
             h.l2 = h.r2 = 0;
         } else {
             p->wait = 0;
         }
+    }
+    if (h.hands != p->hands) {
+        // (what the first layout has down is let go by itself: none of it is asked for any more)
+        if (h.hands) p->act[0] = h.l2 >= 0.3f ? D1VP_SPENT : D1VP_NOT, p->act[1] = D1VP_NOT, p->lever = D1VP_TURN;
+        else p->stale = (u8)((h.l2 >= 0.1f) | p->grip[0] << 1 | p->grip[1] << 2);
+        p->until[0] = p->until[1] = p->both_until = 0;
+        p->hands = h.hands;
+    }
+    u32 acts = 0;
+    int up = 0;
+    if (h.hands) {
+        d1vp_lever(p, h.rx, h.ry, h.r3);
+        int on[2] = {h.l2 >= (p->act[0] ? 0.3f : 0.5f), p->lever == D1VP_LEVER_DOWN};
+        acts = d1vp_acts(p, on, now);
+        up = p->lever == D1VP_LEVER_UP;
+        if (p->lever >= D1VP_LEVER_UP) h.rx = 0;
+        h.ry = h.l2 = 0;
+        p->stale = 0;
+    } else if (p->stale) {
+        p->stale &= (u8)((h.l2 >= 0.1f) | p->grip[0] << 1 | p->grip[1] << 2);
+        if (p->stale & 1) h.l2 = 0;
     }
     float pushed = d1vp_stick(&h.lx, &h.ly), turning = d1vp_stick(&h.rx, &h.ry);
 
@@ -118,9 +197,10 @@ static inline int d1vp_step(D1VrPad* p, const D1VrControls* in, u64 now, PadStat
     if (p->stick == D1VP_OWN) { out->lx = d1vp_axis(h.lx); out->ly = d1vp_axis(-h.ly); }
     out->rx = d1vp_axis(h.rx);
     out->ry = d1vp_axis(-h.ry);
-    out->l2 = d1vp_trigger(h.l2);
+    out->l2 = up ? 255 : d1vp_trigger(h.l2);
     out->r2 = d1vp_trigger(h.r2);
-    out->buttons = (out->l2 >= 128 ? D1VP_L2 : 0) | (out->r2 >= 128 ? D1VP_R2 : 0) | (p->grip[0] ? D1VP_L1 : 0) | (p->grip[1] ? D1VP_R1 : 0) |
+    if (!h.hands) acts = (p->grip[0] && !(p->stale & 2) ? D1VP_L1 : 0) | (p->grip[1] && !(p->stale & 4) ? D1VP_R1 : 0);
+    out->buttons = (out->l2 >= 128 ? D1VP_L2 : 0) | (out->r2 >= 128 ? D1VP_R2 : 0) | acts |
                    (h.a ? D1VP_CROSS : 0) | (h.b ? D1VP_CIRCLE : 0) | (h.l3 ? D1VP_L3 : 0) | p->dir |
                    (p->x == D1VP_OWN ? D1VP_SQUARE : p->x == D1VP_CHORD ? D1VP_TOUCHPAD : 0) |
                    (p->y == D1VP_OWN ? D1VP_TRIANGLE : p->y == D1VP_CHORD ? D1VP_R3 : 0) |

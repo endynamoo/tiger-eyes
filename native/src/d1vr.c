@@ -60,6 +60,7 @@ typedef struct {
     float kick;
     int both;             // one frame for both eyes; mid: the edges it was drawn with, depth: how its matrices make depth
     float mid[4], depth[2][2];
+    float barrel[3];      // armed: the way the model's barrel points, camera axes
     float palm[3], held[3];  // armed: the hand's place, OpenXR's axes; the point of the model that goes there, from the eye, camera axes, metres
     u64 ns;
 } Pair;
@@ -87,7 +88,7 @@ static struct {
     float kick_shown;
     struct { u32 slot, nodes; float pos[3]; } part[8];
     int nparts, parts_said;
-    struct { u32 slot, nodes; float at[3]; u64 ns; } weapon;  // its first bone, from the eye, camera axes, game units; ns 0: not seen yet
+    struct { u32 slot, nodes; float at[3], dir[3]; u64 ns; } weapon;  // its first bone, from the eye, camera axes, game units, and the way its barrel points; ns 0: not seen yet
     int have_knobs, own_edges;
     int cut_said;
     u32 flat;             // frames since the last one drawn from the head
@@ -396,15 +397,24 @@ int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* s
     return 1;
 }
 // Under g_m. Is this part the weapon, and where is it? The game's animation moves it (sights up, a reload, running): that is taken out, for the
-// gun has to stay in the hand, but not at once, so a kick is still seen.
-static void weapon_at(u32 slot, u32 nodes, const float bone[3]) {
+// gun has to stay in the hand, but not at once, so a kick is still seen. The same for the barrel, the bone's x axis: at rest the game
+// holds it up to 8 degrees off straight ahead, and it has to point where the shots go. Turned further than 30 it is a reload or a swap: left as it is.
+static void weapon_at(u32 slot, u32 nodes, const float bone[3], const float ahead[3]) {
     float k = 1 / knob(SCALE), a = bone[0] * k, l = bone[1] * k, u = bone[2] * k;
     if (!(a > -0.3f && a < 1.3f && fabsf(l) < 0.7f && u > -1.0f && u < 0.4f)) return;  // the arms, or put away
     u64 now = vr_now(), since = now - V.weapon.ns;
     int same = V.weapon.ns && V.weapon.slot == slot && V.weapon.nodes == nodes;
     if (!same && V.weapon.ns && since < 200000000ull) return;  // one at a time: the next when this one is gone
     float to = same && since < 500000000ull ? 1 - expf(-(float)since * 1e-9f / 0.08f) : 1.0f;
-    for (int i = 0; i < 3; i++) V.weapon.at[i] += (bone[i] - V.weapon.at[i]) * to;
+    static const float straight[3] = {1, 0, 0};
+    const float* dir = ahead[0] > 0.866f && fabsf(ahead[0] * ahead[0] + ahead[1] * ahead[1] + ahead[2] * ahead[2] - 1) < 0.01f ? ahead : straight;
+    float len = 0;
+    for (int i = 0; i < 3; i++) {
+        V.weapon.at[i] += (bone[i] - V.weapon.at[i]) * to;
+        V.weapon.dir[i] += (dir[i] - V.weapon.dir[i]) * to;
+        len += V.weapon.dir[i] * V.weapon.dir[i];
+    }
+    for (int i = 0; i < 3; i++) V.weapon.dir[i] /= sqrtf(len);  // (both within 30 degrees of straight ahead: never 0)
     V.weapon.slot = slot;
     V.weapon.nodes = nodes;
     V.weapon.ns = now;
@@ -413,7 +423,7 @@ int d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3], const float bone[3],
     if (!d1_vr_on()) return 0;
     int say = 0, fresh = 0;
     pthread_mutex_lock(&g_m);
-    weapon_at(slot, nodes, bone);
+    weapon_at(slot, nodes, bone, ahead);
     int i = 0;
     while (i < V.nparts && (V.part[i].slot != slot || V.part[i].nodes != nodes)) i++;
     float moved = 0;
@@ -492,7 +502,10 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
             static const float guess[3] = {0.32f, -0.13f, -0.14f};  // of a gun at the hip, until its bone has been seen
             p->hand = hand.aim;
             memcpy(p->palm, hand.grip.pos, sizeof p->palm);
-            for (int i = 0; i < 3; i++) p->held[i] = knob(GUN_AHEAD + i) + (V.weapon.ns ? V.weapon.at[i] / knob(SCALE) : guess[i]);
+            for (int i = 0; i < 3; i++) {
+                p->held[i] = knob(GUN_AHEAD + i) + (V.weapon.ns ? V.weapon.at[i] / knob(SCALE) : guess[i]);
+                p->barrel[i] = V.weapon.ns ? V.weapon.dir[i] : i == 0;
+            }
         }
         const Pair* last = &V.pair[(V.id - 1) % PAIRS];  // the simulation says how far it kicked, 30 times a second: shown evenly
         float dt = last->id == V.id - 1 ? (float)(now - last->ns) * 1e-9f : 1.0f;
@@ -526,6 +539,16 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
     if (p->armed) {  // the model lies in the hand: turned as the gun is, and moved so that the weapon's bone is where the palm is
         const float *f = aim->fwd, *u = aim->up;
         gun_axes(p->hand.q, p->base, p->kick, aim->fwd, aim->up);
+        {  // the shortest turn that brings the model's barrel straight ahead, before the hand's own
+            const float *b = p->barrel, k = b[1] / (1 + b[0]);
+            float s[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]}, fwd[3], up[3];
+            for (int i = 0; i < 3; i++) {
+                fwd[i] = f[i] * b[0] - s[i] * b[1] - u[i] * b[2];
+                up[i] = f[i] * b[2] - s[i] * k * b[2] + u[i] * (b[0] + k * b[1]);
+            }
+            memcpy(aim->fwd, fwd, sizeof fwd);
+            memcpy(aim->up, up, sizeof up);
+        }
         float left[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]}, held[3];
         for (int i = 0; i < 3; i++) d[i] = p->palm[i] - mid.pos[i];
         to_game(d, p->base, held);

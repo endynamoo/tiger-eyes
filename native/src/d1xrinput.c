@@ -133,6 +133,7 @@ int d1_xrin_hands(D1VrHands* out) {
         if (!h[0].hand[i].placed || !h[1].hand[i].placed) continue;
         d1_vr_between(&h[0].hand[i].grip, &h[1].hand[i].grip, t, &out->hand[i].grip);
         d1_vr_between(&h[0].hand[i].aim, &h[1].hand[i].aim, t, &out->hand[i].aim);
+        d1_vr_between(&h[0].hand[i].shown, &h[1].hand[i].shown, t, &out->hand[i].shown);
     }
     return 1;
 }
@@ -203,7 +204,7 @@ static void set_control(D1VrControls* h, int a, float x, float y) {  // what an 
     }
 }
 enum { SHOWN = 23 };  // the bits of PadState.buttons, and the two sticks
-static struct { pthread_mutex_t m; int known, kind; char name[KINDS][SHOWN][D1_XRIN_NAME]; } shown = {.m = PTHREAD_MUTEX_INITIALIZER};
+static struct { pthread_mutex_t m; int known, kind; char name[2][KINDS][SHOWN][D1_XRIN_NAME]; } shown = {.m = PTHREAD_MUTEX_INITIALIZER};
 
 static u32 gives(D1VrPad* p, const D1VrControls* h, u64 now) {
     PadState s;
@@ -226,7 +227,7 @@ static int part_name(int a, int kind, int left, char way, char* out, size_t n) {
     }
     return 0;
 }
-static void learn_kind(const D1VrPad* like, int kind, int left, char name[SHOWN][D1_XRIN_NAME]) {
+static void learn_kind(const D1VrPad* like, int hands, int kind, int left, char name[SHOWN][D1_XRIN_NAME]) {
     u32 found = 0;
     // a press that ends, one that lasts, one with another part held: whichever does it first is the easiest
     for (int pass = 0; pass < 3; pass++)
@@ -237,7 +238,7 @@ static void learn_kind(const D1VrPad* like, int kind, int left, char name[SHOWN]
                 if (pass == 2 && (hold == a || !k_action[hold].path[kind])) continue;
                 for (int w = 0; w < (stick ? 4 : 1); w++) {
                     D1VrPad p = *like;
-                    D1VrControls c = {0};
+                    D1VrControls c = {.hands = (u8)hands};
                     d1vp_reset(&p);
                     u64 t = 1000;
                     u32 own = gives(&p, &c, t), got;
@@ -264,13 +265,14 @@ static void learn_kind(const D1VrPad* like, int kind, int left, char name[SHOWN]
             }
         }
 }
-static void learn_buttons(const D1VrPad* like, int left, int from, int to) {
-    for (int k = from; k <= to; k++) {
+static void learn_buttons(const D1VrPad* like, int left, int from, int to) {  // in both layouts
+    for (int i = from * 2; i < to * 2 + 2; i++) {
+        int k = i / 2, hands = i % 2;
         char name[SHOWN][D1_XRIN_NAME] = {0};
-        learn_kind(like, k, left, name);
+        learn_kind(like, hands, k, left, name);
         pthread_mutex_lock(&shown.m);
-        memcpy(shown.name[k], name, sizeof name);
-        shown.known |= k == KINDS - 1;
+        memcpy(shown.name[hands][k], name, sizeof name);
+        shown.known |= i == KINDS * 2 - 1;
         pthread_mutex_unlock(&shown.m);
     }
 }
@@ -280,11 +282,13 @@ int d1_xrin_shows(u32 button, int whose, char name[D1_XRIN_NAME]) {
     pthread_mutex_unlock(&shown.m);
     if (!known) learn_buttons(&(D1VrPad){0}, gun_left(), 0, KINDS - 1);  // no headset yet, or none at all
     pthread_mutex_lock(&shown.m);
+    int hands = d1_vr_carry_layout(whose & D1_XRIN_ON_FOOT);
+    whose &= ~D1_XRIN_ON_FOOT;
     int kind = whose == D1_XRIN_TOUCH ? TOUCH : whose == D1_XRIN_INDEX ? INDEX : shown.kind;
     name[0] = 0;
     for (int bit = 0; bit < SHOWN; bit++) {
         if (!(button >> bit & 1)) continue;
-        const char* one = shown.name[kind][bit];
+        const char* one = shown.name[hands][kind][bit];
         size_t n = strlen(one);
         if (!n) { name[0] = 0; break; }
         if (!name[0]) { memcpy(name, one, n + 1); continue; }
@@ -411,6 +415,8 @@ static void find_hands(const D1VrControls* c, XrSpace space, XrTime time, D1VrHa
         h->trigger = gun ? c->r2 : c->l2;
         h->placed = locate(in.space[i], space, time, &h->grip, &h->seen) && locate(in.space[2 + i], space, time, &h->aim, &aim_seen);
         if (!h->placed) h->seen = 0;
+        h->shown = h->grip;
+        h->holds = gun ? D1VR_GUN : D1VR_EMPTY;
     }
 }
 
@@ -500,6 +506,8 @@ int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period, con
     find_hands(&c, space, time + (XrTime)period, &hands[1]);
     d1_vr_carry_frame(head, hands, on, &c.l1, &c.r1, &c.l2, &c.r2, &carried);  // whose is a squeeze? What isn't the weapon's is the pad's
     in.gun = hands[0].gun;
+    c.hands = (u8)d1_vr_carry_layout(0);
+    if (c.hands) c.l2 = on[!in.gun] ? hands[0].hand[!in.gun].trigger : 0;  // (raised sights come back as a press, not as this trigger)
     int recenter = d1vp_step(&in.pad, &c, now, &pad);
     pad.buttons |= carried.press;
     if (carried.press & D1VP_L2) pad.l2 = 255;

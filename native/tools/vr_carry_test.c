@@ -159,6 +159,14 @@ static void test_two_hands(void) {
     g_h[0].hand[0].squeeze = 0.8f;
     for (int i = 0; i < 90; i++) { frame(); assert(!g_l1); }
     assert(C.out.two && said("left hand: two hands (primary, "));
+    // for whoever draws the player's arms: who holds what, and the hand lies on the gun
+    assert(g_h[1].hand[0].holds == D1VR_GUN_TOO && g_h[1].hand[1].holds == D1VR_GUN);
+    for (int i = 0; i < 3; i++) assert(fabsf(g_h[1].hand[0].shown.pos[i] - C.out.hand[0].pos[i]) < 1e-4f && fabsf(g_h[1].hand[0].shown.pos[i] - g_h[1].hand[0].grip.pos[i]) < 0.08f);
+    go(0, 14, -25, 90, 200);  // slid past the end of it: drawn at the end
+    frames(200);
+    assert(C.out.two && g_h[1].hand[0].shown.pos[2] - g_h[1].hand[0].grip.pos[2] > 0.03f);
+    go(0, FORE_END, 200);
+    frames(200);
     assert(g_h[0].kick > 0 && g_h[0].kick < 1);
     g_h[0].hand[1].squeeze = 1;
     for (int i = 0; i < 90; i++) { frame(); assert(!g_l1); }
@@ -276,7 +284,7 @@ static void test_reload(void) {
     go(0, MAG_AT_HIP, 400);
     g_h[0].hand[0].squeeze = 1;
     frames(100);
-    assert(!g_l1 && said("magazine taken"));
+    assert(!g_l1 && said("magazine taken") && g_h[1].hand[0].holds == D1VR_MAGAZINE);
     n = marks(m);
     assert(n >= 1 && fabsf(m[0].at.pos[0] - g_h[0].hand[0].grip.pos[0]) < 0.15f);
     look_down(0);

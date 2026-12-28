@@ -494,6 +494,26 @@ and the vibration.
 | **right stick click held** + Y | R3 | as long as Y is held | | |
 | menu button (left), short | Options | character screen | the same | close |
 
+That is the layout of the flat screen, of menus, vehicles, swords and everything seen from outside. **On foot with a gun in the hand**, seen from the
+Guardian's own eyes, the grips are for holding things, and these change (`D1_VR_LAYOUT=hands`, the default; not yet tried in a headset):
+
+| Touch (Quest) | pad | on foot, in stereo |
+|---|---|---|
+| grips | nothing | hold the gun with the second hand, draw a weapon, take a magazine (see below) |
+| left trigger | L1 | grenade |
+| right stick, pushed down | R1 | melee |
+| both of those within 0.1 s | L1 + R1 | super |
+| the gun raised to an eye, or the right stick held up | L2 | aim |
+| right stick, left and right | right stick | turn |
+
+- The first of grenade and melee waits a tenth of a second for the other, so that neither is thrown away for a super. A short tap
+  counts as soon as it ends. One after the other they are a grenade and a punch, never a super.
+- A push down or up starts in the middle of the stick and goes nearly straight. A turn doesn't become a punch, however the thumb slides,
+  before the stick was back in the middle.
+- What is held while the layout changes (a menu opens, you mount a Sparrow) does nothing until it is let go.
+- The first table counts everywhere with `D1_VR_LAYOUT=buttons`, with `D1_VR_AIM=head` or `D1_VR_CARRY=0`, and while the weapon can't be read
+  from the game.
+
 - A button in a chord doesn't do its own thing as well, also when the stick click is let go first. One that was down before the
   chord stays what it was. A stick that was a d-pad doesn't walk before it was back in the middle.
 - R3 and Options reach the game when they are let go: before that they may still be something else. A long press of the menu
@@ -514,8 +534,8 @@ In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand w
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
 - The first-person model is put so that the weapon's own first bone lies in the palm; what the game's animation does to its place (sights,
-  a reload, running) is taken out again within a tenth of a second. `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is
-  held. The arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
+  a reload, running) is taken out again within a tenth of a second, and so are the few degrees the game holds the barrel off straight ahead.
+  `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is held. The arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
 
 Weapons are drawn, held and loaded by hand, in stereo with controllers. **Not yet tried in a headset**; each part can be turned off.
 
@@ -526,8 +546,8 @@ Weapons are drawn, held and loaded by hand, in stereo with controllers. **Not ye
 - **Reloading**: an empty gun waits. Take a magazine from the other hip with the grip (look down: a mark shows it) and bring it to the gun, or push
   the empty gun down onto it. A gun with rounds left takes one, too, with the eyes on the hip. The game's own reload then runs.
 - **Sights**: raise the gun to an eye and L2 is pressed for as long as it is there.
-- A squeeze anywhere else is still grenade or melee, and both grips are still the super; but the hand that holds the gun or a magazine throws
-  nothing. The buttons do what they did.
+- With `D1_VR_LAYOUT=buttons` a squeeze anywhere else is grenade or melee and both grips are the super, but the hand that holds the gun or a
+  magazine throws nothing. X still reloads and Y still switches weapons in either layout.
 - Holsters and reloads need the weapon's numbers from the game's memory. They are checked against each other, and where they don't fit, the
   log says so (`[carry] the weapon cannot be read`) and both are off.
 - All of its places, distances and times are words in a text file, `vr-hands.txt` beside `settings.ini`, a word and a number to a line (`hip_out 26`,
@@ -535,7 +555,7 @@ Weapons are drawn, held and loaded by hand, in stereo with controllers. **Not ye
 
 The game's prompts show these buttons instead of the DualShock 4's while the headset's controllers are used: in menus and messages, in
 "Hold to pick up" and in the Ghost's menu. **Not yet seen in a headset.** What is drawn is asked of the layout itself, so it is always
-what the buttons do:
+what the buttons do; the page with the controller's drawing, a menu, shows what they do on foot:
 
 - A, B, X and Y in a ring. An Index has A and B twice: a small L or R says which hand's.
 - A handle with an L or R: the arrow above it pulls the trigger, the one at its side squeezes the grip.
@@ -554,6 +574,7 @@ What these say is read when the game starts: a change takes a restart (but for w
 | variable | default | |
 |---|---|---|
 | `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
+| `D1_VR_LAYOUT` | hands | on foot in stereo: `hands`, the grips hold things; `buttons`, the same buttons everywhere |
 | `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_ICONS` | auto | the buttons in the game's prompts: `auto`, `touch`, `index`, or `game` for the DualShock 4's. F10 changes it while the game runs |

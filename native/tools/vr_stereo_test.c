@@ -506,6 +506,8 @@ static void test_gun_in_hand(void) {
         float bone[3] = {0.32f, -0.13f, -0.14f}, feet[3] = {0.012f, 0, -1.66f}, x[3] = {1, 0, 0};
         if (n & 2) {
             for (int i = 0; i < 3; i++) bone[i] = i ? rnd(-0.4f, 0.3f) : rnd(0.1f, 0.8f);
+            float a = rnd(-0.35f, 0.35f), b = rnd(-0.3f, 0.3f);  // the game holds it a little off straight ahead
+            x[0] = cosf(a) * cosf(b); x[1] = sinf(a) * cosf(b); x[2] = sinf(b);
             assert(d1_vr_gun_part(9, 8, feet, bone, x) == 1);
         }
         assert(d1_vr_gun_part(3, 72, feet, feet, x) == 1 && d1_vr_gun_part(3, 72, feet, feet, x) == 0);
@@ -528,7 +530,10 @@ static void test_gun_in_hand(void) {
         for (int e = 0; e < 2; e++) {
             const float *f = aim[e].fwd, *u = aim[e].up;
             float left[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]};
-            assert(dot(f, points) > 0.99999f);
+            float barrel[3];
+            for (int i = 0; i < 3; i++) barrel[i] = f[i] * x[0] + left[i] * x[1] + u[i] * x[2];
+            assert(dot(barrel, points) > 0.99999f && fabsf(dot(f, u)) < 1e-4f && fabsf(dot(u, u) - 1) < 1e-3f);
+            if (!(n & 2)) assert(dot(f, points) > 0.99999f);
             for (int i = 0; i < 3; i++)  // the game draws the model at the eye, turned by aim, moved by shift
                 assert(fabsf(eye[e].pos[i] + shift[e][i] + f[i] * bone[0] + left[i] * bone[1] + u[i] * bone[2] - palm[i]) < 2e-4f);
         }
@@ -541,7 +546,7 @@ static void test_gun_in_hand(void) {
     }
     // the animation is followed, but not at once: a kick is seen. Another part of it doesn't take over while the weapon is there
     fresh();
-    float bone[3] = {0.4f, -0.1f, -0.2f}, up[3] = {0.4f, 0, 0}, x[3] = {1, 0, 0};
+    float bone[3] = {0.4f, -0.1f, -0.2f}, up[3] = {0.4f, 0, 0}, x[3] = {1, 0, 0}, off[3] = {0.98f, -0.19900f, 0}, away[3] = {0.5f, 0, -0.866f};
     d1_vr_gun_part(9, 8, bone, bone, x);
     V.weapon.ns -= 10000000ull;  // 10 ms later
     d1_vr_gun_part(9, 8, up, up, x);
@@ -552,6 +557,12 @@ static void test_gun_in_hand(void) {
         d1_vr_gun_part(10, 20, bone, bone, x);
     }
     assert(fabsf(V.weapon.at[2]) < 0.002f && V.weapon.slot == 9);
+    // so is the barrel, but not a reload, which turns the gun over
+    d1_vr_gun_part(9, 8, up, up, off);
+    for (int i = 0; i < 40; i++) { V.weapon.ns -= 10000000ull; d1_vr_gun_part(9, 8, up, up, off); }
+    assert(V.weapon.dir[1] < -0.19f && fabsf(dot(V.weapon.dir, V.weapon.dir) - 1) < 1e-4f);
+    for (int i = 0; i < 80; i++) { V.weapon.ns -= 10000000ull; d1_vr_gun_part(9, 8, up, up, away); }
+    assert(V.weapon.dir[0] > 0.9999f);
     V.weapon.ns -= 300000000ull;  // put away: the next one is where it is
     d1_vr_gun_part(10, 20, bone, bone, x);
     assert(V.weapon.slot == 10 && V.weapon.at[2] == -0.2f && strstr(g_said, "part 9, 8 bones") && strstr(g_said, "first bone 0.400 -0.100 -0.200"));

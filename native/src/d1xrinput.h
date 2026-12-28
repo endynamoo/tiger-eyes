@@ -15,7 +15,8 @@ void d1_xrin_rumble(u8 large, u8 small);     // the game's vibration, until the 
 // (d1vrart.h): "X", or "RS_+X" for X with the right stick's click held. Any thread, also before there is a headset. Several ways of
 // the d-pad at once are one picture. 0: nothing on these controllers does it.
 enum { D1_XRIN_LSTICK = 0x200000, D1_XRIN_RSTICK = 0x400000, D1_XRIN_NAME = 12 };
-enum { D1_XRIN_AUTO, D1_XRIN_TOUCH, D1_XRIN_INDEX };  // whose buttons: the controllers' in the hands, or always these
+enum { D1_XRIN_AUTO, D1_XRIN_TOUCH, D1_XRIN_INDEX, D1_XRIN_ON_FOOT = 8 };  // whose buttons: the controllers' in the hands, or always these;
+// | ON_FOOT: as they are for a Guardian on foot, whatever is on the screen now (else as they are now: menus and vehicles have another layout)
 int d1_xrin_shows(u32 button, int whose, char name[D1_XRIN_NAME]);
 
 #if defined(__has_include)

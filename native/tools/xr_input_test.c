@@ -15,6 +15,7 @@ static __attribute__((unused)) int layout(D1VrPad* p, const D1VrControls* in, u6
 #include "../src/d1xrinput.c"
 #undef d1vp_step
 #include "../src/d1vr.c"
+#include "../src/d1vrcarry.c"
 #undef clock_gettime
 #include <stdarg.h>
 
@@ -75,16 +76,18 @@ static int layout(D1VrPad* p, const D1VrControls* c, u64 now, PadState* out) {
     if (*a_at && now - *a_at > 1000) out->buttons = (out->buttons & ~(u32)D1VP_CROSS) | D1VP_TOUCHPAD;
     return r;
 }
-// What the weapon logic (src/d1vrcarry.c, d1carry.c, linked in) is told by the rest of the runner: a Guardian with a full gun
+// What the weapon logic (src/d1vrcarry.c, and d1carry.c, linked in) is told by the rest of the runner: a Guardian with a full gun
 const char* g_userdir;
 static u32 g_asks;
 static D1CarryGame g_gun = {.known = 1, .slot = 0, .has = {1, 1, 1, 0}, .weapon = 7, .mag = 20, .size = 20, .reserve = 100, .per_load = 20, .direct = 0};
-D1MouseUiMode d1_mouse_ui_mode(void) { return D1_UI_MODE_NONE; }
+static D1MouseUiMode g_ui;
+static int g_away, g_no_picture;  // 1 on a vehicle, 2 with a sword; the game draws nothing in stereo
+D1MouseUiMode d1_mouse_ui_mode(void) { return g_ui; }
 int d1_mouse_film(void) { return 0; }
 int d1_ui_open(void) { return 0; }
-int d1_mouse_in_vehicle(void) { return 0; }
-int d1_mouse_in_sword(void) { return 0; }
-int d1_carry_game(D1CarryGame* out) { *out = g_gun; return 1; }
+int d1_mouse_in_vehicle(void) { return g_away == 1; }
+int d1_mouse_in_sword(void) { return g_away == 2; }
+int d1_carry_game(D1CarryGame* out) { *out = g_gun; return g_gun.known; }
 void d1_carry_game_ask(const D1CarryOut* o) { if (o) g_asks |= o->ask; }
 
 static const XrSession k_session = (XrSession)(uintptr_t)2;
@@ -109,7 +112,7 @@ static int frame(void) {  // a headset frame, 90 a second
     if (g_when > 777) {
         g_when += 11000000;
         V.id = V.pair[1].id = 1;  // the world is being drawn in stereo
-        V.pair[1].ns = vr_now();
+        if (!g_no_picture) V.pair[1].ns = vr_now();
     }
     return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, g_when, 11000000, &ahead);
 }
@@ -693,6 +696,7 @@ static void test_shows(void) {
 static void test_weapons(void) {
     #define PALM(right, up, ahead) (XrPosef){{0, 0, 0, 1}, {right, up, -(ahead)}}
     env("D1_VR", "2");
+    env("D1_VR_LAYOUT", "buttons");
     d1_vr_ready(1);
     for (int left = 0; left < 2; left++) {
         const char *grip = left ? GRIP_R : GRIP_L, *gun_grip = left ? GRIP_L : GRIP_R;
@@ -775,9 +779,172 @@ static void test_weapons(void) {
     D1VrPose aim;
     assert(d1_xrin_points((XrSpace)(uintptr_t)3, g_when, &aim) && fabsf(aim.pos[0]) < 0.01f);
     g_when = 777;
+    env("D1_VR_LAYOUT", "");
     atomic_store(&g_ready, 0);
     V.id = 0;
     env("D1_VR", "");
+}
+
+// ---- the second layout: the grips hold things (D1_VR_LAYOUT=hands) ----
+static u32 g_all;    // buttons seen since it was cleared
+static int g_first[2], g_ends[2], g_super, g_turned, g_t;  // ms from there: L1's and R1's first, their last, both at once; the turning stick left the middle
+static void look_out(void) { g_all = 0; g_first[0] = g_first[1] = g_ends[0] = g_ends[1] = g_super = -1; g_turned = g_t = 0; }
+static void for_ms(int ms) {
+    for (int t = 0; t < ms; t += 11, g_t += 11) {
+        assert(!frame());
+        PadState p = pad();
+        g_all |= p.buttons;
+        for (int i = 0; i < 2; i++)
+            if (p.buttons & (i ? D1VP_R1 : D1VP_L1)) { if (g_first[i] < 0) g_first[i] = g_t; g_ends[i] = g_t; }
+        if ((p.buttons & D1VP_L1) && (p.buttons & D1VP_R1) && g_super < 0) g_super = g_t;
+        g_turned |= p.rx != 128;
+        assert(p.ry == 128);  // up and down never reach the view
+    }
+}
+static void play(int left) {  // on foot with a gun in the hands, both at rest
+    env("D1_VR_HAND", left ? "left" : "");
+    fresh();
+    g_when = 1000000000;
+    K.at[!left] = (XrPosef){{0, 0, 0, 1}, {left ? -0.14f : 0.14f, -0.42f, -0.24f}};
+    K.at[left] = (XrPosef){{0, 0, 0, 1}, {left ? 0.14f : -0.14f, -0.45f, -0.18f}};
+    after(100);
+    look_out();
+}
+static void test_hands_layout(void) {
+    env("D1_VR", "2");
+    d1_vr_ready(1);
+    char name[D1_XRIN_NAME];
+    for (int left = 0; left < 2; left++) {
+        const char *grenade = left ? TRIGGER_R : TRIGGER_L, *lever = left ? STICK_L : STICK_R, *fire = left ? TRIGGER_L : TRIGGER_R, *click = left ? CLICK_L : CLICK_R;
+        const char *shows[4] = {left ? "RT" : "LT", left ? "LSv" : "RSv", left ? "LS^" : "RS^", left ? "RG" : "LG"};
+        play(left);
+        assert(d1_vr_carry_layout(0) && said("the grips hold things now"));
+        // what the prompts show: the super is a trigger and a stick pushed down
+        assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[0]) && d1_xrin_shows(D1VP_R1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[1]));
+        assert(d1_xrin_shows(D1VP_L2, D1_XRIN_TOUCH, name) && !strcmp(name, shows[2]) && d1_xrin_shows(D1VP_L1, D1_XRIN_INDEX, name) && !strcmp(name, shows[0]));
+        assert(d1_xrin_shows(D1_XRIN_RSTICK, D1_XRIN_TOUCH, name) && !strcmp(name, left ? "LS" : "RS"));
+        // the grips press nothing, alone or both
+        press(GRIP_L); for_ms(300); press(GRIP_R); for_ms(300); release(GRIP_L); release(GRIP_R); for_ms(300);
+        assert(!g_all);
+        // the grenade, held: it waits for a melee that doesn't come, and then stays for as long as the trigger
+        look_out(); press(grenade); for_ms(500); release(grenade); for_ms(200);
+        assert(g_all == D1VP_L1 && g_first[0] >= D1VP_SUPER_MS - 11 && g_first[0] <= D1VP_SUPER_MS + 11 && g_ends[0] >= 480 && g_ends[0] < 520);
+        // a tap counts at once when it ends, and long enough for the game to see it
+        look_out(); press(grenade); for_ms(33); release(grenade); for_ms(400);
+        assert(g_all == D1VP_L1 && g_first[0] <= 44 && g_ends[0] - g_first[0] >= 80 && g_ends[0] < 160);
+        look_out(); fake_push(lever, 0.1f, -1); for_ms(33); fake_push(lever, 0, 0); for_ms(400);
+        assert(g_all == D1VP_R1 && g_first[1] <= 44 && g_ends[1] - g_first[1] >= 80 && !g_turned);
+        // the super, whichever is first: both in one moment, neither before; and nothing is left of it when one is let go first
+        for (int melee_first = 0; melee_first < 2; melee_first++)
+            for (int apart = 0; apart <= 88; apart += 22) {
+                look_out();
+                if (melee_first) fake_push(lever, 0, -1); else press(grenade);
+                for_ms(apart);
+                if (melee_first) press(grenade); else fake_push(lever, 0, -1);
+                for_ms(200);
+                assert(g_super >= 0 && g_super == g_first[0] && g_super == g_first[1] && g_super <= apart + 11);
+                if (apart & 2) release(grenade); else fake_push(lever, 0, 0);
+                for_ms(22);
+                look_out(); for_ms(200);
+                assert(!g_all);
+                release(grenade); fake_push(lever, 0, 0); for_ms(200);
+                look_out(); press(grenade); for_ms(200); release(grenade); for_ms(200);
+                assert(g_all == D1VP_L1);  // and the next one is a grenade again
+            }
+        // one after the other is one after the other: never both at once
+        for (int melee_first = 0; melee_first < 2; melee_first++)
+            for (int hold = 22; hold < 400; hold += 33) {
+                look_out();
+                if (melee_first) fake_push(lever, 0, -1); else press(grenade);
+                for_ms(hold);
+                if (hold < D1VP_SUPER_MS) { fake_push(lever, 0, 0); release(grenade); for_ms(11); }  // (a tap; else still held)
+                if (melee_first) press(grenade); else fake_push(lever, 0, -1);
+                for_ms(300);
+                assert(g_all == (D1VP_L1 | D1VP_R1) && g_super < 0 && g_first[melee_first] < g_first[!melee_first] && g_ends[melee_first] - g_first[melee_first] >= 80);
+                fake_push(lever, 0, 0); release(grenade); for_ms(300);
+            }
+        // two taps, the first one held on: the same
+        look_out(); press(grenade); for_ms(300); fake_push(lever, 0, -1); for_ms(33); fake_push(lever, 0, 0); for_ms(300); release(grenade); for_ms(200);
+        assert(g_super < 0 && g_all == (D1VP_L1 | D1VP_R1));
+        // taps as fast as they come: each is seen, one after the other
+        look_out();
+        press(grenade); for_ms(22); release(grenade); for_ms(11); fake_push(lever, 0, -1); for_ms(22); fake_push(lever, 0, 0); for_ms(11);
+        press(grenade); for_ms(300); release(grenade); for_ms(200);
+        assert(g_super < 0 && g_all == (D1VP_L1 | D1VP_R1) && g_first[1] > g_first[0] + 80 && g_ends[1] - g_first[1] >= 80 && g_ends[0] > 300);
+        // the gun raised to the eye aims, and throws nothing
+        XrPosef rest = K.at[!left];
+        look_out(); K.at[!left].position = (XrVector3f){0, -0.09f, -0.3f}; for_ms(500);
+        assert(g_all == D1VP_L2 && pad().l2 == 255);
+        press(grenade); for_ms(200); assert(pad().buttons == (D1VP_L2 | D1VP_L1)); release(grenade);
+        K.at[!left] = rest; for_ms(500); assert(!pad().buttons);
+        // the stick: a turn that slides down is a turn; a slanted push is a turn; from a turn there is no punch without the middle
+        look_out();
+        fake_push(lever, 1, 0); for_ms(55); fake_push(lever, 0.6f, -0.8f); for_ms(55); fake_push(lever, 0, -1); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
+        fake_push(lever, 0.6f, -0.8f); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
+        fake_push(lever, -0.5f, -0.86f); for_ms(200); fake_push(lever, 0, -0.9f); for_ms(100); fake_push(lever, 0, 0); for_ms(200);
+        fake_push(lever, 0, -0.6f); for_ms(300); fake_push(lever, 0, 0); for_ms(200);  // not far enough
+        assert(!g_all && g_turned);
+        look_out(); fake_push(lever, 0.4f, -0.9f); for_ms(200); fake_push(lever, 0.8f, -0.6f); for_ms(100);
+        assert(g_all == D1VP_R1 && !g_turned);  // a push down that slides doesn't turn while it is one
+        fake_push(lever, 0.9f, 0); for_ms(33); assert(g_turned); fake_push(lever, 0, 0); for_ms(200);
+        // held up it aims, all the way, and lets go
+        look_out(); fake_push(lever, 0, 0.9f); for_ms(100);
+        assert(g_all == D1VP_L2 && pad().l2 == 255);
+        press(fire); for_ms(33); assert(pad().r2 == 255 && pad().l2 == 255); release(fire);
+        fake_push(lever, 0, 0.3f); for_ms(33); assert(!pad().l2 && !pad().buttons); fake_push(lever, 0, 0); for_ms(100);
+        // a click while the thumb pushes: only the click
+        look_out(); press(click); for_ms(55); fake_push(lever, 0, -1); for_ms(100); release(click); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
+        assert(!(g_all & D1VP_R1));
+        // The first layout takes over in a menu: what is down stays without meaning until it is let go
+        look_out(); press(grenade); press(GRIP_L); press(GRIP_R); for_ms(300);
+        assert(pad().buttons == D1VP_L1);
+        g_ui = D1_UI_MODE_CURSOR;
+        after(22); look_out();
+        for (int i = 0; i < 20; i++) assert(!after(11).buttons && !pad().l2);
+        assert(!d1_vr_carry_layout(0) && d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[3]));
+        assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH | D1_XRIN_ON_FOOT, name) && !strcmp(name, shows[0]));
+        fake_all_up(); after(33);
+        press(left ? GRIP_R : GRIP_L); assert(after(11).buttons == D1VP_L1); release(left ? GRIP_R : GRIP_L); after(22);
+        press(grenade); assert(after(11).buttons == D1VP_L2 && pad().l2 == 255);
+        fake_push(lever, 0, -1); assert(after(11).ry == 255); fake_push(lever, 0, 0); after(11);
+        g_ui = D1_UI_MODE_NONE;  // and back: the trigger that is still down throws nothing
+        after(33); look_out(); for_ms(300); assert(!g_all && d1_vr_carry_layout(0)); release(grenade); for_ms(100);
+        look_out(); press(grenade); for_ms(200); assert(g_all == D1VP_L1); fake_all_up(); for_ms(200);
+        // the headset's own menu, closed with a hand on the gun: that grip holds nothing up
+        K.at[left].position = (XrVector3f){left ? -0.14f : 0.14f, -0.40f, -0.54f}; after(200);
+        press(left ? GRIP_R : GRIP_L); after(100);
+        K.sync = XR_SESSION_NOT_FOCUSED; frame(); K.sync = XR_SUCCESS; after(33);
+        press(fire); assert(after(33).buttons == D1VP_R2); fake_all_up(); after(100);
+        press(left ? GRIP_L : GRIP_R); after(100);  // nor one that holds nothing
+        K.sync = XR_SESSION_NOT_FOCUSED; frame(); K.sync = XR_SUCCESS; after(33);
+        press(fire); assert(after(33).buttons == D1VP_R2); fake_all_up(); after(100);
+    }
+    // a sword, a vehicle, no picture for a while, a gun that can't be read: the first one. A hitch: nothing changes
+    for (int how = 0; how < 6; how++) {
+        play(0);
+        g_away = how == 0 ? 1 : how == 1 ? 2 : 0;
+        if (how == 2 || how == 3) g_no_picture = 1;
+        if (how == 4) g_gun.known = 0;
+        after(how == 2 ? 700 : how == 5 ? 7000 : how == 3 ? 1500 : how == 4 ? 5500 : 33);
+        assert(d1_vr_carry_layout(0) == (how == 2 || how == 5));
+        if (!d1_vr_carry_layout(0)) { press(GRIP_L); assert(after(22).buttons == D1VP_L1); release(GRIP_L); after(100); press(TRIGGER_L); assert(after(22).buttons == D1VP_L2); }
+        g_away = g_no_picture = 0;
+        g_gun.known = 1;
+    }
+    // asked for, or meant otherwise
+    static const struct { const char *layout, *aim, *carry; int hands, told; } set[] = {{"hands", "", "", 1, 0}, {"buttons", "", "", 0, 0}, {"", "head", "", 0, 0}, {"", "", "0", 0, 0}, {"fists", "", "", 1, 1}};
+    for (unsigned i = 0; i < sizeof set / sizeof *set; i++) {
+        env("D1_VR_LAYOUT", set[i].layout); env("D1_VR_AIM", set[i].aim); env("D1_VR_CARRY", set[i].carry);
+        play(0);
+        assert(d1_vr_carry_layout(0) == set[i].hands && said("neither hands nor buttons") == set[i].told);
+    }
+    env("D1_VR_LAYOUT", ""); env("D1_VR_AIM", ""); env("D1_VR_CARRY", "");
+    g_when = 777;
+    atomic_store(&g_ready, 0);
+    V.id = 0;
+    env("D1_VR", "");
+    fresh();
+    assert(!d1_vr_carry_layout(0));
 }
 
 static void test_without(void) {
@@ -820,6 +987,7 @@ int main(void) {
     test_left_handed();
     test_shows();
     test_weapons();
+    test_hands_layout();
     test_without();
     puts("xr_input_test: ok");
     return 0;

@@ -23,7 +23,8 @@ void d1_log(const char* fmt, ...) {
     vsnprintf(g_said + n, sizeof g_said - n, fmt, ap);
     va_end(ap);
 }
-static int menu_open, layout_screen;
+static int menu_open, layout_screen, hands, hands_on_foot;  // (hands: the layout with the grips for the weapons, src/d1vrcarry.c)
+int d1_vr_carry_layout(int on_foot) { return on_foot ? hands_on_foot : hands; }
 int d1_mouse_menu(void) { return menu_open; }
 D1MouseUiMode d1_mouse_ui_mode(void) { return menu_open ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; }
 int d1_mouse_vehicle_ctx(void) { return 0; }
@@ -182,6 +183,18 @@ static void test_strings(void) {
     layout_screen = 1;  // the page with the pad's drawing: its labels name what the player really has
     assert(says("@P@0", "<A>") && says("@D", "<RS_+LS^>"));
     layout_screen = 0;
+    // the grips hold things: the grenade is the trigger, the melee the stick pushed down, the super both of them; in a menu as before
+    hands = hands_on_foot = 1;
+    assert(says("@8 + @9", "<LT> + <RSv>") && says("Hold @7 to aim, @6 to fire", "Hold <RS^> to aim, <RT> to fire") && says("@B @@ @A @C @P@2 @Q@5", "<LS> <RS> <RS!> <LS!> <X> <RS_+X>"));
+    g_set.vr_icons = 2;
+    assert(says("@8 + @9", "<LT> + <RSv>"));
+    g_set.vr_icons = hands = 0;
+    menu_open = 1;
+    assert(says("@8 @9 @7", "<LG> <RG> <LT>"));
+    layout_screen = 1;  // but the page with the drawing tells what they are on foot
+    assert(says("@8 @9 @7", "<LT> <RSv> <RS^>"));
+    menu_open = layout_screen = hands_on_foot = 0;
+    assert(says("@8 + @9", "<LG> + <RG>"));
     g_set.vr_icons = 2;
     assert(says("@P@0 @P@2 @H @Q@5", "<RA> <LA> <LP> <RS_+LA>"));
     g_set.vr_icons = 1;

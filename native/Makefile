@@ -382,12 +382,12 @@ $(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-section
 $(HOOK_TESTS): CHECK_SOURCES := src/detour.c
 build/check/vr_gun_test: CHECK_SOURCES := src/d1vr.c
 build/check/vr_carry_test: CHECK_SOURCES := src/d1carry.c
-build/check/xr_input_test: CHECK_SOURCES := src/d1vrcarry.c src/d1carry.c
+build/check/xr_input_test: CHECK_SOURCES := src/d1carry.c
 ifeq ($(CHECK_PLATFORM),windows)
 $(VR_TESTS): CHECK_SOURCES := src/win32.c
 build/check/vr_gun_test.exe: CHECK_SOURCES := src/d1vr.c src/win32.c
 build/check/vr_carry_test.exe: CHECK_SOURCES := src/d1carry.c src/win32.c
-build/check/xr_input_test.exe: CHECK_SOURCES := src/d1vrcarry.c src/d1carry.c src/win32.c
+build/check/xr_input_test.exe: CHECK_SOURCES := src/d1carry.c src/win32.c
 $(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
 $(HOOK_TESTS): CHECK_SOURCES := src/detour.c src/win32.c
 endif

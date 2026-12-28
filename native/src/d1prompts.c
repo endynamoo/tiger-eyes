@@ -244,7 +244,9 @@ static void vr_label(u32 ic, char* out, size_t n) {
         [IC_DPAD] = D1VP_UP | D1VP_RIGHT | D1VP_DOWN | D1VP_LEFT, [IC_UP_DOWN] = D1VP_UP | D1VP_DOWN};
     char name[D1_XRIN_NAME];
     out[0] = 0;
-    if (ic < 64 && pad[ic] && d1_xrin_shows(pad[ic], g_set.vr_icons, name)) snprintf(out, n, "\1%s", name);
+    // (the page with the pad's drawing is a menu, but tells what the buttons do on foot)
+    int page = d1_mouse_controller_layout_active && d1_mouse_controller_layout_active() ? D1_XRIN_ON_FOOT : 0;
+    if (ic < 64 && pad[ic] && d1_xrin_shows(pad[ic], g_set.vr_icons | page, name)) snprintf(out, n, "\1%s", name);
 }
 static int is_vr(const char* l) { return l[0] == 1; }
 static void label_by(int by, u32 ic, int lone, char* out, size_t n) {

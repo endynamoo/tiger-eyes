@@ -13,8 +13,11 @@ void d1_vr_between(const D1VrPose* a, const D1VrPose* b, float t, D1VrPose* out)
 typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov; } D1VrCam;  // the game's axes and its own unit of angle
 
 // Both hands at one moment (d1_xrin_hands, d1xrinput.h), in the space the head's poses are in and predicted as far ahead.
+enum { D1VR_EMPTY, D1VR_GUN, D1VR_GUN_TOO, D1VR_MAGAZINE };  // what a hand holds: GUN_TOO: the second hand on the gun
 typedef struct {
     D1VrPose grip, aim;      // where the hand is; where it points: -z along the ray, y up
+    D1VrPose shown;          // where the hand is to be drawn: as grip, but on the gun or with the magazine it holds (d1carry.c)
+    int holds;
     float squeeze, trigger;  // 0 to 1, as they are: the game's pad has its own (d1vrpad.h)
     int placed, seen;        // both poses are good; the headset's cameras see the hand (else the place is a guess)
 } D1VrHand;
