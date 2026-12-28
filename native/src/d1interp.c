@@ -2248,13 +2248,13 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
     }
 }
 
-// The player's own body in stereo is posed by d1body.c, each of its two poses when it is as it would have been drawn.
+// The player's own body in stereo is posed by d1body.c, and what it holds moved there, each of the two poses when it is as it would have been drawn.
 static void body_bones(const InterpRegs* r, int twin) {
     u64 rec = r->rdx;
     if (!d1_body_on() || !r->rdi || !d1_mem_valid(r->rdi, 0x6C) || !rec || !d1_mem_valid(rec, twin ? 0x50 : 0x80)) return;
     u64 pkt = *(const u64*)(r->rbp - 0x70);
-    if (!d1_body_mine(pkt, r->rdi, rec)) return;
-    if (twin) { d1_body_first(pkt, rec); return; }
+    int mine = d1_body_mine(pkt, r->rdi, rec);
+    if (twin) { mine ? d1_body_first(pkt, rec) : d1_body_gun_first(pkt, rec); return; }
     u64 first = *(const u64*)(rec + 0x70), nodes = first && d1_mem_valid(first, 0x50) ? *(const u64*)(first + 0x20) : 0;
     u32 seq;
     FpFrame fp;
@@ -2271,7 +2271,8 @@ static void body_bones(const InterpRegs* r, int twin) {
         rotate_root(fp.view, &root);
         for (int i = 0; i < 3; i++) root.ps[i] += fp.shift[i];
     }
-    d1_body_third(pkt, r->rdi, rec, have ? (const BodyXf*)&root : NULL, (const BodyXf*)nodes);
+    if (mine) d1_body_third(pkt, r->rdi, rec, have ? (const BodyXf*)&root : NULL, (const BodyXf*)nodes);
+    else if (have) d1_body_gun_third(pkt, r->rdi, rec, (const BodyXf*)&root, (const BodyXf*)nodes);
 }
 _Static_assert(sizeof(Xform) == sizeof(BodyXf) && offsetof(Xform, ps) == offsetof(BodyXf, p), "one kind of bone");
 

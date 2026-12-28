@@ -21,6 +21,8 @@ void d1_body_view(u64 packet, u32 tag, const float cam[3]) { (void)packet, (void
 int d1_body_mine(u64 packet, u64 acc, u64 rec) { (void)packet, (void)acc, (void)rec; return 0; }
 void d1_body_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const BodyXf* first_nodes) { (void)packet, (void)acc, (void)rec, (void)first, (void)first_nodes; }
 void d1_body_first(u64 packet, u64 rec) { (void)packet, (void)rec; }
+void d1_body_gun_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const BodyXf* first_nodes) { (void)packet, (void)acc, (void)rec, (void)first, (void)first_nodes; }
+void d1_body_gun_first(u64 packet, u64 rec) { (void)packet, (void)rec; }
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>

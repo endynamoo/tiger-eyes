@@ -76,7 +76,9 @@ typedef struct {
 
 typedef struct {
     int live;
+    float stand;            // how high the player's neck is when they stand (or sit) at ease, of the skeleton's own
     float chest;            // its yaw, from base
+    float glance;           // for the log: how far the head is turned out of it
     float clav[2][3];       // for the log: how far each shoulder went
     float hold[2];          // 0 the player's hand alone, 1 the game's hold of the weapon
     float roll[2];          // how far the elbow is turned out of its place for the wrist's sake
@@ -94,6 +96,10 @@ int body_ik_step(BodyState* st, const BodySkeleton* s, const BodyIn* in, BodyXf*
 void body_ik_arms(BodyState* st, const BodySkeleton* s, const BodyIn* in, BodyXf* out);
 // As its own player sees it: no head, and a collar that doesn't come up when they look down.
 void body_ik_headless(const BodySkeleton* s, const BodyXf* in, BodyXf* out);
+
+// The hands of a first-person model that holds a gun, each on the other side of it: for a gun in the left hand. bones as in BodyIn's held:
+// those of hands, grips and fingers.
+void body_ik_swap_hands(const BodySkeleton* s, BodyXf* bones);
 
 // a after b: b's space into the one a stands in. inv: back
 void body_mul(const BodyXf* a, const BodyXf* b, BodyXf* out);

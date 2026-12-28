@@ -279,6 +279,122 @@ static void test_what_is_not_the_players(void) {
     assert(!memcmp(before, g_world_bones, sizeof before) && strstr(g_said, "aren't a body") && !strstr(strstr(g_said, "aren't a body") + 5, "aren't a body"));
 }
 
+// A gun in the left hand (D1_VR_HAND=left, or handed over): the first-person model's right hand is around its grip, and the left takes that place
+static void test_the_other_hand(void) {
+    BodyXf world[BODY_BONES], first[BODY_BONES];
+    u64 rest_at = B.bones_of - (u64)(g_block + (u64)g_rest_handle * OBJ);
+    memset(&B.st, 0, sizeof B.st);
+    for (int n = 0; n < 60; n++) {
+        a_frame(n);
+        put64(g_acc + ACC_REST_AT, rest_at);
+        g_you.gun = LEFT;
+        g_you.hand[LEFT].holds = 1;
+        g_you.hand[RIGHT].holds = 0;
+        for (int i = 0; i < 3; i++) g_gun_root.p[i] += g_you.hand[LEFT].at[i] - g_you.hand[RIGHT].at[i];
+        memcpy(g_twin + REC_ROOT, &g_gun_root, sizeof g_gun_root);
+        BodyXf grip, tip;
+        body_mul(&g_gun_root, &g_first_bones[S.at[B_GRIP + RIGHT]], &grip);
+        body_mul(&g_gun_root, &g_first_bones[S.at[B_FINGER + 15 + 5]], &tip);
+        next_frame(0x90000 + (u64)(n & 7));
+        skin(0x90000 + (u64)(n & 7));
+        in_the_world(world, first);
+        assert(gap(first[S.at[B_GRIP]].p, g_you.hand[LEFT].at) < 1e-3f && turned(first[S.at[B_GRIP]].q, grip.q) < 0.2f);  // the grip lies in it as in the other
+        assert(gap(first[S.at[B_GRIP + RIGHT]].p, g_you.hand[RIGHT].at) < 1e-3f && B.st.stretch[LEFT] < 1.1f);
+        // and its forefinger's tip is as far from the gun's middle, on the other side
+        float a[3], b[3], back[4];
+        qinv(grip.q, back);
+        for (int k = 0; k < 3; k++) { a[k] = tip.p[k] - grip.p[k]; b[k] = first[S.at[B_FINGER + 5]].p[k] - g_you.eye[k] - grip.p[k]; }
+        rot(back, a, a);
+        rot(back, b, b);
+        assert(fabsf(a[0] - b[0]) < 1e-3f && fabsf(a[1] + b[1]) < 1e-3f && fabsf(a[2] - b[2]) < 1e-3f);
+    }
+}
+
+// The gun itself: two poses of four bones, one in the game's hand and one before the player's eyes
+static void test_the_gun(void) {
+    enum { N = 4, GUN = 0x77 };
+    static _Alignas(16) u8 acc[0x100], rec[0x80], twin[0x80];
+    static _Alignas(16) BodyXf game[N], first[N], was[N];
+    static u8 rest[0x100];
+    u8* tag;
+    u32 h = object(&tag);
+    BodyXf none = {.q = {0, 0, 0, 1}, .s = 1};
+    for (int i = 0; i < N; i++) memcpy(rest + 32 * i, &none, 32);
+    put32(acc + ACC_MODEL, GUN);
+    put32(acc + ACC_UNIT, GUN_UNIT);
+    put32(acc + ACC_REST, h);
+    put64(acc + ACC_REST_AT, (u64)rest - (u64)tag);
+    float ball[4] = {0.1f, 0, 0.05f, 0.45f};
+    gun_seen(GUN, (u64)ball);
+    B.shrink = 1;
+    for (int how = 0; how < 3; how++) {  // held out ahead; aimed, close to the eye; on its way over the shoulder, past the face
+        for (int n = 0; n < 60; n++) {
+            u64 packet = 0xA0000 + (u64)(n & 7);
+            a_frame(n);
+            BodyXf root = g_root, hand = {.p = {0.2f, -0.3f, 1.1f}, .s = 1}, there;
+            yaw_turn(0.7f, hand.q);
+            for (int i = 0; i < N; i++) {
+                BodyXf bone = {.p = {0.08f * (float)i, 0.01f * (float)i, 0.03f}, .s = 1};
+                about((float[3]){0, 1, 0}, 0.2f * (float)i, bone.q);
+                body_mul(&hand, &bone, &game[i]);
+                was[i] = first[i] = bone;
+            }
+            float left[3], tilt[4];
+            cross(g_you.up, g_you.ahead, left);
+            axes(g_you.ahead, left, g_you.up, there.q);
+            about((float[3]){0, 1, 0}, how == 2 ? -1.4f : 0, tilt);  // pointing up
+            qmul(there.q, tilt, there.q);
+            there.s = 1;
+            float at[3][3] = {{0.45f, -0.15f, -0.25f}, {0.2f, 0, -0.1f}, {0.15f, -0.05f, -0.3f}};
+            for (int k = 0; k < 3; k++) there.p[k] = g_you.ahead[k] * at[how][0] + left[k] * at[how][1] + g_you.up[k] * at[how][2];
+            for (int k = 0; k < 3; k++) g_you.hand[RIGHT].at[k] = g_you.eye[k] + there.p[k];
+            put32(rec + REC_COUNT, N);
+            put64(rec + REC_NODES, (u64)game);
+            memcpy(rec + REC_ROOT, &root, sizeof root);
+            put32(twin + REC_COUNT, N);
+            put64(twin + REC_NODES, (u64)first);
+            memcpy(twin + REC_ROOT, &there, sizeof there);
+            next_frame(packet);
+            for (int i = 0; i < GUNS; i++) if (B.gun[i].model == GUN) B.gun[i].ns = B.last_ns = B.frame[(B.nframes - 1) % FRAMES].ns;  // seen just now
+            d1_body_gun_third(packet, (u64)acc, (u64)rec, &there, first);
+            memcpy(&root, rec + REC_ROOT, sizeof root);
+            BodyXf shadow[N], seen[N], old[N];
+            for (int i = 0; i < N; i++) {
+                body_mul(&root, &game[i], &shadow[i]);
+                body_mul(&there, &was[i], &seen[i]);
+                for (int k = 0; k < 3; k++) seen[i].p[k] += g_you.eye[k];
+                assert(gap(shadow[i].p, seen[i].p) < 1e-3f && turned(shadow[i].q, seen[i].q) < 0.1f);  // the shadow has the gun where the player does
+            }
+            if (g_have_code) {
+                // 0x896D40 makes the bones of the pose before the eyes from those of the one in the world, as they are after the skinning: moving that changes nothing
+                typedef PS4_SYSV_ABI void (*Derive)(u64 lists, u64 rec, u64 twin);
+                u32 nothing = 0;
+                ((Skinning)(uintptr_t)(EB + 0x897170))((u64)acc, &nothing, (u64)rec, 0, 0xFFFFFFFFu, 0);
+                rec[0x79] = 1;
+                for (int i = 1; i < N; i++) first[i] = none;
+                ((Derive)(uintptr_t)(EB + 0x896D40))(0, (u64)rec, (u64)twin);
+                for (int i = 0; i < N; i++) assert(gap(first[i].p, was[i].p) < 1e-3f && turned(first[i].q, was[i].q) < 0.2f);
+                memcpy(first, was, sizeof first);
+            }
+            d1_body_gun_first(packet, (u64)twin);
+            for (int i = 0; i < N; i++) body_mul(&there, &first[i], &old[i]);
+            if (n == 59 && how < 2) assert(B.shrink > 0.99f && !memcmp(first, was, sizeof first));
+            if (n == 59 && how == 2) {
+                assert(B.shrink < 0.05f);
+                for (int i = 0; i < N; i++) assert(first[i].s < 0.06f && gap(old[i].p, there.p) < 0.02f);  // it has gone into the hand
+            }
+        }
+    }
+    B.shrink = 1;
+    // Something of a flat frame, or without a pose before the eyes: left alone
+    BodyXf root = g_root, now;
+    memcpy(rec + REC_ROOT, &root, sizeof root);
+    d1_body_gun_third(0xB0000, (u64)acc, (u64)rec, &g_gun_root, first);
+    d1_body_gun_third(0xA0000, (u64)acc, (u64)rec, NULL, NULL);
+    memcpy(&now, rec + REC_ROOT, sizeof now);
+    assert(!memcmp(&now, &root, sizeof now));
+}
+
 // ---- which parts are seen ----
 // A model of one mesh: a ball where it is worn, and parts with these flags
 static void a_model(u8* acc, u32 unit, float high, const u8* flags, unsigned n, u32* definition) {
@@ -418,6 +534,7 @@ static int game_test(const char* path) {
     B.said_first = 0;
     B.bones_of = 0;
     test_one_body(1);
+    test_the_gun();
     puts("body_test: the game's own filter and skinning agree");
     return 1;
 }
@@ -450,6 +567,8 @@ int main(void) {
     atomic_store(&g_on, 1);
     test_one_body(0);
     test_what_is_not_the_players();
+    test_the_other_hand();
+    test_the_gun();
     test_parts();
     const char* path = getenv("D1_EBOOT");
     if (!path || !*path) puts("body_test: the game's own code SKIPPED (D1_EBOOT not set)");

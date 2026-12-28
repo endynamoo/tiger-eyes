@@ -17,3 +17,7 @@ int d1_body_mine(u64 packet, u64 acc, u64 rec);
 void d1_body_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const BodyXf* first_nodes);
 // And that other one, its root as it will be drawn: what the player sees of chest and arms.
 void d1_body_first(u64 packet, u64 rec);
+// The same for whatever else the first-person model has, the gun above all: its place in the world, which is what throws the shadow, becomes
+// the one it has before the player's eyes; and there it gives way when it would pass right before them.
+void d1_body_gun_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const BodyXf* first_nodes);
+void d1_body_gun_first(u64 packet, u64 rec);

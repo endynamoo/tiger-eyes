@@ -541,10 +541,12 @@ In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand w
   view and says nothing about the gun.
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
-- The body under the headset is the Guardian's own, in the armour it wears. **Not yet tried in a headset.** The head is where the
+- The body under the headset is the Guardian's own, in the armour it wears. Tried on a Quest 3 as a Titan. The head is where the
   player's is, the chest turns after head and hands, the legs walk as the game has them walk. The gun and the fingers around it
   are still the first-person model's, and the arm goes to them. The other arm goes to the other controller, and to the gun while
-  that hand holds it, too. The helmet is only left out before the player's own eyes: the shadow has it.
+  that hand holds it, too. The helmet is only left out before the player's own eyes: the shadow has it. The shadow holds the gun where
+  the player does. A player who is smaller than the Guardian, or sits, gets a smaller one that stands, and a gun that passes right before the
+  eyes on its way over the shoulder shrinks into the hand until it is past.
 - The first-person model is put so that the weapon's own first bone lies in the palm; what the game's animation does to its place (sights,
   a reload, running) is taken out again within a tenth of a second, and so are the few degrees the game holds the barrel off straight ahead.
   `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is held. With `D1_VR_BODY=0` the arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
