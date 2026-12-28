@@ -317,6 +317,25 @@ static void test_smaller_player(void) {  // one who is smaller, or sits: a small
     }
 }
 
+static void test_set_back(void) {  // the body a little behind its place: all of it, whichever way the player faces, and the hands where they are
+    for (int turned_round = 0; turned_round < 2; turned_round++) {
+        float yaw = turned_round ? 2.0f : 0, neck[2][3];
+        for (int back = 0; back < 2; back++) {
+            BodyState st = {0};
+            BodyIn in = still();
+            in.set_back = 0.06f * (float)back;
+            look(&in, yaw, -0.4f);
+            hold_at(&in.hand[RIGHT], 0.3f * cosf(yaw), 0.3f * sinf(yaw), 1.2f);
+            for (int n = 0; n < 5; n++) assert(body_ik_step(&st, &S, &in, g_out));
+            memcpy(neck[back], at(B_NECK1)->p, 12);
+            assert(gap(at(B_GRIP + RIGHT)->p, in.hand[RIGHT].at) < 1e-4f);
+        }
+        float moved[3], want[3] = {-0.06f * cosf(yaw), -0.06f * sinf(yaw), -0.03f};
+        sub(neck[1], neck[0], moved);
+        assert(gap(moved, want) < 5e-3f);
+    }
+}
+
 static void test_a_lost_hand(void) {
     BodyState st = {0};
     BodyIn in = still();
@@ -524,6 +543,7 @@ int main(void) {
     test_chest();
     test_crouch_and_lean();
     test_smaller_player();
+    test_set_back();
     test_a_lost_hand();
     test_again();
     test_other_bodies();

@@ -66,6 +66,7 @@ typedef struct {
     float base;                                   // the player's own turning (the stick's): the chest's lag doesn't count it
     float turn[4];                                // the game's body: how it is turned, how large it is, how fast it walks
     float size, speed;
+    float set_back;                               // how far the body stands behind its place under the eyes, and half as far below
     const BodyXf* game;                           // its pose, in its own space (body_ik_step), or none: the rest pose
     BodyHand hand[2];
     // The bones of a hand as the game's first-person model holds something, world axes; NULL: it isn't known. A hand takes them

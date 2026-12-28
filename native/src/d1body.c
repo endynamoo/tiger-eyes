@@ -72,6 +72,7 @@ static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int arms_only, head_aims;    // D1_VR_BODY=arms, D1_VR_AIM=head
     float wrist;                 // D1_VR_BODY_WRIST: how far a hand is bent up on the controller, radians
+    float set_back;              // D1_VR_BODY_BACK, metres
     u32 out[LEAVE_OUT];          // D1_VR_BODY_HIDE: models by their tags
     int nout;
     Frame frame[FRAMES];
@@ -334,6 +335,7 @@ void d1_body_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const Body
     in->base = f->you.base;
     in->size = root.s;
     in->speed = B.speed;
+    in->set_back = B.set_back * f->you.scale;
     in->game = game;
     memcpy(in->turn, root.q, sizeof in->turn);
     for (int i = 0; i < 3; i++) in->eye[i] = f->you.eye[i] - root.p[i];
@@ -521,6 +523,7 @@ void d1_body_install(void) {
     e = getenv("D1_VR_AIM");
     B.head_aims = e && !strcmp(e, "head");
     B.wrist = d1_vr_env("D1_VR_BODY_WRIST", 0, -90, 90) / 57.29578f;
+    B.set_back = d1_vr_env("D1_VR_BODY_BACK", 0, -0.1f, 0.3f);
     for (char* end; hide && *hide && B.nout < LEAVE_OUT; hide = *end ? end + 1 : end) {
         u32 tag = (u32)strtoul(hide, &end, 16);
         if (end == hide) break;

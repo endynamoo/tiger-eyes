@@ -597,6 +597,7 @@ What these say is read when the game starts: a change takes a restart (but for w
 | `D1_VR_FOLLOW` | 1 | the screen comes round when you have faced more than 30 degrees away from it for half a second (on a wide one: past its edge), or walked 75 cm. 0: it stays until you recentre |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
 | `D1_VR_BODY` | 1 | the player's own Guardian in stereo: chest, arms and legs under the headset, the arms by both controllers. `arms`: no chest; 0: the game's own arms, which end at the shoulder |
+| `D1_VR_BODY_BACK` | 0 | metres the body stands behind its true place under the eyes, and half as far below: with broad armour 0.05 leaves half as much of the chest in the picture when one looks down a little |
 | `D1_VR_BODY_WRIST` | 0 | degrees a free hand is bent up on its controller (-90 to 90) |
 | `D1_VR_BODY_HIDE` | - | models that are not to be drawn before the player's own eyes, by the numbers the log gives them (`[body] model 0x...`), with commas |
 | `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1): the default is a panel 60 degrees wide. 0 for none |

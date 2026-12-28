@@ -284,7 +284,8 @@ static void torso(BodyState* st, const BodySkeleton* s, const BodyIn* in, Work* 
     float off = wrap(aim - in->base - st->chest), free = k_glance * k_deg;
     if (fabsf(off) > free) st->chest += (off - copysignf(free, off)) * part(in->dt, k_follow);
     st->chest = wrap(st->chest + off * part(in->dt, in->speed > 1 ? k_settle * 0.3f : k_settle));
-    float yaw = in->base + st->chest, fwd[3] = {cosf(yaw), sinf(yaw), 0};
+    float yaw = in->base + st->chest, fwd[3] = {cosf(yaw), sinf(yaw), 0}, set[3] = {fwd[0] * in->set_back, fwd[1] * in->set_back, 0.5f * in->set_back};
+    add(head, set, -in->size, head);
     st->glance = wrap(aim - yaw);
 
     // From the head down to the neck's foot: the neck takes part of the head's turn. How the chest leans depends on where that is, so twice.
@@ -305,6 +306,7 @@ static void torso(BodyState* st, const BodySkeleton* s, const BodyIn* in, Work* 
                 k = w->body = in->size * fit_of(st->stand);
                 full = s->back * k;
                 add(in->eye, v, -k, head);
+                add(head, set, -in->size, head);
                 from_rest(s, B_HEAD, B_NECK2, neck2, k, head, at2);
                 from_rest(s, B_NECK2, B_NECK1, neck1, k, at2, at1);
             }
@@ -685,7 +687,7 @@ static int fill(const BodySkeleton* s, const BodyIn* in, Work* w) {
     memset(w->set, 0, sizeof w->set);
     BodyXf root = {.s = in->size};
     memcpy(root.q, in->turn, sizeof root.q);
-    if (!body_sane(&root) || !finite3(in->eye) || !finite3(in->ahead) || !finite3(in->up) || !isfinite(in->base) || !(in->dt >= 0 && in->dt < 10)) return 0;
+    if (!body_sane(&root) || !finite3(in->eye) || !finite3(in->ahead) || !finite3(in->up) || !isfinite(in->base + in->set_back) || !(in->dt >= 0 && in->dt < 10)) return 0;
     if (!(len(in->ahead) > 0.5f) || !(len(in->up) > 0.5f)) return 0;
     for (int i = 0; i < s->count; i++) {
         const BodyXf* g = in->game && body_sane(&in->game[i]) ? &in->game[i] : &s->rest[i];
