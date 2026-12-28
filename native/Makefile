@@ -358,19 +358,20 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
-VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_carry_test vr_warp_test vr_effects_test vr_follow_test hud_test body_test auto_test))
+VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_carry_test vr_warp_test vr_effects_test vr_follow_test hud_test hud_parts_test body_test auto_test))
 build/check/auto_test$(CHECK_SUFFIX): src/d1auto.c src/d1auto.h
 $(VR_TESTS): src/d1vrcarry.c src/d1vrcarry.h src/d1carry.c src/d1carry.h src/ui.h src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/d1vrroom.h src/d1vrscreen.h src/eyes.h src/vk_int.h src/d1.h
 build/check/vr_warp_test$(CHECK_SUFFIX): src/d1interp.c src/d1mouse.c
 build/check/vr_effects_test$(CHECK_SUFFIX): src/d1vrfx.c
-build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/ui.h
+build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/d1hudparts.h src/ui.h
+build/check/hud_parts_test$(CHECK_SUFFIX): src/d1hudparts.h
 build/check/body_test$(CHECK_SUFFIX) build/check/body_ik_test$(CHECK_SUFFIX): src/d1body.c src/d1body.h src/d1bodyik.c src/d1bodyik.h tools/body_made_up.h
 HOOK_TESTS := build/check/vr_effects_test$(CHECK_SUFFIX) build/check/hud_test$(CHECK_SUFFIX) build/check/body_test$(CHECK_SUFFIX)
 $(HOOK_TESTS): tools/game_code.h src/detour.c src/trampoline.h
 build/check/eyes_test$(CHECK_SUFFIX): src/eyes.h
 # The renderer with a device of its own: it says SKIP where there is none that can draw two views at once.
 EYES_VK := build/check/eyes_vktest$(CHECK_SUFFIX)
-$(EYES_VK): src/eye_trace.h src/draw.c src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
+$(EYES_VK): src/eye_trace.h src/draw.c src/d1hudparts.h src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
 $(EYES_VK): CHECK_SOURCES := src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE)
 $(EYES_VK): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables -Wno-unused-function -Wno-address
 $(EYES_VK): CHECK_LIBS := -pthread -ldl

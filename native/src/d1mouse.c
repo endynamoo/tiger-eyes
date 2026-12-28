@@ -505,6 +505,7 @@ static float cui_widget_prop(u64 w, int idx) {
     float v = base + delta;
     return isfinite(v) ? v : 0.0f;
 }
+float d1_cui_number(u64 widget, int i) { return cui_widget_prop(widget, i); }
 
 static u32 glyph_cp_to_ps_button(u16 cp) {
     switch (cp) {

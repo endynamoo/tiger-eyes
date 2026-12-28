@@ -109,7 +109,7 @@ static void MIMG(int op, int dmask, int vd, int va, int srsrc, int ssamp) { I(0x
 static void EXP(int tgt, int done, int v0, int v1, int v2, int v3) { I(0xF8000000u | 1 << 12 | done << 11 | tgt << 4 | 15); I((u32)v0 | v1 << 8 | v2 << 16 | (u32)v3 << 24); }
 enum { VG = 256, K0 = 128, K1 = 129, F1 = 242, FM1 = 243, F4 = 246, MOV = 1, F2I = 8, U2F = 6, RCP = 42, RSQ = 46, ADD = 3, SUB = 4, MUL = 8, MAC = 31 };
 
-enum { VS_GEO, VS_FULL, PS_COLOUR, PS_LIGHT, PS_SHINE, PS_FACE, PS_COPY, PS_SAMPLE, NSH };
+enum { VS_GEO, VS_FULL, PS_COLOUR, PS_LIGHT, PS_SHINE, PS_FACE, PS_COPY, PS_SAMPLE, PS_GLASS, PS_NOTHING, NSH };
 static u64 g_sh[NSH];
 static u64 g_at = GUEST;
 static void* guest(u64 n, u64* a) {
@@ -188,6 +188,12 @@ static void shaders(void) {
             MIMG(32, 15, 4, 12, 0, 8);
             EXP(0, 1, 4, 5, 6, 7);
             break;
+        case PS_GLASS: case PS_NOTHING: {  // half red and all green, half see-through; and nothing at all
+            static const int glass[4] = {240, F1, K0, 240};
+            for (int i = 0; i < 4; i++) VOP1(MOV, 4 + i, s == PS_GLASS ? glass[i] : K0);
+            EXP(0, 1, 4, 5, 6, 7);
+            break;
+        }
         }
         SOPP(1, 0);
     }
@@ -743,6 +749,47 @@ static int layers(int copied) {
     return lost != 0;
 }
 
+// The interface's own picture (d1hud.c) lies on nothing: its alpha says how much it covers, though the game doesn't write one for
+// it, or a useless one. Any other picture gets what the game says.
+static int see_through(void) {
+    Surf own = surf(256, 128, 0), any = surf(256, 128, 0);
+    d1_draw_see_through(own.a, own.a + 0x10000);
+    const u32 over = 1u << 30 | 4 | 5 << 8, light = 1u << 30 | 4 | 1 << 8;
+    const struct { Surf* s; u32 mask, blend[3]; float want[4]; } way[] = {
+        {&own, 0x7, {over, over}, {0.375f, 0.75f, 0, 0.75f}},          // two of them one over the other let a quarter through
+        {&own, 0xf, {over, over}, {0.375f, 0.75f, 0, 0.75f}},
+        {&own, 0x7, {over, light}, {0.5f, 1, 0, 0.5f}},                // light covers nothing
+        {&any, 0x7, {over, over}, {0.375f, 0.75f, 0, 0}},
+        {&any, 0xf, {over, over}, {0.375f, 0.75f, 0, 0.375f}}};
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof way / sizeof *way; i++) {
+        into(way[i].s, NULL);
+        draw(VS_FULL, PS_NOTHING, 3);
+        for (int k = 0; k < 2; k++) {
+            into(way[i].s, NULL);
+            g_ctx[0x08E] = way[i].mask;
+            g_ctx[0x1E0] = way[i].blend[k];
+            draw(VS_FULL, PS_GLASS, 3);
+        }
+        submit();
+        float (*p)[4] = picture(*way[i].s, 0);
+        for (int c = 0; c < 4; c++)
+            if (fabsf(p[256 * 64 + 100][c] - way[i].want[c]) > 0.005f) {
+                bad = 1;
+                printf("see-through %u, part %d: %g for %g\n", i, c, p[256 * 64 + 100][c], way[i].want[c]);
+            }
+    }
+    VkImage img;
+    VkImageView view;
+    u32 w, h;
+    d1_draw_lock();
+    if (d1_draw_display_image(own.a, &img, &view, &w, &h) || !view || w != 256 || h != 128 || d1_draw_display_eyes(own.a)) bad = 1;  // one picture for both eyes
+    d1_draw_unlock();
+    d1_draw_see_through(0, 0);
+    printf(bad ? "FAIL: the interface's own picture\n" : "PASS: the interface's own picture knows how much it covers\n");
+    return bad;
+}
+
 // Pipelines are built while the game goes on, and draws whose isn't there yet are left out. A picture that lost one of the
 // passes that fill it is not shown, nor one that nothing was drawn into; and where only blending or masks differ from a
 // pipeline that exists, that one is used until the right one is there. "late" is a run of its own: the others build at once.
@@ -898,6 +945,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "bench")) { bench(); return 0; }
     if (is_late) _exit(late());
     int bad = check();
+    bad |= see_through();
     if (!g_one) {
         bad |= layers(0);
         g_copies = 1;
