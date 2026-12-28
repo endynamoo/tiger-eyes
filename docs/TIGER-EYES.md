@@ -2,8 +2,8 @@
 # Tiger Eyes: the plan
 
 A project of its own, built on [Project Tiger](https://github.com/p3n1cillin/project-tiger-source): Destiny 1 on your own PC, with people to play with when nobody is there, and from the
-inside with a VR headset. **Tiger Eyes is a working name**: whether it becomes "Project Tiger VR" or stays a name of its own is being asked. The launcher knows it from
-one file ([launcher/Name.cmake](../launcher/Name.cmake)); this page and its file name are the only other place.
+inside with a VR headset. The name stands in the [README](../README.md), here, and for the launcher in one file
+([launcher/Name.cmake](../launcher/Name.cmake)).
 
 Unofficial. Bungie and Sony have not made it, do not support it and have nothing to do with it. Project Tiger's people have not checked it either: what goes wrong here is ours, and is
 reported here, not there.
@@ -38,10 +38,12 @@ the chosen copy once and writes two lists the servers need, on this PC (the butt
 | one branch a feature (`bots-*`, `native-*`, `study-*`, ...) | from upstream's `main`, or from the feature it needs; small enough to be read | **yes**: each stays a pull request that could be sent today |
 | `all-features` | all of them merged; what is played with | no: only merges |
 | `tiger-eyes` | `all-features`, and what makes this a project: `launcher/`, this page, how releases are made | no |
+| `media` | the README's clips and nothing else, with no history in common: no picture of the game lies in the source | never |
 
 Rules:
 
-1. **A change to a file upstream has goes on a feature branch**, never on `tiger-eyes` alone. Here everything new lies in files upstream does not have, so a merge cannot collide with it.
+1. **A change to a file upstream has goes on a feature branch**, never on `tiger-eyes` alone. The one exception is `README.md`: ours is another page, so at a merge
+   ours stays, and what is new in theirs is read for what ours has to say. Here everything new lies in files upstream does not have, so a merge cannot collide with it.
 2. **Merge, do not rebase**, and in one direction: `upstream/main` → feature branches → `all-features` → `tiger-eyes`.
 3. **At least once a week, and before each release**: fetch upstream, merge, run the tests, play one session of each kind (monitor, stereo, a match, a strike). Upstream releases nearly every day; we do not
    have to follow each one, but never fall behind the release whose servers and scripts we ship.
