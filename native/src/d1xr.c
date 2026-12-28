@@ -75,6 +75,7 @@ XR_FUNCS(X)
 
 enum { IMG_NONE, IMG_READY, IMG_FILLED };  // the swapchain image the next picture goes into: none, free, a picture is in it (a newer one may replace it)
 #define MAX_XR_IMAGES 16
+enum { WIN_LEFT, WIN_FULL, WIN_EYES };  // the left eye, cut to the window's shape; all of it, stretched; whichever eye is drawn
 
 typedef struct {
     XrSwapchain sc;
@@ -107,6 +108,8 @@ static struct {
     Screen flat, eyes;
     Screen* pending;     // recorded, not yet submitted
     u32 left;            // the pair whose left eye is in eyes.mid
+    float left_tan[4];   // that eye's edges
+    int window;          // what the window shows in stereo: WIN_*
     int stereo;          // the eyes are shown, not the flat screen
     int flat_run;        // pictures without a label in a row
     struct { D1VrPose eye[2]; float tan[2][4]; u64 ns; } next, filled, seen;  // the pair recorded, submitted, released
@@ -414,11 +417,12 @@ static void screen_hand_over(Screen* s) {
     s->shown = 1;
 }
 
-// The present's: can a picture of w x h go into it?
-static int screen_ready(Screen* s, u32 w, u32 h) {
+// The present's: is it one for pictures of w x h, and can one go into it now?
+static int screen_fits(Screen* s, u32 w, u32 h) {
     s->want_w = w, s->want_h = h;  // (made by the headset's thread)
-    return s->sc && s->for_w == w && s->for_h == h && s->state != IMG_NONE;
+    return s->sc && s->for_w == w && s->for_h == h;
 }
+static int screen_ready(Screen* s, u32 w, u32 h) { return screen_fits(s, w, h) && s->state != IMG_NONE; }
 
 static const VkImageSubresourceLayers k_layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 
@@ -452,21 +456,45 @@ static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
     return 1;
 }
 
+// The eyes come in turn, which flickers in the window: it keeps the left one. An eye's picture isn't in the shape its pixels say, so the part of it
+// that looks right in the window's shape is taken.
+static void record_window(VkCommandBuffer cb, const D1XrPicture* p, Screen* s) {
+    if (xr.window == WIN_EYES || !(xr.left_tan[1] > xr.left_tan[0]) || !(xr.left_tan[2] > xr.left_tan[3])) return;
+    float w = (float)(s->w / 2), h = (float)s->h, x0 = 0, x1 = w, y0 = 0, y1 = h;
+    if (xr.window == WIN_LEFT) {
+        float across = xr.left_tan[1] - xr.left_tan[0], up = xr.left_tan[2] - xr.left_tan[3], shape = (float)p->win_size.width / (float)p->win_size.height;
+        float cx = -xr.left_tan[0] / across * w, cy = xr.left_tan[2] / up * h;  // straight ahead
+        float half_x = fminf(cx, w - cx), half_y = half_x / w * across / shape / up * h;
+        if (half_y > fminf(cy, h - cy)) { half_y = fminf(cy, h - cy); half_x = half_y / h * up * shape / across * w; }
+        x0 = cx - half_x; x1 = cx + half_x; y0 = cy - half_y; y1 = cy + half_y;
+        if (x1 - x0 < 16 || y1 - y0 < 16) return;
+    }
+    image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkImageBlit bl = {k_layer, {{(s32)x0, (s32)y0, 0}, {(s32)x1, (s32)y1, 1}}, k_layer, {{0, 0, 0}, {(s32)p->win_size.width, (s32)p->win_size.height, 1}}};
+    vkCmdBlitImage(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p->win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+}
+
 static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
     u32 pair = d1_vr_pair(p->tag);
     Screen* s = &xr.eyes;
     if (!d1_vr_eye(p->tag)) {
         xr.left = 0;
-        if (!p->w || !p->h || !screen_ready(s, p->w, p->h)) return 0;
+        if (!p->w || !p->h || !screen_fits(s, p->w, p->h)) return 0;
         image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         to_mid(cb, s, p, 0, 2);
         xr.left = pair;
+        if (!d1_vr_edges(p->tag, xr.left_tan)) memset(xr.left_tan, 0, sizeof xr.left_tan);
+        record_window(cb, p, s);
         return 0;  // nothing to hand over yet
     }
     int whole = xr.left == pair && s->for_w == p->w && s->for_h == p->h;
     xr.left = 0;
+    if (whole) {
+        to_mid(cb, s, p, 1, 2);  // before the window changes: it may be where the picture is
+        record_window(cb, p, s);
+    }
     if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.tan, &xr.next.ns) || !screen_ready(s, p->w, p->h)) return 0;
-    to_mid(cb, s, p, 1, 2);
     to_headset(cb, s);
     return 1;
 }
@@ -673,6 +701,8 @@ void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
     if (!xr.on) return;
     xr.width = d1_vr_env("D1_VR_SCREEN_WIDTH", 3.0f, 0.5f, 20.0f);
     xr.dist = d1_vr_env("D1_VR_SCREEN_DISTANCE", 2.5f, 0.5f, 20.0f);
+    const char* e = getenv("D1_VR_WINDOW");
+    xr.window = e && !strcmp(e, "full") ? WIN_FULL : e && !strcmp(e, "eyes") ? WIN_EYES : WIN_LEFT;
     int locked = queue_enter();
     int ok = session_make(inst, pd, dev, qfam);
     if (!ok && xr.session) { xrDestroySession(xr.session); xr.session = XR_NULL_HANDLE; }
