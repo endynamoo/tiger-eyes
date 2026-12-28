@@ -49,7 +49,9 @@ Enter. The game goes there by itself: orbit is only passed on the loading screen
   fireteam's leader has the list.
 - With a controller only, there is no list: it needs a keyboard.
 
-How it goes together was read from the game's code and tested without the game. Nobody has seen it in the game yet.
+Seen in the game on This PC (build 56578, native): patrol in the Cosmodrome, a story mission and two strikes, each straight from the
+Tower. Not tried yet: raids, with a fireteam, and on a shared server. There the matchmaking stays the server's: a strike still waits as
+long for other players as it does from orbit.
 
 ### Item maker
 
