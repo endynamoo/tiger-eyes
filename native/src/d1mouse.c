@@ -353,6 +353,15 @@ static int cui_video_skippable(void) {
     return id != 0x811c9dc5u && skipped == 0 && skippable != 0;
 }
 
+// A film is on the screen (skippable or not).
+int d1_mouse_film(void) {
+    u64 vp = EB + VA_VIDEO_PLAYER;
+    if (!d1_mem_valid(vp, 0x668)) return 0;
+    u32 id = 0;
+    memcpy(&id, (const void*)vp, 4);
+    return id != 0x811c9dc5u && !*(const u8*)(vp + 0x660);
+}
+
 static D1MouseUiMode cui_classify_ui(u64 mgr) {
     u64 top = cui_top_input_screen(mgr);
     if (!top) return cui_video_skippable() ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE;

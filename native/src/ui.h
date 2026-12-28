@@ -40,6 +40,7 @@ void d1_mouse_turn(float left, float up);  // the view by an angle, radians, wha
 int d1_camera_facing(float fwd[3]);        // d1interp.c: where the game's camera looks; 0: there is none
 int d1_camera_place(float pos[3]);         // and where it stands
 D1MouseUiMode d1_mouse_ui_mode(void);
+int d1_mouse_film(void);  // a film is on the screen
 int d1_mouse_menu(void);
 int d1_fov_available(void);
 void d1_mouse_cursor_norm(float* nx, float* ny);

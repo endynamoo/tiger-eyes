@@ -1818,8 +1818,10 @@ static int stereo_view(const CamPose* live, int is_fp, FpFrame* fp) {
     memcpy(cam.up, tl_blend.up, 12);
     cam.fov = tl_blend.fov;
     cam.fp_fov = tl_blend.fp_fov;
-    // menus and the settings panel are read on the flat screen
-    int stereo = is_fp && g_phase2_fp_ok && !d1_mouse_menu() && !d1_ui_open();
+    // Menus and the settings panel are read on the flat screen. A prompt ("Super Charged ... Dismiss") is a strip at the bottom of the
+    // world's picture and stays there until it is dismissed: it doesn't take the world away.
+    D1MouseUiMode ui = d1_mouse_ui_mode();
+    int stereo = is_fp && g_phase2_fp_ok && (ui == D1_UI_MODE_NONE || (ui == D1_UI_MODE_PROMPT && !d1_mouse_film())) && !d1_ui_open();
     tl_vr.first_person = is_fp;
     tl_vr.tag = d1_vr_view(&cam, late, ref, stereo, &aim, shift);
     if (!tl_vr.tag) return 0;
