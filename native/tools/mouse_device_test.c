@@ -15,6 +15,7 @@ static D1KbmGameplayState g_test_kbm;
 void d1_kbm_get(D1KbmGameplayState* out) { *out = g_test_kbm; }
 void d1_log(const char* fmt, ...) { (void)fmt; }
 int d1_render_height(void) { return 1080; }
+int d1_render_width(void) { return d1_render_height() * 16 / 9; }
 int d1_interp_enabled(void) { return 1; }
 int d1_mem_valid(u64 addr, u64 len) { return addr >= 0x10000 && len != 0; }
 void d1_code_poke(u64 addr, const void* bytes, u32 n) { (void)addr; (void)bytes; (void)n; }

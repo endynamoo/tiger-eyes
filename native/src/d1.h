@@ -83,6 +83,7 @@ void d1_detour_track_code(u64 addr, u32 n);
 int d1_detour_seal(void);
 int d1_detour_is_sealed(void);
 void d1_code_poke(u64 addr, const void* bytes, u32 n);
+int d1_render_width(void);
 int d1_render_height(void);      // loader.c: what the game renders at: 1080, or the raised height it started with
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
 enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX, D1_GUARD_RSI };
