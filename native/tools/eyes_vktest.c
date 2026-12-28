@@ -85,7 +85,13 @@ NOTHING(d1vk_geo_submit, u64 a, u64 b) NOTHING(d1vk_geo_use, u64 a, u64 n) NOTHI
 NOTHING(d1_prompts_button_draw, int i, u8* p, int n) NOTHING(d1_ftl_gpu_time, u64 a, u64 b) NOTHING(d1_ftl_qsubmit, u64 a)
 NOTHING(d1_ws_add, const char* w, u64 a, u64 t) NOTHING(d1_gpu_frame_stats, void) NOTHING(d1_kernel_wait_stats, void) NOTHING(d1_vk_stats, void)
 int d1_vk_guest_dev(u64 a, u64 n, u64* dev) { return -1; }
-int d1_vk_guest_buffer(u64 a, u64 n, VkBuffer* b, u64* off) { return -1; }
+static int g_copies;  // the guest's memory can be written by the GPU (layers)
+int d1_vk_guest_buffer(u64 a, u64 n, VkBuffer* b, u64* off) {
+    if (!g_copies || a < GUEST || a + n > GUEST + GUEST_SIZE) return -1;
+    *b = T.guest;
+    *off = a - GUEST;
+    return 0;
+}
 NONE(int, d1_capture_active, void)
 void d1_gpu_gone(const char* what, int r) { printf("FAIL: %s: %d\n", what, r); exit(1); }
 void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* di);
@@ -179,6 +185,7 @@ static void run(u32 kind, void* body) {
     case DM_CTX: { const u32* m = body; memcpy(g_rctx + m[0], m + 2, m[1] * 4); break; }
     case DM_FLUSH: d1_draw_flush_why(*(int*)body); break;
     case DM_REGION: d1_draw_region(*(u32*)body); break;
+    case DM_DMA: { const u64* m = body; assert(d1_draw_dma(m[0], m[1], m[2], 0, 0)); break; }
     }
 }
 static void setf(u32* r, float v) { memcpy(r, &v, 4); }
@@ -307,7 +314,7 @@ static const char* device(void) {
     memset(zero, 0, PAGE);
     T.table = buffer((u64)GCN_MEM_PAGES * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, (void**)&T.table_map, &T.table_dev);
     for (u64 p = 0; p < GCN_MEM_PAGES; p++) T.table_map[p] = T.zero_dev - p * PAGE;
-    T.guest = buffer(GUEST_SIZE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, (void**)&T.guest_map, &T.guest_dev);
+    T.guest = buffer(GUEST_SIZE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void**)&T.guest_map, &T.guest_dev);
     d1vk_set_extra_map(GUEST, GUEST_SIZE, T.guest_dev);
 #ifdef _WIN32
     if (VirtualAlloc((void*)(uintptr_t)GUEST, GUEST_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void*)(uintptr_t)GUEST) return "its addresses are taken";
@@ -476,6 +483,20 @@ static void world(const Eyes* e) {
         }
 }
 
+// The next frame's camera, by a head that all but holds still: a headset's poses differ in their last digits all the same
+static void next_camera(const Eyes* e, int n) {
+    for (int i = 0; i < 2; i++)
+        for (int k = 0; k < 3; k++) g_head.eye[i].pos[k] += (float)((n * 7 + i * 3 + k) % 5 - 2) * 3e-7f;
+    D1VrCam c = {{(float)e->at[0], (float)e->at[1], (float)e->at[2]}, {(float)cos(e->yaw), (float)sin(e->yaw), 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
+    float shift[3], m[16] = {0};
+    u32 tag = d1_vr_view(&c, 0, 0, 1, &aim, shift);
+    m[0] = 1 / tanf(c.fov / 2);
+    m[5] = m[0] * 16 / 9;
+    m[10] = e->m[10]; m[11] = -1; m[14] = e->m[14];
+    assert(tag && d1_vr_frustum(tag, m, 0));
+    d1_vr_projection(tag, c.fov, m);
+}
+
 static void submit(void) {  // everything drawn so far, and the GPU done with it
     memcpy(T.guest_map, (void*)(uintptr_t)GUEST, GUEST_SIZE);
     dq_drain(d1_split);
@@ -630,6 +651,112 @@ static int check(void) {
     return bad != 0;
 }
 
+// The game draws the ground in layers: the first one with its depth, the next ones where the depth is EQUAL. Their
+// constants are the same but come in different buffers, and the game is at work on the next frames meanwhile. Each layer has
+// to land on the last bit where the first one did, or it is gone for that frame. copied: the upper layer's constants get into
+// their buffer by a copy among the GPU's commands, and until that has run another view's are in it.
+static int layers(int copied) {
+    Eyes e = camera();
+    world(&e);
+    double right[3], c2w[4][4] = {{0}};
+    const float *f = e.cam.fwd, *u = e.cam.up;
+    CROSS(right, f, u);
+    for (int i = 0; i < 3; i++) { c2w[0][i] = right[i]; c2w[1][i] = u[i]; c2w[2][i] = -f[i]; c2w[3][i] = e.cam.pos[i]; }
+    c2w[3][3] = 1;
+    EyeM4 cam = mat(c2w), view = rigid_inverse(cam), proj = {{{e.m[0], 0, 0, 0}, {0, e.m[5], 0, 0}, {0, 0, -1 - (double)e.m[10], -1}, {0, 0, -(double)e.m[14], 0}}}, vp = eye_mul(&view, &proj);
+    Surf ground = surf(W, H, 0), depth = surf(W, H, 1), upper = surf(W, H, 0);
+    int lost = 0, all = 0;
+    for (int n = 0; n < 12; n++) {
+        u64 cb[3];
+        float (*r[3])[4];
+        for (int i = 0; i < 3; i++) { r[i] = guest(13 * 16, &cb[i]); put(r[i], vp); put(r[i] + 4, cam); }
+        if (copied) for (int k = 0; k < 4; k++) { r[1][3][k] += 0.7f * r[1][0][k]; r[1][7][k] += 0.7f * r[1][4][k]; }
+        into(NULL, &depth);
+        g_ctx[0] = 1;
+        draw(VS_FULL, -1, 3);
+        into(&upper, NULL);
+        draw(VS_FULL, PS_COLOUR, 3);  // -1..1 everywhere
+        into(&ground, &depth);
+        vsharp(&g_shr[0x4C], cb[0], 13); vsharp(&g_shr[0x50], g_places, NTRI * 3);
+        draw(VS_GEO, PS_COLOUR, NTRI * 3);
+        dq_drain(d1_split);
+        next_camera(&e, n);
+        if (copied) {
+            assert(d1_split_dma(cb[1], cb[2], 13 * 16));
+            memcpy(dq_put(d1_split, DM_DMA, 24), (u64[3]){cb[1], cb[2], 13 * 16}, 24);
+        }
+        into(&upper, &depth);
+        g_ctx[0x200] = 2 | 2 << 4;  // where the depth is EQUAL, and it stays
+        vsharp(&g_shr[0x4C], cb[1], 13); vsharp(&g_shr[0x50], g_places, NTRI * 3);
+        draw(VS_GEO, PS_COLOUR, NTRI * 3);
+        submit();
+        memcpy(r[1], r[2], 13 * 16);  // (the GPU's copy went into the mirror of this memory)
+        for (int eye = 0; eye < 2; eye++) {
+            const float* d = (const float*)picture(depth, eye);
+            float (*p)[4] = picture(upper, eye);
+            int gone = 0, there = 0;
+            for (int i = 0; i < W * H; i++) if (d[i] > 0) { there++; gone += fabsf(p[i][0]) < 2; }
+            all += there; lost += gone;
+            if (gone) printf("frame %d, eye %d: the upper layer is missing in %d of %d pixels\n", n, eye, gone, there);
+        }
+    }
+    assert(all > W * H);
+    printf("%s: layers of the same shape lie on each other in every frame%s\n", lost ? "FAIL" : "PASS", copied ? ", with constants still to be copied, too" : "");
+    return lost != 0;
+}
+
+// Pipelines are built while the game goes on, and draws whose isn't there yet are left out. A picture that lost one of the
+// passes that fill it is not shown, nor one that nothing was drawn into; and where only blending or masks differ from a
+// pipeline that exists, that one is used until the right one is there. "late" is a run of its own: the others build at once.
+static atomic_int g_stall, g_built;
+static PFN_vkCreateGraphicsPipelines g_real_create;
+static VKAPI_ATTR VkResult VKAPI_CALL slow_create(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo* gp, const VkAllocationCallbacks* a, VkPipeline* p) {
+    while (atomic_load(&g_stall)) usleep(1000);
+    VkResult r = g_real_create(d, c, n, gp, a, p);
+    atomic_fetch_add(&g_built, 1);
+    return r;
+}
+static void all_built(void) {
+    atomic_store(&g_stall, 0);
+    while (pipes_open()) usleep(1000);
+    atomic_store(&g_stall, 1);
+}
+static int late(void) {
+    g_real_create = vkCreateGraphicsPipelines;
+    vkCreateGraphicsPipelines = slow_create;
+    atomic_store(&g_stall, 1);
+    Surf pic = surf(W, H, 0), other = surf(W, H, 0);
+#define PASS_INTO(s, mask, blend) (into(&(s), NULL), g_ctx[0x08E] = (mask), g_ctx[0x1E0] = (blend), draw(VS_FULL, PS_COLOUR, 3), dq_drain(d1_split))
+    PASS_INTO(pic, 0xf, 0);
+    assert(pipes_open() == 1 && d1_draw_flip(pic.a) && D.held == 1);  // nothing in it yet
+    all_built();
+    PASS_INTO(pic, 0xf, 0);
+    assert(!d1_draw_flip(pic.a) && d1_draw_flip(pic.a));  // whole; then the same again, with nothing new in it
+    PASS_INTO(other, 0xf, 0);
+    assert(!d1_draw_flip(other.a) && d1_draw_flip(pic.a));  // what pic holds was shown before other
+    PASS_INTO(pic, 0xf, 0);
+    assert(!d1_draw_flip(pic.a));
+    // another mask on the same target: made with the pipeline there is
+    u64 before = D.stand_ins;
+    PASS_INTO(pic, 0x7, 0);
+    assert(pipes_open() == 1 && D.stand_ins == before + 1 && !d1_draw_flip(pic.a));
+    all_built();
+    PASS_INTO(pic, 0x7, 0);
+    assert(D.stand_ins == before + 1 && !d1_draw_flip(pic.a));
+    // one that blends is something else than one that doesn't
+    PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
+    assert(pipes_open() == 1 && D.stand_ins == before + 1 && d1_draw_flip(pic.a));
+    PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
+    D.hole_ns -= 5000000000ull;
+    assert(!d1_draw_flip(pic.a));  // for seconds: a picture with a hole is better than none
+    all_built();
+    PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
+    assert(!d1_draw_flip(pic.a) && !D.hole_ns && atomic_load(&g_built) == 3);
+#undef PASS_INTO
+    printf("PASS: a picture is shown when it is whole\n");
+    return 0;
+}
+
 // What the thread that records does for a draw. The frame is the check's world pass, over and over, every draw with constants of its own.
 static void bench(void) {
     enum { N = 4000, ROUNDS = 12 };
@@ -703,7 +830,8 @@ int main(int argc, char** argv) {
     g_loud = getenv("LOUD") != NULL;
     g_one = argc > 1 && !strcmp(argv[1], "one");
     env("D1_VR", g_one ? "" : "3");
-    env("D1_SYNC_PIPELINES", "1");
+    int is_late = argc > 1 && !strcmp(argv[1], "late");
+    if (!is_late) env("D1_SYNC_PIPELINES", "1");
     env("D1_NO_PIPELINE_CACHE", "1");
     const char* no = device();
     if (no) { printf("SKIP: %s\n", no); return 0; }
@@ -714,7 +842,13 @@ int main(int argc, char** argv) {
     d1_vr_ready(1);
     assert(!dq_start(&g_q, 4u << 20, run) && d1_draw_split(&g_q));
     if (argc > 1 && !strcmp(argv[1], "bench")) { bench(); return 0; }
+    if (is_late) _exit(late());
     int bad = check();
+    if (!g_one) {
+        bad |= layers(0);
+        g_copies = 1;
+        bad |= layers(1);
+    }
     if (g_loud) d1_draw_stats();
     fflush(stdout);
     _exit(bad);

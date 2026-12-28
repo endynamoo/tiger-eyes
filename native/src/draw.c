@@ -145,6 +145,10 @@ static struct {
     int fb;  // D1_FEEDBACK_LOOP
     int eyes;  // D1_VR=3: 2D images are bound as arrays, and draws of the player's view make both eyes' pictures
     u64 eye_draws, eye_passes, eye_made, eye_not;
+    int hole;                 // since the last flip, a draw that fills a picture was left out
+    u64 equal, equal_not, equal_late;  // layers drawn where the depth is EQUAL; those with no matrix of the player's found; left out
+    u64 hole_ns, held, stand_ins;  // since when no whole picture came; flips not shown; draws made with the nearest pipeline
+    struct { u64 addr, gen; } flipped[8];
     VkDescriptorSetLayout cs_dsl;  // D1_COMPUTE: made at the first dispatch
     VkPipelineLayout cs_pl;
     VkDescriptorSet cs_set;
@@ -1481,6 +1485,9 @@ static int encode_direct(u32* v) {
 // says that there are two (GCN_EYE_PAIR). Only the thread that reads the command stream uses this.
 static struct {
     EyeView view[4];  // the player's projections seen in the newest frames
+    EyeCams made[4];  // and what each was made with
+    struct { u64 is; unsigned id; } known[16];  // the newest views' constants, and the head pose each was first told by
+    u64 moved, other_pose;
     int nview, next;
     EyeCams cams[4];
     int ncams;
@@ -1506,7 +1513,18 @@ static typeof(E.quiet[0])* eye_quiet(int k) {
 static void eye_learn(const EyeCams* cam, double c, double d) {
     int k = 0;
     while (k < E.nview && !(fabs(E.view[k].c - c) <= 1e-6 && fabs(E.view[k].d - d) <= 1e-6)) k++;
-    if (k < E.nview && E.view[k].id == cam->id) return;
+    // Where the eyes are in the head is the headset's doing and stays, but every pose gives it with other last digits. It has
+    // to be the same number for all of a frame, whose constants come in several buffers and are met while the next frames'
+    // poses arrive: a layer drawn where the depth is EQUAL is gone if one bit differs. So the first one is kept until the
+    // player really moves the lenses.
+    if (k < E.nview) {
+        const float *a = E.made[k].edge, *b = cam->edge;  // edge, eye_edge, off, axes: all floats, one after another
+        const size_t n = (offsetof(EyeCams, depth) - offsetof(EyeCams, edge)) / 4;
+        float far = 0;
+        for (size_t i = 0; i < n; i++) far = fmaxf(far, fabsf(a[i] - b[i]));
+        if (far < 2e-4f) return;
+        E.moved++;
+    }
     if (k == E.nview) {
         if (E.nview < 4) E.nview++;
         else k = E.next++ & 3;
@@ -1514,6 +1532,7 @@ static void eye_learn(const EyeCams* cam, double c, double d) {
                2 * atan(cam->edge[1]) * 57.29578, 2 * atan(cam->edge[2]) * 57.29578, 1000 * (cam->off[1][0] - cam->off[0][0]));
     }
     E.view[k] = eye_view_make(cam, c, d);
+    E.made[k] = *cam;
     E.reach = (float)(E.view[k].mid.sx * fmaxf(fabsf(cam->off[0][0]), fabsf(cam->off[1][0])));
 }
 // The V# at v names n records of 16 bytes at base. 1: it now names each eye's copy of them.
@@ -1537,7 +1556,15 @@ static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
             E.ncams = d1_vr_cams(E.cams, 4);
             if (!E.ncams) E.nview = 0;  // no frame for both eyes lately
             int kind = eye_scope(r, E.cams, E.ncams, &which, &c, &d);
-            if (kind == 1) { eye_learn(&E.cams[which], c, d); E.views++; }
+            if (kind == 1) {
+                eye_learn(&E.cams[which], c, d);
+                u64 is = 0xcbf29ce484222325ull;
+                for (int i = 0; i < 32; i++) { u32 x; memcpy(&x, &r[i / 4][i % 4], 4); is = (is ^ x) * 0x100000001b3ull; }
+                int q = (int)(is >> 60);
+                if (E.known[q].is != is) E.known[q].is = is, E.known[q].id = E.cams[which].id;
+                else E.other_pose += E.known[q].id != E.cams[which].id;  // the same view, and a newer pose fits it, too
+                E.views++;
+            }
             if (kind == 2) { s->got |= EYE_OTHER; E.others++; }
         }
         if (E.nview && !(s->got & EYE_OTHER)) {
@@ -3026,12 +3053,24 @@ static pthread_cond_t g_pj_c = PTHREAD_COND_INITIALIZER;
 static struct PipeJob *g_pj_head, *g_pj_tail;
 static pthread_cond_t g_pj_done = PTHREAD_COND_INITIALIZER;
 static int g_pj_queued;
+// Helpers join in while the queue is long: in a new place more than a thousand are needed at once, about 80 ms each, and
+// until then the world has holes. They run below the game's threads.
+enum { PIPE_THREADS = 4, PIPE_HELPERS = 6, PIPE_LONG = 16 };
+static pthread_cond_t g_pj_many = PTHREAD_COND_INITIALIZER;
+static atomic_int g_pj_open;  // asked for and not built yet
+static int pipes_open(void) { return atomic_load_explicit(&g_pj_open, memory_order_relaxed); }
+#ifdef _WIN32
+void d1w_thread_below(void);  // win32.c
+#endif
 static void* pipe_worker(void* arg) {
-    (void)arg;
-    pthread_setname_np(pthread_self(), "d1 pipelines");
+    int helper = arg != NULL;
+    pthread_setname_np(pthread_self(), helper ? "d1 pipelines +" : "d1 pipelines");
+#ifdef _WIN32
+    if (helper) d1w_thread_below();
+#endif
     for (;;) {
         pthread_mutex_lock(&g_pj_m);
-        while (!g_pj_head) pthread_cond_wait(&g_pj_c, &g_pj_m);
+        while (helper ? g_pj_queued < PIPE_LONG : !g_pj_head) pthread_cond_wait(helper ? &g_pj_many : &g_pj_c, &g_pj_m);
         struct PipeJob* j = g_pj_head;
         g_pj_head = j->next;
         if (!g_pj_head) g_pj_tail = NULL;
@@ -3042,6 +3081,7 @@ static void* pipe_worker(void* arg) {
         j->p = p;
         pthread_mutex_lock(&g_pj_m);
         __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
+        atomic_fetch_sub(&g_pj_open, 1);
         pthread_cond_broadcast(&g_pj_done);
         pthread_mutex_unlock(&g_pj_m);
     }
@@ -3054,8 +3094,8 @@ static int pipe_async(void) {
     if (!on) { d1_log("[draw] D1_SYNC_PIPELINES: pipelines are built when first needed, on the GPU thread (old way)"); return on; }
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     int n = ncpu > 6 ? (int)(ncpu - 4) : 2;
-    if (n > 4) n = 4;
-    int started = 0;
+    if (n > PIPE_THREADS) n = PIPE_THREADS;
+    int started = 0, helpers = 0;
     for (int i = 0; i < n; i++) {
         pthread_t th;
         if (pthread_create(&th, NULL, pipe_worker, NULL) == 0) {
@@ -3064,6 +3104,12 @@ static int pipe_async(void) {
         }
     }
     if (!started) on = 0;
+    int more = D.eyes && ncpu >= 12 ? (int)ncpu - 10 : 0;  // D1_VR=3: a headset shows every hole
+    for (int i = 0; started && i < more && i < PIPE_HELPERS; i++) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, pipe_worker, &g_pj_many) == 0) { pthread_detach(th); helpers++; }
+    }
+    if (helpers) d1_log("[draw] and on %d more, behind the game, while many are waiting", helpers);
     d1_log("[draw] new pipelines are built on %d worker threads%s", started,
            d1vk_cache_control() ? "; cached ones at once" : " (this driver can't tell cached ones apart: all go to the workers)");
     return on;
@@ -3079,6 +3125,45 @@ static int pipe_wait(const struct PipeJob* j) {
     pthread_mutex_unlock(&g_pj_m);
     return 1;
 }
+static int g_pipe_first;  // the next one asked for goes before the others
+// While a pipeline is built: one that exists with the same shaders and targets, and another way only to blend or to mask.
+static struct { PipeKey like; VkPipeline p; } g_near[1024];
+static PipeKey near_key(const PipeKey* k) {
+    PipeKey n = *k;
+    for (int i = 0; i < 8; i++) if (k->target_mask >> 4 * i & 15) n.target_mask |= 15u << 4 * i;  // which targets it writes stays
+    n.color_control &= PIPE_DUAL_SRC | PIPE_EYES;
+    for (int i = 0; i < 8; i++) n.blend[i] &= 1u << 30;  // whether it blends at all stays
+    return n;
+}
+static void near_note(const PipeKey* k, VkPipeline p) {
+    if (!D.eyes || !p) return;
+    PipeKey n = near_key(k);
+    u32 h = key_hash(&n) & 1023;
+    g_near[h].like = n;
+    g_near[h].p = p;
+}
+static VkPipeline pipe_near(const PipeKey* k) {
+    PipeKey n = near_key(k);
+    u32 h = key_hash(&n) & 1023;
+    return g_near[h].p && !memcmp(&g_near[h].like, &n, sizeof n) ? g_near[h].p : VK_NULL_HANDLE;
+}
+// D1_VR=3: what a pipeline asked for in the middle of play has that those built before did not (each one is a draw missing
+// for some frames)
+static u64 g_pipe_why[8];
+static const char* const k_pipe_why[8] = {"new shaders", "blend", "write mask", "colour control", "colour formats", "depth format", "one or both eyes", "shape"};
+static void pipe_why(const PipeKey* k) {
+    u32 best = ~0u;
+    for (u32 i = 0; i < D.pcap; i++) {
+        const PipeKey* o = &D.pt[i].key;
+        if (!D.pt[i].used || o == k || o->vs != k->vs || o->ps != k->ps || !memcmp(o, k, sizeof *k)) continue;
+        u32 d = (memcmp(o->blend, k->blend, sizeof k->blend) ? 2u : 0) | (o->target_mask != k->target_mask ? 4u : 0) |
+                ((o->color_control ^ k->color_control) & ~PIPE_EYES ? 8u : 0) | (memcmp(o->color, k->color, sizeof k->color) ? 16u : 0) |
+                (o->depth != k->depth ? 32u : 0) | ((o->color_control ^ k->color_control) & PIPE_EYES ? 64u : 0) | (o->topo_class != k->topo_class || o->gs != k->gs ? 128u : 0);
+        if (best == ~0u || __builtin_popcount(d) < __builtin_popcount(best)) best = d;
+    }
+    if (best == ~0u) best = 1;
+    for (int i = 0; i < 8; i++) g_pipe_why[i] += best >> i & 1;
+}
 static VkPipeline get_pipeline(const PipeKey* k) {
     static PipeKey last_k;
     static VkPipeline last_p;
@@ -3093,6 +3178,7 @@ static VkPipeline get_pipeline(const PipeKey* k) {
             slot->p = slot->job->p;
             free(slot->job);
             slot->job = NULL;
+            near_note(k, slot->p);
         }
         last_k = *k; last_p = slot->p;
         return slot->p;
@@ -3102,16 +3188,20 @@ static VkPipeline get_pipeline(const PipeKey* k) {
     if (pipe_async()) {
         if (d1vk_cache_control() && create_pipeline(k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &slot->p) == VK_SUCCESS) {
             D.pipe_cached++;
+            near_note(k, slot->p);
             return slot->p;
         }
+        if (D.eyes && !d1_vr_settling()) pipe_why(k);
         struct PipeJob* j = calloc(1, sizeof *j);
         if (j) {
             j->key = *k;
             pthread_mutex_lock(&g_pj_m);
-            if (g_pj_tail) g_pj_tail->next = j; else g_pj_head = j;
-            g_pj_tail = j;
+            if (g_pipe_first) { j->next = g_pj_head; g_pj_head = j; if (!g_pj_tail) g_pj_tail = j; }
+            else { if (g_pj_tail) g_pj_tail->next = j; else g_pj_head = j; g_pj_tail = j; }
             g_pj_queued++;
+            atomic_fetch_add(&g_pj_open, 1);
             pthread_cond_signal(&g_pj_c);
+            if (g_pj_queued >= PIPE_LONG) pthread_cond_signal(&g_pj_many);
             pthread_mutex_unlock(&g_pj_m);
             slot->job = j;
             D.pipe_async++;
@@ -4818,6 +4908,9 @@ static int draw_eyes(Target* const* col, Target* dep, const DrawMsg* m) {
     for (int i = 0; i < n; i++) {
         if (all[i]->layers > 1 || all[i]->w * 24 < (u32)d1_render_width() || all[i]->h * 24 < (u32)d1_render_height()) return 0;
         any |= all[i]->eyes == 2;
+        // the picture itself from the first frame on, in orbit and in menus too: a pipeline built for one picture is of
+        // no use for two, and would be built again just when the player arrives somewhere
+        any |= all[i]->w == (u32)d1_render_width() && all[i]->h == (u32)d1_render_height();
     }
     if (!any && !(m->eye & EYE_VIEW)) {
         if (m->eye & EYE_OTHER) return 0;
@@ -4838,6 +4931,38 @@ static int draw_eyes(Target* const* col, Target* dep, const DrawMsg* m) {
     for (int i = 0; i < n; i++) promote_eyes(all[i]);
     D.eye_draws++;
     return 1;
+}
+
+// Does this draw's viewport cover its target, and is that more than a few pixels?
+static int fills_target(const u32* ctx, Target* const* col) {
+    const Target* t = NULL;
+    for (int i = 0; i < 8 && !t; i++) t = col[i];
+    if (!t || t->w * 24 < (u32)d1_render_width() || t->h * 24 < (u32)d1_render_height()) return 0;
+    return 2 * fabsf(f32(ctx[0x10F])) >= 0.9f * (float)t->w && 2 * fabsf(f32(ctx[0x111])) >= 0.9f * (float)t->h;
+}
+// At each flip, on the thread that records, after everything drawn before it. 1: there is no whole new picture at addr:
+// one of the passes that fill it was left out, or nothing was drawn there since it was last shown. Whoever shows
+// pictures keeps the last one then. Not for ever: after a few seconds an old one is better than none.
+int d1_draw_flip(u64 addr) {
+    if (!D.ok || !D.eyes || !addr) return 0;
+    pthread_mutex_lock(&D.m);
+    const Target* t = find_target(addr);
+    int hole = D.hole, old = 0, i = 0;
+    D.hole = 0;
+    if (t && !t->fresh) {
+        while (i < 7 && D.flipped[i].addr && D.flipped[i].addr != addr) i++;
+        old = D.flipped[i].addr == addr && D.flipped[i].gen == t->gen;
+        D.flipped[i].addr = addr;
+        D.flipped[i].gen = t->gen;
+    }
+    u64 now = now_ns();
+    int bad = hole || old;
+    if (!bad) D.hole_ns = 0;
+    else if (!D.hole_ns) D.hole_ns = now;
+    if (bad && now - D.hole_ns > 4000000000ull) bad = 0;
+    D.held += (u64)bad;
+    pthread_mutex_unlock(&D.m);
+    return bad;
 }
 
 // Records a draw. m: it came through the queue; else the registers sh and uc and the images img are read here.
@@ -4917,6 +5042,12 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     static int keep_ps = -1;
     if (keep_ps < 0) { const char* e = getenv("D1_DROP_IDLE_PS"); keep_ps = e && !strcmp(e, "0"); }
     if (D.eyes && m) draw_eyes(col, dep, m);  // (with the pixel shader still there: m has its images)
+    const int layer = D.eyes && m && dep && dep->eyes == 2 && (dctl & 0x72) == 0x22;  // on something drawn before
+    if (layer) {
+        D.equal++;
+        if (!(m->eye & (EYE_VIEW | EYE_OTHER)) && D.equal_not++ < 4)
+            d1_log("[eyes] a layer drawn where the depth is equal, and no matrix of the player's in it: VS 0x%lx PS 0x%lx, %u vertices", vs ? vs->addr : 0, ps ? ps->addr : 0, di->count);
+    }
     if (!keep_ps && !any_color && ps && ps->status == ST_OK && !ps->kills && !ps->writes_depth) ps = NULL;
 
     if (!D.merge_passes) ensure_pass(col, slice, dep, NULL, VK_NULL_HANDLE);  // D1_NO_PASS_MERGE: opened before the bindings
@@ -4998,8 +5129,12 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
             if (in) in += ni * 8 + stage_samplers(stages[s]) * 4;
         }
     }
+    // Draws that fill the picture (the last passes, mostly) are few, and without one of them it shows an old frame, or none
+    int fills = D.eyes && any_color && (prim == 17 || di->count <= 6) && di->instances <= 1 && fills_target(ctx, col);
+    g_pipe_first = fills;
     VkPipeline pipe = get_pipeline(&k);
-    if (!pipe && g_pipe_pending) { D.pipe_skips++; D.skipped--; skip("pipeline still being built"); goto out; }
+    if (!pipe && g_pipe_pending && D.eyes && (pipe = pipe_near(&k))) D.stand_ins++;
+    if (!pipe && g_pipe_pending) { D.hole |= fills; D.equal_late += (u64)layer; D.pipe_skips++; D.skipped--; skip("pipeline still being built"); goto out; }
     if (!pipe) { skip("pipeline"); goto out; }
 
     // descriptors: the images and samplers first, then a set for them. A draw that binds the same
@@ -5707,7 +5842,7 @@ int d1_draw_init(void) {
     get_sampler(sdefault);
     d1vk_geo_init(D.tl != VK_NULL_HANDLE);
     if (d1_vr_both_wanted())
-        d1_vr_both_eyes(D.eyes && D.sh_ok && D.tl && (!split || strcmp(split, "0")) && !env_on("D1_DRAW_SPLIT_AB"),
+        d1_vr_waits_for(pipes_open), d1_vr_both_eyes(D.eyes && D.sh_ok && D.tl && (!split || strcmp(split, "0")) && !env_on("D1_DRAW_SPLIT_AB"),
                         !D.eyes ? "the graphics card can't draw two views at once" : !D.sh_ok || !D.tl ? "no memory both can read" : "it needs both drawing threads");
     D.ok = 1;
     d1_log("[draw] draw execution ready (textures %s)", D.tex_on ? "read from game memory" : "off: grey stand-ins");
@@ -5749,6 +5884,14 @@ void d1_draw_stats(void) {
         if (E.late != late) d1_log("[eyes] %lu of these buffers were read through a memory copy still to run", E.late - late);
         late = E.late;
         memcpy(was, now, sizeof was);
+        d1_log("[eyes] flips not shown because a pass of theirs was missing: %lu; draws made with the nearest pipeline: %lu; the same view met again with a newer "
+               "head pose: %lu times (the eyes' place in the head is kept), the lenses moved %lu times", D.held, D.stand_ins, E.other_pose, E.moved);
+        d1_log("[eyes] layers drawn where the depth is equal: %lu; without a matrix of the player's: %lu; left out, their pipeline not there yet: %lu",
+               D.equal, D.equal_not, D.equal_late);
+        char why[256] = "";
+        for (int i = 0, n = 0; i < 8; i++)
+            if (g_pipe_why[i]) n += snprintf(why + n, sizeof why - (size_t)n, "%s%s %lu", n ? ", " : "", k_pipe_why[i], (unsigned long)g_pipe_why[i]);
+        d1_log("[eyes] pipelines first asked for in play, and what was new about them: %s; %d being built", *why ? why : "none", pipes_open());
     }
     d1_log("[draw] stream buffers reused %lu times, %lu not copied (no room); %lu table copies without room",
            P.snap_reuse, P.snap_fail, P.ce_fail);

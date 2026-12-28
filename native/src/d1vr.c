@@ -63,6 +63,7 @@ typedef struct {
     u64 ns;
 } Pair;
 
+typedef int (*D1VrMissing)(void);
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     Pair pair[PAIRS];
@@ -88,8 +89,13 @@ static struct {
     int have_knobs, own_edges;
     int cut_said;
     u32 flat;             // frames since the last one drawn from the head
+    u64 flat_ns, wait_ns;  // when they began; when the player arrived, while the headset waits for the world to be whole
 } V;                      // under g_m
-static atomic_int g_ready, g_clock_ok, g_hold, g_both;
+static atomic_int g_ready, g_clock_ok, g_hold, g_both, g_settling;
+static _Atomic(D1VrMissing) g_missing;
+static const u64 k_arrive_ns = 5000000000ull;                                        // flat for longer than this was no menu
+static const u64 k_wait_min_ns = 1000000000ull, k_wait_max_ns = 20000000000ull;  // before a second nothing has been asked for yet
+static const int k_wait_few = 8;
 static _Atomic(D1VrSource) g_source;
 static _Atomic(D1VrHandSource) g_hands;
 static float g_carry;     // the game's main thread only, as are the next two
@@ -153,6 +159,17 @@ void d1_vr_both_eyes(int can, const char* why) {
     atomic_store(&g_both, can);
     if (can) d1_log("[vr] both eyes are drawn in every frame (D1_VR=3)");
     else d1_log("[vr] D1_VR=3 is not possible here (%s): the eyes take turns, as with D1_VR=2", why);
+}
+void d1_vr_waits_for(int (*missing)(void)) { atomic_store(&g_missing, missing); }
+int d1_vr_settling(void) { return atomic_load_explicit(&g_settling, memory_order_relaxed); }
+// Under g_m, at each frame drawn from the head: 1: the headset had better not show it as the world yet.
+static int settling(u64 now, int* missing) {
+    D1VrMissing f = atomic_load(&g_missing);
+    if (V.flat && now - V.flat_ns > k_arrive_ns && f) V.wait_ns = now;
+    if (!V.wait_ns) return 0;
+    *missing = f ? f() : 0;
+    u64 t = now - V.wait_ns;
+    return t < k_wait_min_ns || (*missing > k_wait_few && t < k_wait_max_ns);
 }
 int d1_vr_both(void) { return atomic_load_explicit(&g_both, memory_order_relaxed); }
 // D1_VR_EYE=<width>x<height>: the size of an eye's picture, in the sixteens the game's tiled targets come in.
@@ -415,10 +432,16 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
     pthread_mutex_lock(&g_m);
     if (!tracked || V.k == 0) {  // the first view with a headset on is the game's own: its projection is what we learn from
         V.right_next = 0;
-        V.flat++;
+        if (!V.flat++) V.flat_ns = now;
+        V.wait_ns = 0;
+        atomic_store(&g_settling, 0);
         pthread_mutex_unlock(&g_m);
         return 0;
     }
+    int missing = 0, waits = d1_vr_both() && settling(now, &missing);
+    u64 waited = V.wait_ns && !waits ? now - V.wait_ns : 0;
+    if (!waits) V.wait_ns = 0;
+    atomic_store(&g_settling, waits);
     V.flat = 0;
     Pair* p = &V.pair[V.id % PAIRS];
     int both = d1_vr_both(), eye = !both && V.right_next && now - p->ns < k_pair_ns;
@@ -494,6 +517,7 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
         V.log_ns = now;
     }
     pthread_mutex_unlock(&g_m);
+    if (waited) d1_log("[vr] the world is shown in stereo now, %.1f s after arriving; %d pipelines are still being built", waited / 1e9, missing);
     if (pairs) d1_log("[vr] %u pairs drawn, the game moved between the eyes in %u", pairs, moved);
     return tag;
 }

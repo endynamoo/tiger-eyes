@@ -277,6 +277,7 @@ $(filter-out run-offline-xlate_vktest run-offline-settings_path_test run-offline
 run-offline-eyes_vktest: build/check/eyes_vktest$(CHECK_SUFFIX)
 	./$<
 	./$< one
+	./$< late
 
 run-offline-xlate_vktest: xlate_vktest
 	./$<

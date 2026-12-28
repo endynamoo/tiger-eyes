@@ -549,8 +549,8 @@ int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) {
     xr.pending = NULL;
     xr.marked = 0;
     if (!xr.on || !atomic_load(&xr.running) || !p->win_size.width || !p->win_size.height) return 0;
-    // (a frame meant for both eyes that has one picture after all is shown flat, like a menu)
-    if (p->tag && (p->eyes || !d1_vr_both())) { xr.flat_run = 0; return record_eye(cb, p); }
+    // (a frame meant for both eyes that has one picture after all is shown flat, like a menu; so is a world still full of holes)
+    if (p->tag && (p->eyes || !d1_vr_both()) && !d1_vr_settling()) { xr.flat_run = 0; return record_eye(cb, p); }
     // one or two pictures without a label between pairs are not a menu: the last pair stays
     if (xr.stereo && ++xr.flat_run < 3) return 0;
     xr.stereo = 0;

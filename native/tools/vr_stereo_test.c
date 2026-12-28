@@ -635,6 +635,49 @@ static void test_both(void) {
     assert(!d1_vr_both() && !d1_vr_eye(a) && b == a + 1 && !d1_vr_cams(cams, 2) && strstr(g_said, "the eyes take turns"));
 }
 
+// Arriving somewhere, the headset waits for the world to be whole; after a menu it doesn't
+static int g_missing_now;
+static int missing_now(void) { return g_missing_now; }
+static u32 look(int first_person) {
+    D1VrCam c = camera(0, 0), aim;
+    float shift[3];
+    return d1_vr_view(&c, 0, 0, first_person, &aim, shift);
+}
+static void test_settling(void) {
+    const u64 s = 1000000000ull;
+    fresh();
+    env("D1_VR", "3");
+    d1_vr_both_eyes(1, "");
+    d1_vr_waits_for(missing_now);
+    head(0, 0, 0, 0, 0, 0, 0);
+    learn();
+    g_missing_now = 100;
+    assert(look(1) && !d1_vr_settling());  // flat for a moment only
+    assert(!look(0));
+    V.flat_ns -= 6 * s;
+    g_missing_now = 0;
+    assert(look(1) && d1_vr_settling());  // the first frame has asked for nothing yet
+    g_missing_now = 100;
+    V.wait_ns -= 2 * s;
+    assert(look(1) && d1_vr_settling() && look(1) && d1_vr_settling() && !strstr(g_said, "in stereo now"));
+    g_missing_now = 5;
+    assert(look(1) && !d1_vr_settling() && strstr(g_said, "in stereo now, 2.0 s after arriving; 5 pipelines"));
+    g_missing_now = 500;  // walking on into something new: no going back
+    assert(look(1) && !d1_vr_settling());
+    assert(!look(0));
+    V.flat_ns -= 6 * s;
+    assert(look(1) && d1_vr_settling());
+    V.wait_ns -= 21 * s;
+    assert(look(1) && !d1_vr_settling());  // not for ever
+    assert(!look(0));
+    V.flat_ns -= 6 * s;
+    assert(look(1) && d1_vr_settling() && !look(0) && !d1_vr_settling());  // a menu in between
+    d1_vr_both_eyes(0, "a test");
+    V.flat_ns -= 6 * s;
+    assert(look(1) && !d1_vr_settling());
+    d1_vr_waits_for(NULL);
+}
+
 static void test_off(void) {
     memset(&V, 0, sizeof V);
     atomic_store(&g_ready, 0);
@@ -678,6 +721,7 @@ int main(void) {
     test_snap();
     test_gun_in_hand();
     test_both();
+    test_settling();
     puts("vr_stereo_test: ok");
     return 0;
 }

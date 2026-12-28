@@ -794,6 +794,19 @@ static void test_both(void) {
     F.wait = XR_SUCCESS;
     xr.window = WIN_LEFT;
     assert(headset_frame());
+    // the world still has holes: flat, and in stereo with the first frame after that
+    for (int i = 0; i < 5; i++) {  // (the headset's thread makes the flat screen when the first such picture asks for it)
+        u32 tag = draw();
+        atomic_store(&g_settling, 1);
+        present_tag(960, 540, tag);
+        assert(headset_frame() && F.stereo == (i < 2));
+    }
+    xr.blink.until = 0;  // (dark for a blink at the change)
+    assert(headset_frame() && !F.stereo && F.layers == 1);
+    atomic_store(&g_settling, 0);
+    assert(present_tag(960, 540, draw()) && headset_frame() && !F.layers);
+    xr.blink.until = 0;
+    assert(headset_frame() && F.stereo && F.layers == 1);
     // the renderer has no picture for each eye after all (its first frames): flat, not half a pair
     g_eyes = 0;
     for (int i = 0; i < 2; i++) assert(!present_tag(960, 540, draw()));
