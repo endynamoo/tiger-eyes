@@ -358,6 +358,20 @@ $(VR_TESTS): CHECK_SOURCES := src/win32.c
 build/check/vr_gun_test.exe: CHECK_SOURCES := src/d1vr.c src/win32.c
 $(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
 endif
+# The hands and the weapons (src/d1carry.c): a made-up player and a stand-in for the game. D1_EBOOT=<your eboot.bin> also looks up the
+# places src/d1carry_game.c uses in the executable. carry_session prints what the hands do, also for a recording.
+build/check/carry_test$(CHECK_SUFFIX): tools/carry_play.h src/d1carry.c src/d1carry.h src/d1vr.h src/d1.h
+build/check/carry_game_test$(CHECK_SUFFIX): src/d1carry_game.c src/d1carry.h src/d1vr.h src/d1.h
+build/check/carry_game_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
+ifeq ($(CHECK_PLATFORM),windows)
+build/check/carry_game_test.exe: CHECK_SOURCES := src/win32.c
+build/check/carry_game_test.exe: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
+endif
+.PHONY: carry_session
+carry_session: build/carry_session$(CHECK_SUFFIX)
+build/carry_session$(CHECK_SUFFIX): tools/carry_session.c tools/carry_play.h src/d1carry.c src/d1carry.h src/d1vr.h src/d1.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CHECK_WIN_FLAGS) -o $@ $< -lm
 build/check/net_bind_test: src/hle_net.c src/d1.h src/d1_moved.h
 build/check/net_moved_test$(CHECK_SUFFIX): src/d1_moved.h
 build/check/net_bind_test: CHECK_LIBS := -pthread -ldl
