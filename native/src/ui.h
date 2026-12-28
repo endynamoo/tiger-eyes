@@ -47,6 +47,12 @@ int d1_ui_width(void);
 int d1_ui_height(void);
 int d1_ui_band(u32 w, u32 h, u32* top, u32* high);  // 1: of a finished picture of this size, the lines the flat screen shows
 void d1_hud_boot(void);
+// A menu, a film or the panel has the screen: the world isn't what is seen, and the controls aren't the Guardian's. A prompt ("Super Charged ...
+// Dismiss") is a strip at the bottom of the world's picture and stays there until it is dismissed: it takes nothing away.
+static inline int d1_ui_over_world(void) {
+    D1MouseUiMode ui = d1_mouse_ui_mode();
+    return ui == D1_UI_MODE_CURSOR || ui == D1_UI_MODE_MODAL || (ui == D1_UI_MODE_PROMPT && d1_mouse_film()) || d1_ui_open();
+}
 int d1_fov_available(void);
 void d1_mouse_cursor_norm(float* nx, float* ny);
 void d1_mouse_sync_cursor_norm(float nx, float ny);

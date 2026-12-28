@@ -118,9 +118,22 @@ static void VKAPI_CALL f_copy(VkCommandBuffer cb, VkImage s, VkImageLayout sl, V
     g_copies++;
 }
 static int g_clears;
+// The weapon logic (src/d1vrcarry.c has its own test, tools/vr_carry_test.c)
+static D1VrCarryMark g_hint[D1VC_MARKS];
+static int g_hints, g_recentred, g_with_head;
+void d1_vr_carry_start(int left) { (void)left; }
+void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2], float* l1, float* r1, float* l2, float* r2, D1VrCarried* out) {
+    (void)hands, (void)on, (void)l1, (void)r1, (void)l2, (void)r2;
+    memset(out, 0, sizeof *out);
+    g_with_head = head != NULL;
+}
+void d1_vr_carry_rest(void) {}
+void d1_vr_carry_recentred(void) { g_recentred++; }
+int d1_vr_carry_aim(s64 time, D1VrPose* aim) { (void)time, (void)aim; return 0; }
+int d1_vr_carry_marks(const D1VrHead* head, D1VrCarryMark out[D1VC_MARKS]) { assert(head); memcpy(out, g_hint, sizeof g_hint); return g_hints; }
 static void VKAPI_CALL f_clear(VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue* c, u32 n, const VkImageSubresourceRange* r) {
     (void)cb, (void)c, (void)r;
-    assert((uintptr_t)im >= SWAP && g_layout[(uintptr_t)im] == l && l == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && n == 1);
+    assert((uintptr_t)im >= MID && (uintptr_t)im < SWAP && g_layout[(uintptr_t)im] == l && l == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && n == 1);
     g_clears++;
 }
 static VkResult VKAPI_CALL f_idle(VkDevice d) { (void)d; g_idles++; return VK_SUCCESS; }
@@ -154,7 +167,7 @@ static struct {
     int space_moved;    // the player recentred in the headset's own menu
     int in_frame;       // the headset's thread is at its frame: from xrWaitFrame to xrEndFrame
     float moves;        // how far the head goes in a headset frame, x
-    XrCompositionLayerQuad quad, mark;
+    XrCompositionLayerQuad quad, mark, hint;  // mark: the last layer; hint: the first after the picture
     XrCompositionLayerProjectionView view[2];
     int stereo;         // the last frame's layer was a pair
     XrTime asked;       // of xrLocateViews
@@ -291,7 +304,8 @@ static XrResult XRAPI_CALL f_EndFrame(XrSession s, const XrFrameEndInfo* e) {
     F.stereo = e->layerCount && e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
     if (F.stereo) memcpy(F.view, ((const XrCompositionLayerProjection*)e->layers[0])->views, sizeof F.view);
     else if (e->layerCount) F.quad = *(const XrCompositionLayerQuad*)e->layers[0];
-    if (e->layerCount > 1) F.mark = *(const XrCompositionLayerQuad*)e->layers[1];
+    if (e->layerCount > 1) F.mark = *(const XrCompositionLayerQuad*)e->layers[e->layerCount - 1];
+    if (e->layerCount > 2) F.hint = *(const XrCompositionLayerQuad*)e->layers[1];
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL f_LocateViews(XrSession s, const XrViewLocateInfo* li, XrViewState* st, u32 cap, u32* n, XrView* v) {
@@ -530,6 +544,7 @@ static void test_stereo(void) {
     fresh();
     env("D1_VR", "2");
     env("D1_VR_DOT", "0");  // test_mark has it
+    env("D1_VR_HINTS", "0");
     session();
     d1_vr_ready(1);
     D1VrHead h;
@@ -692,7 +707,8 @@ static void test_controllers(void) {
     F.untracked = 0;
     // the headset's own recentre moves the room itself
     F.space_moved = 1;
-    assert(pump_events() && headset_frame() && q->position.x == 0 && q->position.z == -2.5f && q->orientation.w == 1);
+    g_recentred = 0;
+    assert(pump_events() && headset_frame() && q->position.x == 0 && q->position.z == -2.5f && q->orientation.w == 1 && g_recentred == 1);
 
     // a runtime without actions: the game is in the headset all the same
     d1_xrin_stop();
@@ -712,6 +728,7 @@ static void test_mark(void) {
     env("D1_VR", "2");
     for (int off = 0; off < 2; off++) {
         env("D1_VR_DOT", off ? "0" : "");
+        env("D1_VR_HINTS", off ? "0" : "");
         fresh();
         d1_vr_hand_source(d1_xrin_hands);
         session();
@@ -727,7 +744,7 @@ static void test_mark(void) {
             present_tag(960, 540, r);
             assert(headset_frame());
         }
-        assert(F.stereo && F.layers == 1 && g_clears == !off);  // filled once; the gun isn't in the hand yet
+        assert(F.stereo && F.layers == 1 && g_clears == (off ? 0 : MARK_KINDS));  // filled once; the gun isn't in the hand yet
         d1_vr_gun(1, 0, 10);
         assert(headset_frame() && F.stereo && F.layers == 1 + !off);
         if (off) continue;
@@ -735,7 +752,15 @@ static void test_mark(void) {
         assert(fabsf(F.mark.pose.position.x - 0.2f) < 1e-5f && fabsf(F.mark.pose.position.y + 0.3f) < 1e-5f && fabsf(F.mark.pose.position.z + 10.75f) < 1e-4f);
         assert(F.mark.size.width > 0.05f && F.mark.size.width < 0.08f && F.mark.eyeVisibility == XR_EYE_VISIBILITY_BOTH && F.mark.layerFlags);
         K.at[1].position.x = 0.5f;  // with the newest hand, not the one of the last picture
-        assert(headset_frame() && fabsf(F.mark.pose.position.x - 0.5f) < 1e-5f && g_clears == 1);
+        assert(headset_frame() && fabsf(F.mark.pose.position.x - 0.5f) < 1e-5f && g_clears == MARK_KINDS);
+        // what the hands reach for: a magazine and a holster, each in its colour, and where the gun points over them
+        assert(F.mark.subImage.imageRect.offset.x == 1 && g_with_head);
+        g_hint[0] = (D1VrCarryMark){.at = {{1, 2, 3}, {0, 0, 0, 1}}, .w = 0.03f, .h = 0.1f, .look = D1VC_MAGAZINE_NEAR};
+        g_hint[1] = (D1VrCarryMark){.at = {{0, 0, 0}, {0, 0, 0, 1}}, .w = 0.05f, .h = 0.05f, .look = D1VC_PLACE};
+        g_hints = 2;
+        assert(headset_frame() && F.layers == 4 && F.mark.subImage.imageRect.offset.x == 1 && F.hint.pose.position.z == 3 && F.hint.size.height == 0.1f);
+        assert(F.hint.subImage.imageRect.offset.x == (1 + D1VC_MAGAZINE_NEAR) * MARK_PX + 1 && F.hint.subImage.imageRect.extent.width == MARK_PX - 2);
+        g_hints = 0;
         K.at[1].orientation.w = 0;
         assert(headset_frame() && F.layers == 1);  // the hand isn't seen
         K.at[1].orientation.w = 1;
@@ -754,6 +779,7 @@ static void test_mark(void) {
     screen_free(&xr.mark);
     d1_vr_hand_source(NULL);
     env("D1_VR_DOT", "");
+    env("D1_VR_HINTS", "");
 }
 
 // D1_VR=3: each present has the whole pair, one eye in each layer of the game's picture
@@ -761,6 +787,7 @@ static void test_both(void) {
     fresh();
     env("D1_VR", "3");
     env("D1_VR_DOT", "0");  // (its picture would count among the released)
+    env("D1_VR_HINTS", "0");
     session();
     d1_vr_both_eyes(1, "");
     d1_vr_ready(1);
@@ -814,6 +841,7 @@ static void test_both(void) {
     assert(headset_frame() && !F.stereo && !F.untracked);
     d1_vr_both_eyes(0, "");
     env("D1_VR_DOT", "");
+    env("D1_VR_HINTS", "");
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
     env("D1_VR", "1");

@@ -24,6 +24,7 @@
 #include "d1xr.h"
 #include "d1vr.h"
 #include "d1xrinput.h"
+#include "d1vrcarry.h"
 #include "d1vrroom.h"
 
 #if defined(__has_include)
@@ -102,14 +103,14 @@ static struct {
     XrEnvironmentBlendMode blend;
     u32 max_w, max_h;
     float width, dist;  // of the flat screen, metres
-    int mark_on;         // D1_VR_DOT
+    int mark_on, hints_on;  // D1_VR_DOT, D1_VR_HINTS
     D1VrPose ahead;      // where the player was, and the way they faced, at the last recentre: the headset thread's
     atomic_int running;  // between xrBeginSession and xrEndSession
     // below: under d1vk_lock()
     int64_t format;      // the swapchains', and the same channel order without the sRGB conversion
     VkFormat raw;
     Screen flat, eyes;
-    Screen mark;         // a few pixels of one colour, filled once: where the gun points
+    Screen mark;         // a few pixels of a colour for each kind of mark, side by side, filled once
     int marked;          // ... in this present's commands
     Screen* pending;     // recorded, not yet submitted
     u32 left;            // the pair whose left eye is in eyes.mid
@@ -421,7 +422,7 @@ static void screen_hand_over(Screen* s) {
     XrResult r = xrReleaseSwapchainImage(s->sc, &ri);
     queue_leave(locked);
     if (!xr_ok(r, "xrReleaseSwapchainImage")) return;
-    if (!s->shown) d1_log(s == &xr.eyes ? "[xr] the game is in stereo in the headset" : s == &xr.mark ? "[xr] a mark shows where the gun points" :
+    if (!s->shown) d1_log(s == &xr.eyes ? "[xr] the game is in stereo in the headset" : s == &xr.mark ? "[xr] marks can be shown: where the gun points, and what the hands reach for" :
                           "[xr] the game's picture is on the headset's screen");
     s->shown = 1;
 }
@@ -446,21 +447,34 @@ static void to_mid(VkCommandBuffer cb, Screen* s, const D1XrPicture* p, u32 part
     if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
 
-// With the first picture that goes to the headset once the mark has an image: its colour, for good.
-static void fill_mark(VkCommandBuffer cb) {
-    if (!screen_ready(&xr.mark, 8, 8) || xr.mark.state != IMG_READY) return;
-    VkImage out = xr.mark.img[xr.mark.idx];
-    VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VkClearColorValue c = {.float32 = {0.75f, 0.12f, 0.05f, 0.8f}};  // (its red, green and blue already carry the see-through)
-    image_barrier(cb, out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdClearColorImage(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &c, 1, &all);
-    image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    xr.marked = 1;
-}
-
 static void mid_to(VkCommandBuffer cb, Screen* s, VkImageLayout to) {
     image_barrier(cb, s->mid, s->at, to);  // (from a layout to itself: only the order of the two writes)
     s->at = to;
+}
+
+// The marks' colours; red, green and blue already carry the see-through. The first is where the gun points, the others are d1vrcarry.h's.
+static const float k_mark[1 + D1VC_LOOKS][4] = {
+    {0.75f, 0.12f, 0.05f, 0.80f},
+    [1 + D1VC_MAGAZINE] = {0.55f, 0.36f, 0.08f, 0.60f}, [1 + D1VC_MAGAZINE_NEAR] = {0.20f, 0.80f, 0.30f, 0.85f},
+    [1 + D1VC_PLACE] = {0.10f, 0.25f, 0.45f, 0.45f}, [1 + D1VC_PLACE_NEAR] = {0.25f, 0.65f, 0.85f, 0.85f}};
+enum { MARK_PX = 8, MARK_KINDS = 1 + D1VC_LOOKS };
+// With the first picture that goes to the headset once the marks have an image: their colours, for good.
+static void fill_mark(VkCommandBuffer cb) {
+    if (!screen_ready(&xr.mark, MARK_PX * MARK_KINDS, MARK_PX) || xr.mark.state != IMG_READY) return;
+    VkImage out = xr.mark.img[xr.mark.idx];
+    VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    image_barrier(cb, out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    for (s32 i = 0; i < MARK_KINDS; i++) {
+        VkClearColorValue c;
+        memcpy(c.float32, k_mark[i], sizeof c.float32);
+        mid_to(cb, &xr.mark, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdClearColorImage(cb, xr.mark.mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &c, 1, &all);
+        mid_to(cb, &xr.mark, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageCopy r = {k_layer, {i * MARK_PX, 0, 0}, k_layer, {i * MARK_PX, 0, 0}, {MARK_PX, MARK_PX, 1}};
+        vkCmdCopyImage(cb, xr.mark.mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    }
+    image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    xr.marked = 1;
 }
 
 static void to_headset(VkCommandBuffer cb, Screen* s) {
@@ -471,7 +485,7 @@ static void to_headset(VkCommandBuffer cb, Screen* s) {
     vkCmdCopyImage(cb, s->mid, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);  // what the runtime expects back
     xr.pending = s;
-    if (s == &xr.eyes && xr.mark_on && !xr.mark.shown) fill_mark(cb);
+    if (s == &xr.eyes && (xr.mark_on || xr.hints_on) && !xr.mark.shown) fill_mark(cb);
 }
 
 static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
@@ -654,17 +668,26 @@ static int headset_eyes(D1VrHead* out) {
     return 1;
 }
 
-// Where the gun points, over the picture and at its real distance: with the newest hand, for the moment this frame is shown.
-static int mark_layer(XrTime at, XrCompositionLayerQuad* q) {
+// The marks, over the picture and at their real distance.
+static XrCompositionLayerQuad mark_quad(int kind, const D1VrPose* p, float w, float h) {
+    return (XrCompositionLayerQuad){  // (a pixel off the edges: its neighbour's colour must not shine through)
+        .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, .space = xr.space,
+        .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = {.swapchain = xr.mark.sc, .imageRect = {{kind * MARK_PX + 1, 1}, {MARK_PX - 2, MARK_PX - 2}}},
+        .pose = {{p->q[0], p->q[1], p->q[2], p->q[3]}, {p->pos[0], p->pos[1], p->pos[2]}}, .size = {w, h}};
+}
+static u32 mark_layers(XrTime at, XrCompositionLayerQuad q[1 + D1VC_MARKS]) {
     D1VrPose aim, p;
     D1VrHead head;
     float size;
-    if (!xr.mark_on || !xr.mark.shown || !d1_xrin_points(xr.space, at, &aim) || !headset_eyes(&head) || !d1_vr_mark(&aim, &head, &p, &size)) return 0;
-    *q = (XrCompositionLayerQuad){
-        .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, .space = xr.space,
-        .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = {.swapchain = xr.mark.sc, .imageRect = {{0, 0}, {(s32)xr.mark.w, (s32)xr.mark.h}}},
-        .pose = {{p.q[0], p.q[1], p.q[2], p.q[3]}, {p.pos[0], p.pos[1], p.pos[2]}}, .size = {size, size}};
-    return 1;
+    u32 n = 0;
+    if (!xr.mark.shown || !headset_eyes(&head)) return 0;
+    if (xr.hints_on) {
+        D1VrCarryMark m[D1VC_MARKS];
+        for (int i = 0, k = d1_vr_carry_marks(&head, m); i < k; i++) q[n++] = mark_quad(1 + m[i].look, &m[i].at, m[i].w, m[i].h);
+    }
+    // where the gun points, over the others: with the newest hand, for the moment this frame is shown
+    if (xr.mark_on && d1_xrin_points(xr.space, at, &aim) && d1_vr_mark(&aim, &head, &p, &size)) q[n++] = mark_quad(0, &p, size, size);
+    return n;
 }
 
 // 0: the session is over for good.
@@ -673,7 +696,7 @@ static int pump_events(void) {
     int alive = 1;
     while (xrPollEvent(xr.inst, &ev) == XR_SUCCESS) {
         if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) alive = 0;
-        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) { xr.ahead = k_origin; d1_vr_recenter(); }
+        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) { xr.ahead = k_origin; d1_vr_recenter(); d1_vr_carry_recentred(); }
         if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             XrSessionState st = ((const XrEventDataSessionStateChanged*)&ev)->state;
             if (st == XR_SESSION_STATE_READY) {
@@ -707,7 +730,8 @@ static int headset_frame(void) {
     if (XR_FAILED(r)) return xr_ok(r, "xrWaitFrame");
     u64 period = fs.predictedDisplayPeriod > 0 ? (u64)fs.predictedDisplayPeriod : 0;
     XrTime seen = head_publish(fs.predictedDisplayTime, period);
-    if (d1_xrin_frame(xr.session, xr.space, seen, period)) recenter();
+    D1VrHead head;
+    if (d1_xrin_frame(xr.session, xr.space, seen, period, headset_eyes(&head) ? &head : NULL)) recenter();
     XrFrameBeginInfo bi = {.type = XR_TYPE_FRAME_BEGIN_INFO};
     int locked = queue_enter();
     r = xrBeginFrame(xr.session, &bi);
@@ -724,12 +748,12 @@ static int headset_frame(void) {
     XrCompositionLayerProjection world = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = xr.space, .viewCount = 2, .views = views};
     if (stereo) eye_views(views);
     else if (any) quad = screen_layer();
-    XrCompositionLayerQuad mark;
-    int marked = stereo && mark_layer(fs.predictedDisplayTime, &mark);
-    const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad,
-                                                    (const XrCompositionLayerBaseHeader*)&mark};
+    XrCompositionLayerQuad mark[1 + D1VC_MARKS];
+    u32 marks = stereo ? mark_layers(fs.predictedDisplayTime, mark) : 0;
+    const XrCompositionLayerBaseHeader* layers[2 + D1VC_MARKS] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad};
+    for (u32 i = 0; i < marks; i++) layers[1 + i] = (const XrCompositionLayerBaseHeader*)&mark[i];
     XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
-                         .layerCount = fs.shouldRender && any && d1_vr_blink(&xr.blink, stereo, xr_now()) ? 1 + (u32)marked : 0, .layers = layers};
+                         .layerCount = fs.shouldRender && any && d1_vr_blink(&xr.blink, stereo, xr_now()) ? 1 + marks : 0, .layers = layers};
     screen_next(&xr.flat);  // before the wait: the pictures that come during it have to go somewhere
     screen_next(&xr.eyes);
     locked = queue_enter();
@@ -738,7 +762,7 @@ static int headset_frame(void) {
     if (XR_FAILED(r)) return xr_ok(r, "a headset frame");
     screen_make(&xr.flat, 1);
     screen_make(&xr.eyes, 2);
-    if (xr.mark_on) screen_make(&xr.mark, 1);
+    if (xr.mark_on || xr.hints_on) screen_make(&xr.mark, 1);
     screen_next(&xr.flat);
     screen_next(&xr.eyes);
     if (!xr.mark.shown) screen_next(&xr.mark);
@@ -790,6 +814,8 @@ static int session_make(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 
     xr.ahead = k_origin;
     const char* dot = getenv("D1_VR_DOT");
     xr.mark_on = !(dot && !strcmp(dot, "0"));
+    const char* hints = getenv("D1_VR_HINTS");
+    xr.hints_on = !(hints && !strcmp(hints, "0"));
     return pick_format();
 }
 

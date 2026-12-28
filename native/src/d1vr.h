@@ -20,7 +20,8 @@ typedef struct {
 } D1VrHand;
 typedef struct {
     D1VrHand hand[2];  // left, right
-    int gun;           // the one that has the gun: 1, or 0 with D1_VR_HAND=left
+    int gun;           // the one that has the gun: 1, or 0 with D1_VR_HAND=left; the weapon logic (d1vrcarry.h) may hand it over
+    float kick;        // how much of the weapon's kick is seen, 1: the game's own
     s64 time;          // what the poses are for, on the headset's clock (XrTime)
 } D1VrHands;
 
@@ -88,8 +89,8 @@ float d1_vr_head_pitch(void);       // the head's, as d1_vr_look took it last; u
 // The gun in the hand (d1vrgun.c), beside the head's view.
 int d1_vr_first_person(void);       // stereo pairs are being drawn: the player sees through the Guardian's eyes
 // Where the gun is held now, for a body turned by base: the muzzle, from the game's own camera, and the way the barrel points,
-// raised by kick (radians). Game axes and units. 0: no controller to aim with.
-typedef struct { float muzzle[3], dir[3]; } D1VrBarrel;
+// raised by kick (radians), or as much of it as the hands let through. Game axes and units. 0: no controller to aim with.
+typedef struct { float muzzle[3], dir[3], kick; } D1VrBarrel;
 int d1_vr_barrel(float base, float kick, D1VrBarrel* out);
 float d1_vr_scale(void);            // game units in a metre
 // Once a simulation tick: is the gun in the hand, how far has recoil raised it, and how far along the barrel (metres) is what a shot
@@ -98,7 +99,10 @@ void d1_vr_gun(int in_hand, float kick, float far);
 // The headset's thread's: a mark at that place. aim: where the gun's hand points at the moment shown; head: where it is seen from.
 // size: its edge, metres. 0: none now.
 int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* size);
-void d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3]);  // a part of the first-person model, from the eye, camera axes: for the log
+// A part of the first-person model, as the game has it: its root and its first bone, from the eye, camera axes (x ahead, y left, z up);
+// ahead: the way that bone's x axis points. The weapon is the part whose first bone is somewhere before the player: that bone goes into the
+// hand. (The arms' root and first bone are at the feet.) 1: the first time this part is seen.
+int d1_vr_gun_part(u32 slot, u32 nodes, const float root[3], const float bone[3], const float ahead[3]);
 float d1_vr_game_pitch(void);
 
 static inline int d1_vr_eye(u32 tag) { return (int)(tag & 1u); }       // 0 left, 1 right
