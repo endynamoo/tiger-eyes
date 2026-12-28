@@ -10,6 +10,18 @@ typedef struct { float pos[3], q[4]; } D1VrPose;                    // OpenXR's 
 typedef struct { D1VrPose eye[2]; float tan[2][4]; } D1VrHead;       // left, right; tan: left, right, up, down (left and down negative)
 typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov; } D1VrCam;  // the game's axes and its own unit of angle
 
+// Both hands at one moment (d1_xrin_hands, d1xrinput.h), in the space the head's poses are in and predicted as far ahead.
+typedef struct {
+    D1VrPose grip, aim;      // where the hand is; where it points: -z along the ray, y up
+    float squeeze, trigger;  // 0 to 1, as they are: the game's pad has its own (d1vrpad.h)
+    int placed, seen;        // both poses are good; the headset's cameras see the hand (else the place is a guess)
+} D1VrHand;
+typedef struct {
+    D1VrHand hand[2];  // left, right
+    int gun;           // the one that has the gun: 1, or 0 with D1_VR_HAND=left
+    s64 time;          // what the poses are for, on the headset's clock (XrTime)
+} D1VrHands;
+
 // The headset (d1xr.c). 1: it is on and tracked; where its eyes will be when a frame begun now is seen.
 typedef int (*D1VrSource)(D1VrHead* out);
 void d1_vr_source(D1VrSource head);
@@ -28,6 +40,7 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
 // until one has made sense.
 void d1_vr_projection(u32 tag, float fov, const float m[16]);
 void d1_vr_recenter(void);     // the player recentred in the headset's own menu
+void d1_vr_recenter_at(const D1VrHead* h, D1VrPose* at);  // ... or by our own controls, with the head here. at: its place and the way it faces, upright
 
 // The frame's elapsed seconds (d1rate.c): held still between the eyes of a pair, and given back after it.
 float d1_vr_clock(float dt);

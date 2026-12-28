@@ -285,6 +285,19 @@ static void test_room(void) {
     c = camera(0, 0);
     d1_vr_view(&c, 0, 0, 1, &aim, sh);
     assert(fabsf(sqrtf(dot(V.pair[V.id % PAIRS].lean, V.pair[V.id % PAIRS].lean)) - 0.5f) < 1e-3f);
+    // recentred with the controllers: the game's camera is where the head is now, whichever way the body has been turned
+    D1VrPose at;
+    head(0.8f, -0.4f, 0.2f, 3, 0.2f, -1, 0);
+    d1_vr_recenter_at(&g_head, &at);
+    assert(fabsf(at.pos[0] - 3) < 1e-5f && fabsf(at.pos[1] - 0.2f) < 1e-5f && fabsf(at.pos[2] + 1) < 1e-5f);
+    assert(fabsf(at.q[1] - sinf(0.4f)) < 1e-4f && fabsf(at.q[3] - cosf(0.4f)) < 1e-4f && !at.q[0] && !at.q[2]);
+    for (int i = 0; i < 2; i++) {
+        V.right_next = 0;
+        c = camera(1.1f * (float)i, 0);
+        d1_vr_view(&c, 0, 0, 1, &aim, sh);
+        const float* lean = V.pair[V.id % PAIRS].lean;
+        assert(sqrtf(dot(lean, lean)) < 1e-4f);
+    }
 }
 
 static void test_off(void) {

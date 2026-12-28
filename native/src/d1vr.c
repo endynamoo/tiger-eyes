@@ -186,6 +186,17 @@ void d1_vr_recenter(void) {
     memset(V.org, 0, sizeof V.org);
     pthread_mutex_unlock(&g_m);
 }
+void d1_vr_recenter_at(const D1VrHead* h, D1VrPose* at) {
+    float yaw, pitch;
+    head_angles(h, &yaw, &pitch);
+    middle(h, at);
+    at->q[0] = at->q[2] = 0;
+    at->q[1] = sinf(yaw * 0.5f);
+    at->q[3] = cosf(yaw * 0.5f);
+    pthread_mutex_lock(&g_m);
+    to_game(at->pos, 0, V.org);
+    pthread_mutex_unlock(&g_m);
+}
 
 // Under g_m. The head's place from the game's camera. Turning with the stick must turn the world around the player, not
 // around the middle of the room, so the room is moved to keep the head where it was.

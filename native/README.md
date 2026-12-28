@@ -393,7 +393,7 @@ Closing the window stops the game and prints the summary.
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -412,10 +412,50 @@ What to know:
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window flickers between the two eyes.
-- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and there are no motion controllers.
+- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and the gun is aimed with the head, not with the hand.
+
+The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
+and no made-up gamepad behind it: what they press goes where the game reads its pad. A real controller, the keyboard and the
+mouse work beside them. **Not yet tried in a headset.**
+
+| Touch (Quest) | pad | on foot | on a vehicle | in menus |
+|---|---|---|---|---|
+| left stick | left stick | walk | steer | the cursor |
+| right stick | right stick | look; in stereo, turn | look | as the menu has it |
+| right trigger | R2 | fire | fire, or brake | R2 |
+| left trigger | L2 | aim | boost | L2 |
+| right grip | R1 | melee | dodge right | next tab |
+| left grip | L1 | grenade | dodge left | previous tab |
+| both grips | L1 + R1 | super | | |
+| A | cross | jump | | select |
+| B | circle | crouch, slide | horn | back |
+| X | square | reload; held: use, revive, pick up | leave it | as the menu says |
+| Y | triangle | switch weapon; held: heavy weapon | | details |
+| left stick click | L3 | sprint | | L3 |
+| right stick click, short | R3 | highlight a player | | R3 |
+| right stick click, held 0.8 s | | the view is recentred: the screen comes to where you face, leaning starts from here | the same | the same |
+| **right stick click held** + X | touchpad | Ghost, Director; as long as X is held | the same | |
+| **right stick click held** + left stick | d-pad | emotes | | up, down, left, right |
+| **right stick click held** + Y | R3 | as long as Y is held | | |
+| menu button (left), short | Options | character screen | the same | close |
+
+- A button in a chord doesn't do its own thing as well, also when the stick click is let go first. One that was down before the
+  chord stays what it was. A stick that was a d-pad doesn't walk before it was back in the middle.
+- R3 and Options reach the game when they are let go: before that they may still be something else. A long press of the menu
+  button is left to the headset's program (Virtual Desktop opens its own menu with it).
+- In the headset's own menu every button is let go. What is still held when that menu closes does nothing until it is let go once.
+- The game's vibration is felt in the gun's hand, and half as strong in the other one for the large motor.
+- Valve Index: the same, with the left controller's A and B as X and Y, a firm squeeze as the grip, and a firm press on the left trackpad
+  as the menu button. The simple controllers of the OpenXR standard have too few buttons to play: only cross (right select), circle (left
+  select), square (right menu) and Options (left menu).
+- `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
+  for Touch's menu button, which only the left controller has.
 
 | variable | default | |
 |---|---|---|
+| `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
+| `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
+| `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
@@ -536,6 +576,7 @@ Not yet tested in the game, or between two PCs.
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
 - `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
+- `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

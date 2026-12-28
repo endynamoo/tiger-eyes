@@ -23,6 +23,7 @@
 // (openxr/openxr.h) this file builds to stubs.
 #include "d1xr.h"
 #include "d1vr.h"
+#include "d1xrinput.h"
 
 #if defined(__has_include)
 #if __has_include(<openxr/openxr.h>) && __has_include(<openxr/openxr_platform.h>)
@@ -98,6 +99,7 @@ static struct {
     XrEnvironmentBlendMode blend;
     u32 max_w, max_h;
     float width, dist;  // of the flat screen, metres
+    D1VrPose ahead;      // where the player was, and the way they faced, at the last recentre: the headset thread's
     atomic_int running;  // between xrBeginSession and xrEndSession
     // below: under d1vk_lock()
     int64_t format;      // the swapchains', and the same channel order without the sRGB conversion
@@ -206,8 +208,8 @@ static int runtime_open(void) {
         d1_log("[xr] no VR: the OpenXR loader has no xrCreateInstance");
         return 0;
     }
-    const char* ext[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
-    XrInstanceCreateInfo ci = {.type = XR_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 1, .enabledExtensionNames = ext};
+    const char* ext[2] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    XrInstanceCreateInfo ci = {.type = XR_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 1 + d1_xrin_extensions(get, ext + 1), .enabledExtensionNames = ext};
     snprintf(ci.applicationInfo.applicationName, sizeof ci.applicationInfo.applicationName, "Destiny (d1native)");
     snprintf(ci.applicationInfo.engineName, sizeof ci.applicationInfo.engineName, "d1native");
     ci.applicationInfo.applicationVersion = 1;
@@ -495,12 +497,17 @@ void d1_xr_submitted(void) {
 // ------------------------------------------------------------------------------------------
 // The headset's side
 
-// The screen stands straight ahead of where the player faced at the start (or at the runtime's own recentre).
+static const D1VrPose k_origin = {{0, 0, 0}, {0, 0, 0, 1}};
+
+// The screen stands straight ahead of where the player faced at the start, or at the last recentre.
 static XrCompositionLayerQuad screen_layer(void) {
+    const D1VrPose* a = &xr.ahead;  // turned about the upright axis only
+    float s = 2 * a->q[1] * a->q[3], c = 1 - 2 * a->q[1] * a->q[1];
     return (XrCompositionLayerQuad){
         .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH,
         .subImage = {.swapchain = xr.flat.sc, .imageRect = {{0, 0}, {(s32)xr.flat.w, (s32)xr.flat.h}}},
-        .pose = {{0, 0, 0, 1}, {0, 0, -xr.dist}}, .size = {xr.width, xr.width * (float)xr.flat.h / (float)xr.flat.w}};
+        .pose = {{0, a->q[1], 0, a->q[3]}, {a->pos[0] - s * xr.dist, a->pos[1], a->pos[2] - c * xr.dist}},
+        .size = {xr.width, xr.width * (float)xr.flat.h / (float)xr.flat.w}};
 }
 
 // The pair as it was drawn: each eye's own place, and the angles its picture really covers.
@@ -550,7 +557,7 @@ static int pump_events(void) {
     int alive = 1;
     while (xrPollEvent(xr.inst, &ev) == XR_SUCCESS) {
         if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) alive = 0;
-        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) d1_vr_recenter();
+        if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) { xr.ahead = k_origin; d1_vr_recenter(); }
         if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             XrSessionState st = ((const XrEventDataSessionStateChanged*)&ev)->state;
             if (st == XR_SESSION_STATE_READY) {
@@ -570,6 +577,12 @@ static int pump_events(void) {
     return alive;
 }
 
+// The player asked for it with the controllers: the screen comes to where they face now, and leaning starts from here.
+static void recenter(void) {
+    D1VrHead h;
+    if (headset_eyes(&h)) d1_vr_recenter_at(&h, &xr.ahead);
+}
+
 // One headset frame. 0: the session is lost.
 static int headset_frame(void) {
     XrFrameWaitInfo wi = {.type = XR_TYPE_FRAME_WAIT_INFO};
@@ -579,7 +592,9 @@ static int headset_frame(void) {
     pthread_mutex_lock(&pose.m);
     pose.display = fs.predictedDisplayTime;
     pose.told_ns = xr_now();
+    XrTime seen = pose.display + (XrTime)(pose.lag_ns < 100000000ull ? pose.lag_ns : 100000000ull);  // as headset_eyes() takes the head
     pthread_mutex_unlock(&pose.m);
+    if (d1_xrin_frame(xr.session, xr.space, seen)) recenter();
     XrFrameBeginInfo bi = {.type = XR_TYPE_FRAME_BEGIN_INFO};
     int locked = queue_enter();
     r = xrBeginFrame(xr.session, &bi);
@@ -620,6 +635,7 @@ static void* headset_thread(void* arg) {
     pthread_mutex_lock(&pose.m);
     pose.session = XR_NULL_HANDLE;  // nobody is asking for the head any more, and nobody will
     pthread_mutex_unlock(&pose.m);
+    d1_xrin_stop();
     atomic_store(&xr.running, 0);
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
@@ -647,6 +663,7 @@ static int session_make(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 
     if (!xr_ok(xrEnumerateEnvironmentBlendModes(xr.inst, xr.sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 8, &n, bm), "xrEnumerateEnvironmentBlendModes") || !n)
         return 0;
     xr.blend = bm[0];  // the runtime's own preference
+    xr.ahead = k_origin;
     return pick_format();
 }
 
@@ -658,6 +675,7 @@ void d1_xr_start(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, u32 qfam) {
     int ok = session_make(inst, pd, dev, qfam);
     if (!ok && xr.session) { xrDestroySession(xr.session); xr.session = XR_NULL_HANDLE; }
     queue_leave(locked);
+    if (ok) d1_xrin_attach(xr.inst, xr.session);  // without the controllers the game is in the headset all the same
     pthread_t t;
     pthread_mutex_lock(&pose.m);
     pose.session = xr.session;
