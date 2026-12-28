@@ -2,18 +2,21 @@
 // d1native: the weapon in the hands as the game has it, for d1carry.c, and what the hands ask of the game. Build 56578.
 //
 // Read in the executable ("static"), and where the project's bots had already found it in a running game (lab/crucible-bots: firetest.py,
-// actions.py, brain.py) that is said. The rest has not been seen in a running game yet: every reading is checked against another way to
-// the same thing, and where they disagree nothing is reported at all (`known` 0), which turns holsters and reloads off.
+// actions.py, brain.py) that is said. All of the readings below were then seen to hold in a running game (27 Dec 2026: a hand cannon, a
+// sniper rifle and a rocket launcher, none of them reloading). Each is still checked against another way to the same thing, and where they
+// disagree nothing is reported at all (`known` 0), which turns holsters and reloads off.
 //
-//   player row       [[0x273EA80] + 8], +0x644 the body's handle                                            lab, d1tele.c
+//   the player here  [0x273EB80] + 4 * controller + 8: the body's handle                                   static: 0x923110
+//                    not by the player rows ([0x273EA80] + 8): their controller word was -1 for the player at the screen, too
 //   body             object table 0x26897F0; +0x83C the handle of the gun in the hands                      lab: held_weapon
 //                    +0x68 the body's record; there +0xBC0, +0xBC8: its weapon holder                       static: 0xBD51E0
 //   holder           +0x1E4 the slot in the hands (0 primary, 1 special, 2 heavy, 3 a super's, -1 none)     static: 0x663940
 //                    +0x1F4 + 12 * slot: that weapon's entity, or -1                                        static: 0x6638C0
 //   slot asked for   [0x26C6EE0] + 0x80 * controller + 0x88                                                 static: 0x7440C0 and 0x7440E0
-//   gun              its entity's row (table 0x2692220) +0xA8: its object                                   static: 0x6ED9F0
-//                    object +0x2C: its entity                                                              lab: held_entity
-//                    object +0x60: its logic; there +0x778, +0x780: its rounds; +0x9D8, +0x9E0: its barrel  static: 0x6FC780, 0x6F9000
+//   gun              its entity's row (table 0x2692220) +0xA8: a small object that only holds it            static: 0x6ED9F0
+//                    there +0x60: the gun's own handle and nothing else, no offset; the body's +0x83C       static: 0xBCF4A0, 0x6FC7B8
+//                    +0x2C: its entity                                                                     lab: held_entity
+//                    +0x778, +0x780: its rounds; +0x9D8, +0x9E0: its barrel                                 static: 0x6FC780, 0x6F9000
 //   rounds           +0x240 reserve, +0x244 in the magazine, +0x11C its size, +0x1AC brought by one load    static: 0x7082F0, 0x708430, 0x707AB0
 //                    the lab's +0x2490 and +0x2494 of the object are the same two words, seen counting       lab: RESERVE, MAGAZINE
 //   barrel           +0xD08, +0xD10: its reload                                                             static: 0x6FE4E5
@@ -42,6 +45,10 @@
 #define CARRY_EB 0x400000ull
 #endif
 #define EB CARRY_EB
+#ifndef TELL_MS
+#define TELL_MS 3000   // unreadable this long: the log says why
+#endif
+#define TELL_LINES 40  // ... and no more of these lines than that in one run
 #define ASK_MS 400  // what the hands said counts for this long: if their thread stops, the game is as it was (RubiconVR's kMaxAgeMs)
 
 static int g_hold_in, g_ask_in;            // the hooks are in
@@ -88,61 +95,43 @@ static int part(u64 ref, u64* out) {
 }
 static int sane(float v, float lo, float hi) { return isfinite(v) && v >= lo && v <= hi; }
 
-// The player at this machine: d1tele.c's local_player, which says why.
-static int body_of_player(u32* unit) {
-    u64 pool, data;
-    u32 count = 0, only = 0;
-    if (!RD(EB + 0x273EA80, pool) || !pool || !RD(pool + 8, data) || !data) return 0;
-    for (u64 i = 0; i < 16; i++) {
-        s32 controller;
-        u32 u;
-        if (!RD(data + i * 0x2AF0 + 0x34, controller) || !RD(data + i * 0x2AF0 + 0x644, u)) return 0;
-        if (!u || u == 0xFFFFFFFF) continue;
-        if (!controller) { *unit = u; return 1; }
-        only = u;
-        count++;
-    }
-    *unit = only;
-    return count == 1;
-}
-
-// NULL: read. "": nothing to be read now. Else what does not fit together.
+// NULL: read. Else why not; much of that is no mistake, only nothing to read now.
 static const char* look(D1CarryGame* o) {
-    u64 body, record, holder, gun, logic, rounds, wanted, rows, barrel, reload, same;
+    u64 here, body, record, holder, box, gun, rounds, wanted, rows, barrel, reload, same;
     u32 unit, entity[4], stride, handle, in_hands, own;
     s32 slot, next = -1, count, mag2, reserve2;
-    if (!body_of_player(&unit) || !object(unit, 1, &body)) return "";
-    if (!RD(body + 0x68, handle) || !object(handle, 0, &record) || !part(record + 0xBC0, &holder) || !RD(holder + 0x1E4, slot)) return "";
+    if (!RD(EB + 0x273EB80, here) || !here || !RD(here + 8, unit) || unit == 0xFFFFFFFF) return "no Guardian of ours in the world";
+    if (!object(unit, 1, &body)) return "our Guardian's handle is stale";
+    if (!RD(body + 0x68, handle) || !object(handle, 0, &record) || !part(record + 0xBC0, &holder) || !RD(holder + 0x1E4, slot)) return "our Guardian has nothing that holds weapons";
     if (slot < -1 || slot > 3) return "the slot in the hands is no slot";
     for (int i = 0; i < 4; i++) {
-        if (!RD(holder + 0x1F4 + 12 * (u64)i, entity[i])) return "";
+        if (!RD(holder + 0x1F4 + 12 * (u64)i, entity[i])) return "our Guardian's weapons are not there";
         o->has[i] = entity[i] != 0xFFFFFFFF;
     }
     if (RD(EB + 0x26C6EE0, wanted) && wanted) RD(wanted + 0x88, next);
     o->slot = slot;
     o->next = next >= 0 && next <= 3 ? next : slot;
-    if (slot < 0 || !o->has[slot]) return "";
+    if (slot < 0 || !o->has[slot]) return "no weapon in the hands";
     o->weapon = entity[slot];
-    if (!RD(EB + 0x2692220 + 8, rows) || !RD(EB + 0x2692220 + 0x10, stride) || !RD(rows + (u64)(entity[slot] & 0x1FFF) * stride + 0xA8, handle) || !object(handle, 1, &gun)) return "";
+    if (!RD(EB + 0x2692220 + 8, rows) || !RD(EB + 0x2692220 + 0x10, stride) || !RD(rows + (u64)(entity[slot] & 0x1FFF) * stride + 0xA8, handle) || !object(handle, 1, &box)) return "the weapon in the hands has no object";
+    if (!RD(box + 0x60, handle) || !object(handle, 1, &gun)) return "the gun is not in its box";
     if (!RD(gun + 0x2C, own) || own != entity[slot]) return "the gun's object is another entity's";
-    if (!RD(body + 0x83C, in_hands)) return "";
-    if (in_hands != handle) return "";  // on its way from one to the other
-    if (!part(gun + 0x60, &logic)) return "the gun's logic is not there";
-    if (!RD(logic + 0x778, handle)) return "";
+    if (!RD(body + 0x83C, in_hands) || in_hands != handle) return "the hands are between two weapons";
+    if (!RD(gun + 0x778, handle)) return "the gun can't be read";
     if (handle == 0xFFFFFFFF) return NULL;  // it takes no rounds: size 0
     float size, load;
-    if (!part(logic + 0x778, &rounds) || !RD(rounds + 0x240, o->reserve) || !RD(rounds + 0x244, o->mag) || !RD(rounds + 0x11C, size) || !RD(rounds + 0x1AC, load)) return "the gun's rounds are not there";
+    if (!part(gun + 0x778, &rounds) || !RD(rounds + 0x240, o->reserve) || !RD(rounds + 0x244, o->mag) || !RD(rounds + 0x11C, size) || !RD(rounds + 0x1AC, load)) return "the gun's rounds are not there";
     if (!sane(size, 0, 10000) || o->mag < 0 || o->mag > 100000 || o->reserve < 0 || o->reserve > 1000000) return "the gun's rounds are no such numbers";
     if (!RD(gun + 0x2490, reserve2) || !RD(gun + 0x2494, mag2) || mag2 != o->mag || reserve2 != o->reserve) {
         // One of them may have changed between the two looks.
         s32 again;
-        if (RD(gun + 0x2494, mag2) && RD(rounds + 0x244, again) && mag2 == again) return "";
+        if (RD(gun + 0x2494, mag2) && RD(rounds + 0x244, again) && mag2 == again) return "the rounds change this very moment";
         return "the gun's rounds are not where the lab's bots saw them";
     }
     o->size = (int)size;
     o->per_load = sane(load, 0, 10000) ? load : 0;
     // How it reloads. Without this the hands still take magazines, but nothing says when the game is done.
-    if (!RD(logic + 0x9B8, count) || count < 1 || !part(logic + 0x9D8, &barrel) || !part(barrel + 0xD08, &reload) || !part(reload + 0x1D0, &same) || same != rounds) return NULL;
+    if (!RD(gun + 0x9B8, count) || count < 1 || !part(gun + 0x9D8, &barrel) || !part(barrel + 0xD08, &reload) || !part(reload + 0x1D0, &same) || same != rounds) return NULL;
     s32 phase;
     float takes, full, empty;
     if (!RD(reload + 0x1A8, phase) || phase < 0 || phase > 3 || !RD(reload + 0x1AC, takes) || !RD(reload + 0x14C, full) || !RD(reload + 0x17C, empty)) return NULL;
@@ -153,12 +142,37 @@ static const char* look(D1CarryGame* o) {
     o->holds = g_hold_in;
     return NULL;
 }
+// One line with the reason when nothing can be read for a while, and one when it can again. Not each time: the reasons that are none
+// (no Guardian, no weapon in the hands) come and go all day.
+static void say_reading(const char* wrong, const D1CarryGame* g) {
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    static u64 since;
+    static const char* told = "";  // the reason said last; NULL: that it is read
+    static int lines;
+    u64 now = carry_ms();
+    pthread_mutex_lock(&m);
+    if (!wrong) {
+        since = 0;
+        if (told && lines < TELL_LINES) {
+            d1_log("[carry] the weapon is read: slot %d, %d of %d rounds, %d in reserve, a load brings %g and takes %.2f s; an empty gun %s", g->slot, g->mag, g->size,
+                   g->reserve, g->per_load, g->load_s, g->holds ? "can wait" : "reloads by itself");
+            lines++;
+        }
+        told = NULL;
+    } else if (!since) {
+        since = now;
+    } else if (now - since >= TELL_MS && (!told || strcmp(told, wrong)) && lines < TELL_LINES) {
+        d1_log("[carry] the weapon has not been read for %d s: %s. No holsters and no reloads by hand", (int)((now - since) / 1000), wrong);
+        told = wrong;
+        lines++;
+    }
+    pthread_mutex_unlock(&m);
+}
 int d1_carry_game(D1CarryGame* out) {
-    static atomic_int told;
     *out = (D1CarryGame){.slot = -1, .next = -1};
     const char* wrong = look(out);
+    say_reading(wrong, out);
     if (wrong) {
-        if (*wrong && !atomic_exchange(&told, 1)) d1_log("[carry] the weapon cannot be read (%s): no holsters and no reloads by hand", wrong);
         *out = (D1CarryGame){.slot = -1, .next = -1};
         return 0;
     }

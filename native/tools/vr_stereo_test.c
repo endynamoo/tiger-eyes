@@ -632,7 +632,7 @@ static void test_both(void) {
         EyeView v = eye_view_make(&cams[which], c, d);
         memcpy(out[0], r, sizeof r);
         memcpy(out[1], r, sizeof r);
-        assert(eye_patch((const float (*)[4])r, 8, &v, 1, 0, 0, out[0], out[1]) == EYE_TO);
+        assert(eye_patch((const float (*)[4])r, 8, &v, 1, 0, 0, 0, out[0], out[1]) == EYE_TO);
         for (int k = 0; k < 8; k++) {
             float room[3] = {rnd(-4, 4), rnd(-3, 3), rnd(-4, 4)}, world[3];
             to_game(room, gy, world);

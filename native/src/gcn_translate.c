@@ -19,6 +19,7 @@
 
 #include "gcn.h"
 #include "spirv.h"
+#include "eye_trace.h"
 
 #define MAX_INST 16384
 #define MAX_BLOCKS 512
@@ -108,6 +109,7 @@ typedef struct {
     int ended;          // current block already set pc / terminated
     int dispatch;
     int nested;         // its branches are plain nested ifs: no dispatcher
+    EyeTrace* et;       // PS, eyes: what becomes of a place worked out from the depth
 } T;
 
 // ------------------------------------------------------------------------------------------
@@ -2537,6 +2539,234 @@ static void set_pc(T* t, uint32_t block) { st(t, t->pcvar, ku(t, block)); }
 
 static SpvId block_label[MAX_BLOCKS + 1];
 
+// ------------------------------------------------------------------------------------------
+// what becomes of a place worked out from the depth (eye_trace.h), instruction by instruction
+static int et_target(T* t, const Inst* x) {  // the instruction a branch goes to
+    uint32_t to = x->pc + 4 + (uint32_t)((int16_t)(x->in.w0 & 0xffff) * 4);
+    for (int i = 0; i < t->ninst; i++) if (!t->insts[i].fetch && t->insts[i].pc == to) return i;
+    return t->ninst;
+}
+static void et_scalar(EyeTrace* e, unsigned s, int n) {
+    for (int i = 0; i < n && s + (unsigned)i < 128; i++) { e->r.s[s + (unsigned)i] = et_one(et_unknown(e)); e->saved[s + (unsigned)i] = 0; }
+}
+static void et_written(EyeTrace* e, const GcnInst* g) {  // inside a loop
+    uint32_t d = g->w0;
+    switch (g->enc) {
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOP3: case GCN_VOPC: {
+        Valu v;
+        decode_valu(g, &v);
+        if (g->enc != GCN_VOPC && !(g->enc == GCN_VOP3 && g->op < 256)) et_forget(e, &e->r.v[v.dst & 255]);
+        break;
+    }
+    case GCN_VINTRP: et_forget(e, &e->r.v[(d >> 18) & 0xff]); break;
+    case GCN_MIMG: case GCN_MUBUF: case GCN_MTBUF: case GCN_DS:
+        for (unsigned i = 0; i < 4; i++) et_forget(e, &e->r.v[((g->enc == GCN_DS ? g->w1 >> 24 : g->w1 >> 8) + i) & 0xff]);
+        break;
+    case GCN_SMRD: for (unsigned i = 0; i < 1u << (g->op & 7); i++) et_scalar(e, ((d >> 15) & 0x7f) + i, 1); break;
+    case GCN_SOP1: case GCN_SOP2: case GCN_SOPK: et_scalar(e, (d >> 16) & 0x7f, 2); break;
+    default: break;
+    }
+}
+static EtPoly et_operand(T* t, unsigned s, uint32_t lit) {
+    static const float k[8] = {0.5f, -0.5f, 1, -1, 2, -2, 4, -4};
+    EyeTrace* e = t->et;
+    float f;
+    if (s >= 256) return e->r.v[s & 255];
+    if (s < 128) return e->r.s[s];
+    if (s == 128) return et_num(0);
+    if (s >= 240 && s < 248) return et_num(k[s - 240]);
+    memcpy(&f, &lit, 4);
+    if (s == 255 && isfinite(f) && (f == 0 || fabsf(f) > 1e-30f)) return et_num(f);
+    return et_one(et_unknown(e));
+}
+static void et_valu(T* t, const GcnInst* g) {
+    EyeTrace* e = t->et;
+    Valu v;
+    decode_valu(g, &v);
+    if (!v.nm) return;
+    char nm[48];
+    snprintf(nm, sizeof nm, "%s", v.nm);
+    char* c = strstr(nm, "_f32");
+    int f32 = c && !c[4];
+    if (f32) *c = 0;
+    if (f32 && (c = strstr(nm, "_legacy")) && !c[7]) *c = 0;
+    int n = g->enc == GCN_VOP1 ? 1 : g->enc == GCN_VOP2 || g->enc == GCN_VOPC ? 2 : g->op < 320 ? 2 : g->op < 384 ? 3 : 1;
+    if (!strcmp(v.nm, "v_nop")) return;
+    EtPoly a[3];
+    const EtPoly* in[3] = {&a[0], &a[1], &a[2]};
+    for (int i = 0; i < n; i++) {
+        a[i] = et_operand(t, v.src[i], v.lit);
+        if (v.abs >> i & 1) a[i] = et_opaque(e, &in[i], 1, 1);
+        if (v.neg >> i & 1) for (int j = 0; j < a[i].n; j++) a[i].t[j].k = -a[i].t[j].k;
+    }
+    if (g->enc == GCN_VOPC || (g->enc == GCN_VOP3 && g->op < 256)) {
+        for (int i = 0; i < n; i++) et_sink(e, &a[i], 1);
+        if (strstr(nm, "v_cmpx")) e->fewer = 255;
+        et_scalar(e, v.sdst, 2);
+        return;
+    }
+    if (strstr(nm, "lane_b32")) {
+        et_sink(e, &a[0], 1);
+        if (!strcmp(nm, "v_writelane_b32")) e->r.v[v.dst & 255] = et_one(et_unknown(e));
+        else et_scalar(e, v.dst, 1);
+        return;
+    }
+    EtPoly r, k = et_num(1);
+    if (!strcmp(nm, "v_mov_b32")) r = a[0];
+    else if (f32 && !strcmp(nm, "v_add")) r = et_add(e, &a[0], &a[1], 1);
+    else if (f32 && !strcmp(nm, "v_sub")) r = et_add(e, &a[0], &a[1], -1);
+    else if (f32 && !strcmp(nm, "v_subrev")) r = et_add(e, &a[1], &a[0], -1);
+    else if (f32 && !strcmp(nm, "v_mul")) r = et_mul(e, &a[0], &a[1]);
+    else if (f32 && !strcmp(nm, "v_mac")) { k = et_mul(e, &a[0], &a[1]); r = et_add(e, &k, &e->r.v[v.dst & 255], 1); }
+    else if (f32 && !strcmp(nm, "v_mad")) { k = et_mul(e, &a[0], &a[1]); r = et_add(e, &k, &a[2], 1); }
+    else if (f32 && !strcmp(nm, "v_madak")) { k = et_mul(e, &a[0], &a[1]); a[2] = et_operand(t, 255, v.lit); r = et_add(e, &k, &a[2], 1); }
+    else if (f32 && !strcmp(nm, "v_madmk")) { a[2] = et_operand(t, 255, v.lit); k = et_mul(e, &a[0], &a[2]); r = et_add(e, &k, &a[1], 1); }
+    else if (f32 && (!strcmp(nm, "v_rcp") || !strcmp(nm, "v_rcp_clamp")) && a[0].n == 1 && a[0].t[0].k == 1 && a[0].t[0].s[ET_FACTORS - 1] == ET_W && !a[0].t[0].s[ET_FACTORS - 2]) r = et_one(ET_IW);
+    else {
+        if (strstr(nm, "movrel")) for (int i = 0; i < 256; i++) if (et_has(&e->r.v[i])) et_bad(e, "registers by number");
+        r = et_opaque(e, in, n, 1);
+    }
+    if (v.omod) { k = et_num(v.omod == 1 ? 2 : v.omod == 2 ? 4 : 0.5f); r = et_mul(e, &r, &k); }
+    r = et_seen(e, r);
+    if (v.clamp) { a[0] = r; r = et_opaque(e, in, 1, 1); }
+    e->r.v[v.dst & 255] = r;
+    if (v.sdst && g->enc == GCN_VOP3) et_scalar(e, v.sdst, 2);
+}
+static void et_image(T* t, const GcnInst* g) {
+    EyeTrace* e = t->et;
+    const char* nm = gcn_op_name(GCN_MIMG, g->op);
+    unsigned va = g->w1 & 0xff, vd = (g->w1 >> 8) & 0xff, mask = (g->w0 >> 8) & 15, dims = 3, n;
+    if (!nm) return;
+    GcnRef ref;
+    memset(&ref, 0, sizeof ref);
+    if (ref_of(t, ((g->w1 >> 16) & 0x1f) * 4, 8, &ref)) {
+        int i = find_res(t->out->images, t->out->nimages, &ref);  // (it is there: the instruction has been translated)
+        if (i >= 0) dims = (unsigned)img_dim_count(t->out->images[i].type) + (t->out->images[i].type == 9 && (g->w0 >> 14 & 1));
+    }
+    if (!strncmp(nm, "image_load", 10)) n = dims + (strstr(nm, "_mip") != NULL);
+    else {
+        const char* m = strncmp(nm, "image_gather4", 13) ? nm + 12 : nm + 13;
+        n = dims;
+        if (strlen(nm) >= 12) {
+            if (strstr(m, "_o")) n++;
+            if (strstr(m, "_b")) n++;
+            if (strstr(m, "_c") && strncmp(strstr(m, "_c"), "_cl", 3) && strncmp(strstr(m, "_c"), "_cd", 3)) n++;
+            if (strstr(m, "_d") || strstr(m, "_cd")) n += 2 * (dims > 2 ? dims : 2);
+            if ((strstr(m, "_l") && !strstr(m, "_lz")) || strstr(m, "_cl")) n++;
+        }
+    }
+    for (unsigned i = 0; i < n; i++) et_sink(e, &e->r.v[(va + i) & 255], 1);
+    for (unsigned i = 0, k = 0; i < 4; i++) if (mask >> i & 1) e->r.v[(vd + k++) & 255] = et_one(et_unknown(e));
+}
+static void et_exec(T* t, const GcnInst* g, const char* nm) {  // a scalar instruction that writes exec
+    EyeTrace* e = t->et;
+    unsigned s0 = g->w0 & 0xff, s1 = (g->w0 >> 8) & 0xff;
+    if (!strcmp(nm, "s_wqm_b64") && s0 == 126) return;  // (a quad's other pixels are there for its derivatives alone)
+    if (!strcmp(nm, "s_mov_b64")) { if (s0 < 128) et_restore(e, s0); else if (s0 != 128) et_bad(e, "lanes from an unknown place"); return; }
+    if (!strcmp(nm, "s_andn2_b64") && s1 == 126 && s0 < 128 && e->level && e->saved[s0] == e->level) { et_join(e, 1); return; }  // the other lanes
+    if (!strcmp(nm, "s_or_b64") && (s0 == 126 || s1 == 126)) { et_restore(e, s0 == 126 ? s1 : s0); return; }
+    if ((!strcmp(nm, "s_and_b64") && (s0 == 126 || s1 == 126)) || (!strcmp(nm, "s_andn2_b64") && s0 == 126)) {
+        unsigned m = s0 == 126 ? s1 : s0;
+        e->fewer = (uint8_t)(!strcmp(nm, "s_and_b64") && m < 128 && !e->fewer ? m + 1 : 255);
+        return;
+    }
+    et_bad(e, "lanes chosen in another way");
+}
+static void et_inst(T* t, int i, const Inst* x) {
+    EyeTrace* e = t->et;
+    const GcnInst* g = &x->in;
+    uint32_t d = g->w0;
+    const char* nm = gcn_op_name(g->enc, g->op);
+    et_land(e, i);
+    for (int j = i; x->leader && j < t->ninst; j++)  // does something further on come back here?
+        if (is_branch(&t->insts[j].in) && et_target(t, &t->insts[j]) == i) for (int k = i; k <= j; k++) et_written(e, &t->insts[k].in);
+    if (e->dead || !nm) return;
+    switch (g->enc) {
+    case GCN_SOPP:
+        if (is_branch(g)) {
+            int to = et_target(t, x);
+            if (to > i && g->op != 8) et_jump(e, to, g->op == 2);  // (s_cbranch_execz leaves out what no lane does)
+            else if (to <= i && g->op == 2) e->dead = 1;
+        } else if (!strcmp(nm, "s_endpgm")) e->dead = 1;
+        break;
+    case GCN_SOP1: case GCN_SOP2: case GCN_SOPK: {
+        unsigned sd = (d >> 16) & 0x7f, s0 = d & 0xff;
+        int wide = strstr(nm, "64") != NULL;
+        if (g->enc == GCN_SOP1 && !strncmp(nm, "s_mov_b", 7) && sd != 126) {
+            if (sd < 128) e->saved[sd] = (uint8_t)(!wide || s0 > 127 ? 0 : s0 == 126 ? e->level + 1 : e->saved[s0]);
+            for (int k = 0; k <= wide; k++) if (sd + (unsigned)k < 128) e->r.s[sd + (unsigned)k] = s0 < 128 ? e->r.s[(s0 + (unsigned)k) & 127] : k ? et_num(0) : et_operand(t, s0, g->literal);
+            break;
+        }
+        if (strstr(nm, "saveexec")) {
+            et_scalar(e, sd, 2);
+            if (sd < 128) e->saved[sd] = (uint8_t)(e->level + 1);
+            if (!strcmp(nm, "s_and_saveexec_b64")) et_part(e);
+            else et_bad(e, "lanes chosen in another way");
+            break;
+        }
+        if (sd == 126) { et_exec(t, g, nm); break; }
+        if (g->enc == GCN_SOPK && strstr(nm, "cmp")) break;
+        int part = g->enc == GCN_SOP2 && (!strcmp(nm, "s_and_b64") || !strcmp(nm, "s_andn2_b64")) && s0 < 126 ? e->saved[s0] : 0;  // fewer lanes than were saved
+        if (g->enc == GCN_SOP2 && !strcmp(nm, "s_and_b64") && !part && (d >> 8 & 0xff) < 126) part = e->saved[d >> 8 & 0xff];
+        et_scalar(e, sd, 1 + wide);
+        if (part) e->saved[sd] = (uint8_t)part;
+        break;
+    }
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOPC: case GCN_VOP3: et_valu(t, g); break;
+    case GCN_VINTRP: e->r.v[(d >> 18) & 0xff] = et_one(et_unknown(e)); break;
+    case GCN_MIMG: et_image(t, g); break;
+    case GCN_MUBUF: case GCN_MTBUF:
+        if (d >> 12 & 3) et_sink(e, &e->r.v[g->w1 & 0xff], 1);
+        for (unsigned k = 0; k < 4; k++) e->r.v[((g->w1 >> 8) + k) & 0xff] = et_one(et_unknown(e));
+        break;
+    case GCN_EXP:
+        for (unsigned k = 0; k < 4; k++) if (d >> k & 1) et_sink(e, &e->r.v[g->w1 >> (8 * k) & 0xff], 1);
+        break;
+    case GCN_DS: et_bad(e, "ds"); break;
+    default: break;
+    }
+}
+static int et_key(T* t, unsigned s) {  // the buffer whose V# is in s[s..s+4): its user SGPR, or 0x100 + its dword in the block; -1 unknown
+    GcnRef r;
+    memset(&r, 0, sizeof r);
+    if (!ref_of(t, s, 4, &r)) return -1;
+    for (unsigned i = 0; i < 4; i++) if (!stable(t, s + i)) return -1;
+    if (!r.nlevels) return r.user >= 0 && r.user <= 12 ? r.user : -1;
+    int at = t->prov[s].flat;
+    for (int i = 1; i < 4; i++) if (t->prov[s + (unsigned)i].flat != at + i) return -1;
+    return at ? 0x100 + at - 1 : -1;
+}
+static void et_load(T* t, const GcnInst* g, int key) {
+    uint32_t d = g->w0, off = d & 0xff;
+    unsigned sdst = (d >> 15) & 0x7f;
+    int fixed = (d >> 8 & 1) || off == 255;
+    if (!(d >> 8 & 1) && off == 255) off = g->literal;
+    for (unsigned i = 0; i < 1u << (g->op & 7) && i < 16; i++) et_constant(t->et, sdst + i, g->op >= 8 && fixed ? key : -1, off + i);
+}
+static int et_buffer(const GcnShaderOut* o, unsigned key) {  // as GcnEyeRule names it
+    if (key < 0x100) return (int)key;
+    for (int i = 0; i < o->nflat_vsharp; i++) if (o->flat_vsharp[i] == key - 0x100) return 16 + i;
+    return -1;
+}
+static void et_done(T* t) {
+    GcnShaderOut* o = t->out;
+    EtRule r[ET_RULES];
+    int n = 0, buf = -1;
+    o->eye_place = et_result(t->et, r, &n);
+    o->eye_why = t->et->why;
+    if (!o->eye_place) return;
+    buf = et_buffer(o, t->et->mkey);
+    o->eye_buf = (uint8_t)buf;
+    o->eye_row = t->et->mrow;
+    if (buf < 0) o->eye_place = 2;
+    for (int i = 0; i < n && o->eye_place == 1; i++) {
+        int b = et_buffer(o, r[i].key);
+        if (b < 0 || i >= GCN_MAX_EYE_RULES) o->eye_place = 2;
+        else o->eye_rules[o->neye_rules++] = (GcnEyeRule){(uint8_t)b, r[i].kind, r[i].axis, r[i].sign, r[i].dw};
+    }
+    if (o->eye_place == 2) o->neye_rules = 0;
+}
+
 static void translate_body(T* t) {
     int cur = -1;
     static int bstart[MAX_BLOCKS];
@@ -2571,7 +2801,7 @@ static void translate_body(T* t) {
             t->ended = 0;
         }
         if (t->ended) continue;  // unreachable remainder of a block
-        int swappc = 0;
+        int swappc = 0, key = t->et && g->enc == GCN_SMRD && g->op >= 8 ? et_key(t, ((g->w0 >> 9) & 0x3f) * 2) : -1;
         switch (g->enc) {
         case GCN_SOPP: {
             const char* nm = gcn_op_name(GCN_SOPP, g->op);
@@ -2650,6 +2880,10 @@ static void translate_body(T* t) {
         }
         }
         if (swappc && !t->in->fetch) unsupported(t, "s_swappc(no-fetch-shader)");
+        if (t->et) {
+            et_inst(t, i, x);
+            if (g->enc == GCN_SMRD && !t->et->dead) et_load(t, g, key);
+        }
     }
     if (t->dispatch && !t->nested && cur >= 0) {
         if (!t->ended) set_pc(t, t->nblocks);
@@ -2690,6 +2924,8 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
         t->fo = *record = calloc(1, sizeof *t->fo);
         if (!t->fo) goto done;
     }
+
+    if (t->ps && in->eyes && !t->fo && !(t->et = et_begin())) goto done;
 
     Spv* m = &t->m;
     spv_init(m);
@@ -2767,6 +3003,7 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
                 deco(t, t->in_fragcoord, SpvDecorationBuiltIn, 1, SpvBuiltInFragCoord);
                 fc = emit(t, SpvOpLoad, t->t_v4f, 1, t->in_fragcoord);
             }
+            if (t->et && b < 10) t->et->r.v[v & 255] = et_one(b == 8 ? ET_PX : ET_PY);
             st(t, vreg(t, v++), U(t, emit(t, SpvOpCompositeExtract, t->t_f32, 2, fc, b - 8)));
         }
         if (ena & (1u << 12)) {
@@ -2845,6 +3082,7 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
     translate_body(t);
     if (out->error[0]) goto done;
     if (t->fo) { rc = 0; goto done; }  // the analysis pass only needs writes and edges
+    if (t->et) et_done(t);
     if (t->dispatch && !t->nested) {
         emitv(t, SpvOpLabel, 1, sw_merge);
         emitv(t, SpvOpBranch, 1, cont);
@@ -2915,6 +3153,7 @@ done:
     free(t->block_of_pc);
     free(t->insts);
     for (unsigned i = 0; i < 256; i++) if (t->lanes[i]) free(t->lanes[i]);
+    et_end(t->et);
     free(t);
     return rc;
 }

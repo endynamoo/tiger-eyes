@@ -447,8 +447,10 @@ head tracking and stereo in a real one.
   middle of the head and as wide as both eyes need, and the renderer records each of its draws once and lets the graphics
   card make two pictures of it (Vulkan multiview). Simulation, culling, shadow maps and everything else that doesn't depend on
   the eye happen once. Needs a graphics card with `multiview` and `multiviewGeometryShader`; without them it says so and the eyes
-  take turns, as with `D1_VR=2`. **Not yet run with the game**: `eyes_vktest` runs the renderer with a made-up frame and headset.
-  Highlights and reflections are the same in both eyes, and so is what a mirror or water reflects.
+  take turns, as with `D1_VR=2`. Run with the game (56578, on patrol in the Cosmodrome); `eyes_vktest` runs the renderer with a
+  made-up frame and headset.
+  Highlights and reflections are each eye's own (`D1_VR_HIGHLIGHTS`), but for what some volumes of fog
+  and light do; what a mirror or water shows, and the blur of a turning camera, are the same for both.
 
 What to know:
 
@@ -605,6 +607,7 @@ What these say is read when the game starts: a change takes a restart (but for w
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5). Further, and the camera comes along |
 | `D1_VR_KEEP` | - | effects to keep in stereo: `focus`, `blur`, `vignette`, `fringes`, `grain`, `shake`, with commas between them, or `all` |
 | `D1_VR_SIGHT_EYE` | 2 | the eye that looks along the sights: 1 left, 2 right, 0 neither |
+| `D1_VR_HIGHLIGHTS` | `eye` | with `D1_VR=3`: highlights and reflections as each eye sees them; `middle`: as the middle of the head does, the same in both |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). A Guardian's eyes are 1.6 units above the ground, so 1 should be right |
 
 ## Network (Project Tiger This PC servers)
@@ -731,6 +734,7 @@ Not yet tested in the game, or between two PCs.
   moving about in the room, the blink. `src/d1vrfx.c`: the game's picture effects and camera shake, left out in stereo
 - `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants
   and makes each eye's
+- `src/eye_trace.h`: which constants of a pixel shader are measured from the camera, read out of its code (highlights per eye)
 - `src/d1prompts.c`, `src/d1vrart.h`: keys, mouse buttons and the headset's controllers' buttons in the game's prompts; the pictures of the latter
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)

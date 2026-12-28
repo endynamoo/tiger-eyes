@@ -4,6 +4,7 @@
 // executable's own code; without it that part is skipped.
 #include <stdint.h>
 static uint8_t* g_eb;
+#define TELL_MS 60
 #define CARRY_EB ((uint64_t)(uintptr_t)g_eb)
 #include "../src/d1carry_game.c"
 #undef NDEBUG
@@ -50,7 +51,7 @@ static void w32(u8* p, u32 at, u32 v) { memcpy(p + at, &v, 4); }
 static void w64(u8* p, u32 at, u64 v) { memcpy(p + at, &v, 8); }
 static void wf(u8* p, u32 at, float v) { memcpy(p + at, &v, 4); }
 
-static u8 *g_tables, *g_objects, *g_parts, *g_rows, *g_players, *g_asked, *g_body, *g_record, *g_holder, *g_arm[4], *g_logic[4], *g_rounds[4], *g_barrel[4], *g_reload[4];
+static u8 *g_tables, *g_objects, *g_parts, *g_rows, *g_here, *g_box[4], *g_asked, *g_body, *g_record, *g_holder, *g_arm[4], *g_rounds[4], *g_barrel[4], *g_reload[4];
 // The object table: the entry's link leads to the object, whose own handle is at +0x24.
 static void put_object(u32 handle, u8* o) {
     u8* e = g_objects + (handle & 0x1FFF) * 32;
@@ -65,21 +66,18 @@ static u32 put_part(u32 index, u8* o) {
 }
 static void ref(u8* from, u32 at, u32 handle, u64 offset) { w32(from, at, handle); w64(from, at + 8, offset); }
 
-enum { UNIT = 0x00406001, RECORD = 0x00406002, GUN = 0x00406010, ENTITY = 0x00300010 };
+enum { UNIT = 0x00406001, RECORD = 0x00406002, GUN = 0x00406010, BOX = 0x00406020, ENTITY = 0x00300010 };
 static void build(void) {
     g_eb = calloc(1, EB_SIZE);
     assert(g_eb);
     g_objects = make(64 * 32), g_parts = make(64 * 32), g_rows = make(64 * 0xC0);
     w64(g_eb, 0x26897F0 + 8, at_(g_objects)), w32(g_eb, 0x26897F0 + 0x10, 32), w32(g_eb, 0x26897F0 + 0x28, 0xFFFFFFFF);
     g_tables = make(16);
-    u8 *pages = make(4 * 64), *pool = make(16);
+    u8* pages = make(4 * 64);
     w64(g_eb, 0x1A238A0, at_(g_tables)), w64(g_tables, 0, at_(pages));
     w64(pages, 64 + 0x10, at_(g_parts)), w32(pages, 64 + 0x30, 32), w32(pages, 64 + 0x34, 0xFFFFFFFF);
-    g_players = make(16 * 0x2AF0);
-    w64(g_eb, 0x273EA80, at_(pool)), w64(pool, 8, at_(g_players));
-    for (u32 i = 0; i < 16; i++) w32(g_players, i * 0x2AF0 + 0x34, 0xFFFFFFFF);
-    w32(g_players, 0x2AF0 + 0x34, 0), w32(g_players, 0x2AF0 + 0x644, UNIT);  // the second row is ours
-    w32(g_players, 0x644, 0x00406033);
+    g_here = make(0x80);
+    w64(g_eb, 0x273EB80, at_(g_here)), w32(g_here, 8, UNIT);
     g_body = make(0x900), g_record = make(0xC00), g_holder = make(0x300);
     put_object(UNIT, g_body), put_object(RECORD, g_record);
     w32(g_body, 0x68, RECORD);
@@ -92,12 +90,16 @@ static void build(void) {
         u8* o = g_arm[i] = make(0x2500);
         put_object(GUN + i, o);
         w32(o, 0x2C, ENTITY + i);
-        w32(g_rows, (ENTITY + i - 0x00300000) * 0xC0 + 0xA8, GUN + i);
-        g_logic[i] = make(0xA00), g_barrel[i] = make(0xE00), g_reload[i] = make(0x200);
+        // The entity's row leads to a box of 0x80 bytes with the gun's handle in it; what lies behind that word is no offset.
+        g_box[i] = make(0x80);
+        put_object(BOX + i, g_box[i]);
+        w32(g_box[i], 0x2C, ENTITY + i), w32(g_box[i], 0x60, GUN + i), w64(g_box[i], 0x68, 0xFFFFFFFF);
+        w32(g_rows, (ENTITY + i - 0x00300000) * 0xC0 + 0xA8, BOX + i);
+        g_barrel[i] = make(0xE00), g_reload[i] = make(0x200);
         g_rounds[i] = o + 0x2250;  // where the lab's words and the code's meet
-        w32(o, 0x60, put_part(4 + i * 4, g_logic[i])), w64(o, 0x68, 0);
-        ref(g_logic[i], 0x778, put_part(5 + i * 4, o), 0x2250);
-        w32(g_logic[i], 0x9B8, 1), ref(g_logic[i], 0x9D8, put_part(6 + i * 4, g_barrel[i]), 0);
+        wf(o, 0x60, 1.0f), wf(o, 0x64, 0.5f);  // in the gun itself there are numbers at that place
+        ref(o, 0x778, put_part(5 + i * 4, o), 0x2250);
+        w32(o, 0x9B8, 1), ref(o, 0x9D8, put_part(6 + i * 4, g_barrel[i]), 0);
         ref(g_barrel[i], 0xD08, put_part(7 + i * 4, g_reload[i]), 0);
         ref(g_reload[i], 0x1D0, 1u << 13 | (5 + i * 4), 0x2250);
         w32(g_rounds[i], 0x244, (u32)gun[i].mag), w32(g_rounds[i], 0x240, (u32)gun[i].reserve), wf(g_rounds[i], 0x11C, (float)gun[i].size), wf(g_rounds[i], 0x1AC, gun[i].load);
@@ -111,6 +113,7 @@ static void build(void) {
 }
 static D1CarryGame g;
 static void hold(u32 slot) { w32(g_holder, 0x1E4, slot), w32(g_body, 0x83C, GUN + slot); }
+static void pause_ms(int ms) { nanosleep(&(struct timespec){ms / 1000, (long)(ms % 1000) * 1000000}, NULL); }
 static void nothing(const char* what) {
     int r = d1_carry_game(&g);
     if (r || g.known || g.slot != -1 || g.size || g.has[0]) { fprintf(stderr, "carry_game_test: read although %s\n", what); exit(1); }
@@ -131,23 +134,31 @@ static void reading(void) {
     // Between two weapons, with none, without a body, with a stale handle: nothing.
     w32(g_body, 0x83C, GUN + 1), nothing("another gun is still in the hands"), hold(0);
     w32(g_holder, 0x1E4, 0xFFFFFFFF), nothing("no weapon is in the hands"), hold(0);
-    w32(g_players, 0x2AF0 + 0x644, 0xFFFFFFFF), w32(g_players, 0x644, 0xFFFFFFFF), nothing("there is no body");
-    w32(g_players, 0x2AF0 + 0x644, UNIT + 0x2000), nothing("the body's handle is stale"), w32(g_players, 0x2AF0 + 0x644, UNIT);
+    w32(g_here, 8, 0xFFFFFFFF), nothing("there is no body");
+    w32(g_here, 8, UNIT + 0x2000), nothing("the body's handle is stale"), w32(g_here, 8, UNIT);
+    w32(g_box[0], 0x60, 0xFFFFFFFF), nothing("the box is empty"), w32(g_box[0], 0x60, GUN);
     w64(g_eb, 0x1A238A0, 0x1234), nothing("the tables are not there"), w64(g_eb, 0x1A238A0, at_(g_tables));
     assert(d1_carry_game(&g));
-    assert(!g_said[0]);
-    // Where two ways to the same thing disagree: nothing, said once.
-    w32(g_arm[0], 0x2494, 11), w32(g_arm[0], 0x2C, ENTITY + 7);
+    // Said so far: that it is read. What can't be read for a moment only is nobody's business.
+    assert(strstr(g_said, "the weapon is read: slot 0, 12 of 18 rounds, 90 in reserve") && !strstr(g_said, "not been read"));
+    // For longer: the reason, once, also where nothing is wrong; another reason again; and that it is read again.
+    g_said[0] = 0;
+    w32(g_here, 8, 0xFFFFFFFF), nothing("there is no body"), pause_ms(TELL_MS + 20);
+    for (int i = 0; i < 3; i++) nothing("there is no body");
+    assert(strstr(g_said, "no Guardian of ours in the world") && !strstr(strstr(g_said, "[carry]") + 1, "[carry]"));
+    w32(g_here, 8, UNIT), w32(g_arm[0], 0x2C, ENTITY + 7);
     nothing("the gun is another entity's");
-    nothing("the gun is another entity's");
-    assert(strstr(g_said, "another entity's") && !strstr(strstr(g_said, "[carry]") + 1, "[carry]"));
-    w32(g_arm[0], 0x2C, ENTITY), w32(g_arm[0], 0x2494, 12);
+    assert(strstr(g_said, "another entity's"));
+    w32(g_arm[0], 0x2C, ENTITY);
+    g_said[0] = 0;
+    assert(d1_carry_game(&g) && d1_carry_game(&g));
+    assert(strstr(g_said, "the weapon is read") && !strstr(strstr(g_said, "[carry]") + 1, "[carry]"));
     w32(g_rounds[0], 0x244, 0x7F000000), nothing("the rounds are no such number"), w32(g_rounds[0], 0x244, 12);
-    ref(g_logic[0], 0x778, 1u << 13 | 5, 0x2240), nothing("the rounds are elsewhere"), ref(g_logic[0], 0x778, 1u << 13 | 5, 0x2250);
+    ref(g_arm[0], 0x778, 1u << 13 | 5, 0x2240), nothing("the rounds are elsewhere"), ref(g_arm[0], 0x778, 1u << 13 | 5, 0x2250);
     // A sword takes no rounds; a gun whose reload can't be read can't be held back either.
-    w32(g_logic[0], 0x778, 0xFFFFFFFF);
+    w32(g_arm[0], 0x778, 0xFFFFFFFF);
     assert(d1_carry_game(&g) && g.size == 0 && !g.holds);
-    w32(g_logic[0], 0x778, 1u << 13 | 5);
+    w32(g_arm[0], 0x778, 1u << 13 | 5);
     w32(g_reload[0], 0x1D0, 1u << 13 | 9);
     assert(d1_carry_game(&g) && g.size == 18 && !g.holds && g.load_s == 0);
     w32(g_reload[0], 0x1D0, 1u << 13 | 5);
@@ -217,8 +228,7 @@ static void hooks(void) {
     o.hold_reload = 1, o.ask = D1C_ASK_RELOAD | D1C_ASK_SWAP;
     d1_carry_game_ask(&o);
     assert(waits(0));
-    struct timespec t = {0, (ASK_MS + 60) * 1000000};
-    nanosleep(&t, NULL);
+    pause_ms(ASK_MS + 60);
     assert(!waits(0) && press(0, 1) == 0);
     d1_carry_game_ask(&o), d1_carry_game_ask(NULL);
     assert(!waits(0));
@@ -268,8 +278,10 @@ static int executable(void) {
         AT(0x6638C0, "\x48\x63\xC6\x48\x8D\x04\x40\x8B\x84\x87\xF4\x01\x00\x00\xC3", "the weapon in a slot"),
         AT(0xBD523D, "\x45\x8B\x9A\xC0\x0B\x00\x00", "the body's weapon holder"),
         AT(0xBD52B0, "\x49\x03\xBA\xC8\x0B\x00\x00", "... and its offset"),
-        AT(0x6EDA0F, "\x8B\x84\x07\xA8\x00\x00\x00\xC3", "an entity's object"),
-        AT(0x6FC7B8, "\x8B\x49\x10", "a gun's logic, +0x50 and 0x10 more"),
+        AT(0x923124, "\x48\x8B\x09\x8B\x44\x81\x08\xC3", "the body of the player at a controller"),
+        AT(0x6EDA0F, "\x8B\x84\x07\xA8\x00\x00\x00\xC3", "an entity's box"),
+        AT(0xBCF4D4, "\x48\x83\xC1\x50\x48\x89\xC8\xC3", "... what is in it, at +0x50"),
+        AT(0x6FC7B8, "\x8B\x49\x10\x83\xF9\xFF\x74\x68\x89\xCE\xC1\xFE\x0D", "... the gun's handle 0x10 further, used without an offset"),
         AT(0x6FC803, "\x48\x8B\x8E\x78\x07\x00\x00\x48\x8B\x96\x80\x07\x00\x00", "a gun's rounds"),
         AT(0x707470, "\x8B\x87\x40\x02\x00\x00\xC3", "in reserve"),
         AT(0x5B0440, "\x8B\x87\x44\x02\x00\x00\xC3", "in the magazine"),
