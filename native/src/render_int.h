@@ -30,6 +30,11 @@ typedef struct ShaderEnt {
     GcnRef stores[GCN_MAX_STORES];  // CS: the V#s it writes through
     int nstores;
     uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
+    int eye_place, neye_rules;  // PS, D1_VR=3: GcnShaderOut.eye_*
+    GcnEyeRule* eye_rules;
+    uint8_t eye_buf;
+    uint16_t eye_row;
+    const char* eye_why;
     // samples of the code it was made from: the game loads shaders into memory it reuses, so a
     // later shader at the same address must not get this translation
     u32 chk[16], fchk[4];

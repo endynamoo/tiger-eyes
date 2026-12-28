@@ -1499,8 +1499,12 @@ static struct {
     u32 got[2];       // per stage, EYE_*: what they held
     double w, h;      // the picture being drawn
     float reach;      // how far an eye's picture is from the other's at half a metre, in parts of its width
-    struct { u64 base, batch, gen, pair; u32 bytes, got; } seen[4096];
+    struct { u64 base, batch, gen, pair, how; u32 bytes, got; } seen[4096];
     u64 pairs, views, others, full, late;
+    // The place a pixel shader works out from the depth: measured from the eye in this draw, and how far that is from the middle
+    int own, middle;  // own: 1 yes; -1 no, from a place of the world's; 0 not known. middle: D1_VR_HIGHLIGHTS=middle, highlights as the middle of the head sees them
+    double off[2][3];
+    u64 owns, moves, unlike;
 } E;
 enum { EYE_LOOKS = 256, EYE_LOUD = 0xffff, EYE_AGAIN = 32, EYE_SCOPED = 127 };
 static typeof(E.quiet[0])* eye_quiet(int k) {
@@ -1510,7 +1514,7 @@ static typeof(E.quiet[0])* eye_quiet(int k) {
     if (q->id != id) *q = (typeof(*q)){.id = id};
     return q;
 }
-static void eye_learn(const EyeCams* cam, double c, double d) {
+static int eye_learn(const EyeCams* cam, double c, double d) {  // the view it is
     int k = 0;
     while (k < E.nview && !(fabs(E.view[k].c - c) <= 1e-6 && fabs(E.view[k].d - d) <= 1e-6)) k++;
     // Where the eyes are in the head is the headset's doing and stays, but every pose gives it with other last digits. It has
@@ -1522,7 +1526,7 @@ static void eye_learn(const EyeCams* cam, double c, double d) {
         const size_t n = (offsetof(EyeCams, depth) - offsetof(EyeCams, edge)) / 4;
         float far = 0;
         for (size_t i = 0; i < n; i++) far = fmaxf(far, fabsf(a[i] - b[i]));
-        if (far < 2e-4f) return;
+        if (far < 2e-4f) return k;
         E.moved++;
     }
     if (k == E.nview) {
@@ -1534,19 +1538,30 @@ static void eye_learn(const EyeCams* cam, double c, double d) {
     E.view[k] = eye_view_make(cam, c, d);
     E.made[k] = *cam;
     E.reach = (float)(E.view[k].mid.sx * fmaxf(fabsf(cam->off[0][0]), fabsf(cam->off[1][0])));
+    return k;
+}
+static int eye_rules(const ShaderEnt* e, int k) {  // does it have constants in buffer k that go with the eye?
+    for (int i = 0; e && i < e->neye_rules; i++) if (e->eye_rules[i].buf == k) return 1;
+    return 0;
 }
 // The V# at v names n records of 16 bytes at base. 1: it now names each eye's copy of them.
 static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
     u32 bytes = n * 16, h = (u32)((base * 0x9E3779B97F4A7C15ull) >> 52);
     typeof(E.quiet[0])* q = E.e ? eye_quiet(E.k) : NULL;
-    if (q && q->looks == EYE_LOOKS && ++q->now % EYE_AGAIN) return 0;
+    // Which copies these are. 0: with the middle's place, 1: with the eye's (eyes.h), 2: and places measured from it,
+    // above: and this shader's constants with them.
+    int own = E.s && E.own > 0, rules = own && eye_rules(E.e, E.k);
+    u64 how = E.middle || (E.s && E.e && E.e->eye_place && !E.own) ? 0 : rules ? (u64)(uintptr_t)(E.e->canon ? E.e->canon : E.e) : own ? 2 : 1;
+    if (!rules && q && q->looks == EYE_LOOKS && ++q->now % EYE_AGAIN) return 0;
+    h = (h ^ (u32)((how * 0xD6E8FEB86659FD93ull) >> 52)) & 4095;
     typeof(E.seen[0])* s = &E.seen[h];
     // A DMA copy into it is still to run: what it will hold is read through the copy, for this draw alone. Leaving it as it was drew one layer of the ground
     // from the middle of the head, for a frame, and the layer below shone through.
     int late = d1_split ? d1_draw_dma_overlap(base, bytes) : D.ndma && dma_dst_overlap(base, bytes);
-    if (late || s->base != base || s->batch != P.batch || s->gen != gen || s->bytes != bytes) {
+    if (late || s->base != base || s->batch != P.batch || s->gen != gen || s->bytes != bytes || s->how != how) {
         static _Alignas(32) float r[256][4], out[2][256][4];
-        *s = (typeof(*s)){.base = base, .batch = P.batch, .gen = gen, .bytes = bytes};
+        const EyeView* view = NULL;  // the view whose own constants these are
+        *s = (typeof(*s)){.base = base, .batch = P.batch, .gen = gen, .bytes = bytes, .how = how};
         if (!d1_mem_valid(base, bytes)) return 0;
         if (late) d1_draw_dma_read(base, r, bytes);
         else memcpy(r, (const void*)(uintptr_t)base, bytes);
@@ -1557,7 +1572,7 @@ static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
             if (!E.ncams) E.nview = 0;  // no frame for both eyes lately
             int kind = eye_scope(r, E.cams, E.ncams, &which, &c, &d);
             if (kind == 1) {
-                eye_learn(&E.cams[which], c, d);
+                view = &E.view[eye_learn(&E.cams[which], c, d)];
                 u64 is = 0xcbf29ce484222325ull;
                 for (int i = 0; i < 32; i++) { u32 x; memcpy(&x, &r[i / 4][i % 4], 4); is = (is ^ x) * 0x100000001b3ull; }
                 int q = (int)(is >> 60);
@@ -1570,9 +1585,16 @@ static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
         if (E.nview && !(s->got & EYE_OTHER)) {
             memcpy(out[0], r, bytes);
             memcpy(out[1], r, bytes);
-            u32 found = eye_patch(r, (int)n, E.view, E.nview, E.w, E.h, out[0], out[1]), step = gcn_eye_step(n);
-            if (found && (u64)P.off + 2 * step > P.end) { E.full++; found = 0; }
-            if (found) {
+            u32 found = eye_patch(r, (int)n, E.view, E.nview, E.w, E.h, how > 1, out[0], out[1]), step = gcn_eye_step(n);
+            int moved = 0;
+            for (int e = 0; e < 2; e++) {
+                if (view && how) { eye_here(r, view, e, out[e]); moved = 1; }
+                for (int i = 0; rules && i < E.e->neye_rules; i++)  // (one in the view's own constants is where the camera is: done)
+                    if (E.e->eye_rules[i].buf == E.k && !(view && E.e->eye_rules[i].dw / 4 == 7)) moved |= eye_move(&E.e->eye_rules[i], E.off[e], (int)n, out[e]);
+            }
+            E.moves += (u64)(rules && moved);
+            if ((found || moved) && (u64)P.off + 2 * step > P.end) { E.full++; found = 0; moved = 0; }
+            if (found || moved) {
                 memcpy(D.sh_map + P.off, out[0], bytes);
                 memcpy(D.sh_map + P.off + step, out[1], bytes);
                 s->pair = SHADOW_VA + P.off;
@@ -1601,6 +1623,46 @@ static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
 // What a draw's constants say about it, for the recorder: EYE_VIEW: its shape is placed in the player's picture;
 // EYE_OTHER: in another view's; EYE_FROM: its pixels go back from the picture. Above that, by how many pixels the eyes'
 // pictures can lie apart.
+// A pixel shader that works out places from the depth: are they measured from the camera, so that the eye can take its
+// place? Asked before its buffers are gone through: each of them is changed or left on that answer.
+static void eye_place(const ShaderEnt* e, const u32* user) {
+    E.own = 0;
+    if (!e || !e->eye_place || E.middle) return;
+    if (e->eye_place != 1) {
+        static u64 said[64];
+        static int nsaid;
+        E.unlike++;
+        for (int i = 0; i < nsaid; i++) if (said[i] == e->addr) return;
+        if (nsaid == 64) return;
+        said[nsaid++] = e->addr;
+        d1_log("[eyes] PS 0x%010lx: what it does with the places behind the pixels isn't understood (%s); it sees them from the middle of the head", e->addr, e->eye_why ? e->eye_why : "?");
+        return;
+    }
+    u32 v[4];
+    if (e->eye_buf < 16) memcpy(v, user + e->eye_buf, 16);
+    else {
+        u32 at = e->vsh[e->eye_buf - 16];
+        const GcnFlat* f = NULL;
+        for (int i = 0; i < e->nflat && !f; i++) if (at >= e->flat[i].at && at + 4 <= e->flat[i].at + (u32)e->flat[i].dwords) f = &e->flat[i];
+        if (!f || f->ref.user < 0 || f->ref.user > 14 || !f->ref.nlevels) return;
+        u64 p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
+        for (int l = 0; l + 1 < f->ref.nlevels; l++) {
+            u64 a = p + f->ref.offs[l], pv = 0;
+            if (!d1_mem_valid(a, 8)) return;
+            table_read(a, &pv, 8);
+            p = pv & 0xffffffffffull;
+        }
+        p += f->ref.offs[f->ref.nlevels - 1] + 4 * (at - f->at);
+        if (!d1_mem_valid(p, 16)) return;
+        table_read(p, v, 16);
+    }
+    u64 base = v[0] | (u64)(v[1] & 0xffff) << 32, a = base + e->eye_row * 16;
+    if (((v[1] >> 16) & 0x3fff) != 16 || v[2] < e->eye_row + 4u || v[2] > 256 || (v[1] & (0x8000u | GCN_EYE_PAIR)) || !base || (base & 3) || !d1_mem_valid(a, 64)) return;
+    float r[4][4];
+    table_read(a, r, 64);
+    for (int k = 0; k < E.nview && !E.own; k++) E.own = eye_offset(r, &E.view[k], E.w, E.h, E.off);
+    E.owns += E.own > 0;
+}
 static u32 eye_draw(void) {
     u32 r = E.got[0] & EYE_TO ? EYE_VIEW : E.got[0] & EYE_OTHER;
     if (E.got[1] & (EYE_FROM | EYE_TO)) r |= EYE_FROM;
@@ -4781,6 +4843,7 @@ static u32 draw_prepare(DrawMsg* h, const u32* sh, const u32* uc, ShaderEnt* vs,
     for (int i = 0; i < 16; i += 4) { msg_buf(&h->user[0][i], 0); msg_buf(&h->user[1][i], 0); }
     E.got[0] = E.got[1] = 0;
     E.s = 0; E.e = vs; snap_user_vsharps(h->user[0], vs ? vs->user_vsharp_mask : 0);
+    if (D.eyes) eye_place(ps, h->raw[1]);
     E.s = 1; E.e = ps; snap_user_vsharps(h->user[1], ps ? ps->user_vsharp_mask : 0);
     redirect_user_dumps(h->user[0]); redirect_user_dumps(h->user[1]);
     E.s = 0; h->flat[0] = flat_fill(vs, h->raw[0]);
@@ -5042,11 +5105,11 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     static int keep_ps = -1;
     if (keep_ps < 0) { const char* e = getenv("D1_DROP_IDLE_PS"); keep_ps = e && !strcmp(e, "0"); }
     if (D.eyes && m) draw_eyes(col, dep, m);  // (with the pixel shader still there: m has its images)
-    const int layer = D.eyes && m && dep && dep->eyes == 2 && (dctl & 0x72) == 0x22;  // on something drawn before
+    const int layer = D.eyes && m && dep && dep->eyes == 2 && (dctl & 6) == 2 && (dctl & 0x70) != 0x70 && di->count > 6;  // on something drawn before
     if (layer) {
         D.equal++;
         if (!(m->eye & (EYE_VIEW | EYE_OTHER)) && D.equal_not++ < 4)
-            d1_log("[eyes] a layer drawn where the depth is equal, and no matrix of the player's in it: VS 0x%lx PS 0x%lx, %u vertices", vs ? vs->addr : 0, ps ? ps->addr : 0, di->count);
+            d1_log("[eyes] a layer drawn on what is there, and no matrix of the player's in it: VS 0x%lx PS 0x%lx, %u vertices", vs ? vs->addr : 0, ps ? ps->addr : 0, di->count);
     }
     if (!keep_ps && !any_color && ps && ps->status == ST_OK && !ps->kills && !ps->writes_depth) ps = NULL;
 
@@ -5689,6 +5752,8 @@ int d1_draw_init(void) {
     D.fb = d1vk_feedback_loop();
     const char* split = getenv("D1_DRAW_SPLIT");
     D.eyes = d1_vr_both_wanted() && d1vk_multiview();
+    const char* light = getenv("D1_VR_HIGHLIGHTS");
+    E.middle = light && !strcmp(light, "middle");
     D.merge_passes = !env_on("D1_NO_PASS_MERGE");
     for (int i = 0; i < NSLOT; i++) {
         Slot* sl = &D.slot[i];
@@ -5886,7 +5951,8 @@ void d1_draw_stats(void) {
         memcpy(was, now, sizeof was);
         d1_log("[eyes] flips not shown because a pass of theirs was missing: %lu; draws made with the nearest pipeline: %lu; the same view met again with a newer "
                "head pose: %lu times (the eyes' place in the head is kept), the lenses moved %lu times", D.held, D.stand_ins, E.other_pose, E.moved);
-        d1_log("[eyes] layers drawn where the depth is equal: %lu; without a matrix of the player's: %lu; left out, their pipeline not there yet: %lu",
+        d1_log("[eyes] lights and reflections seen from each eye's own place: %lu draws, %lu buffers changed for them; %lu draws see them from the middle", E.owns, E.moves, E.unlike);
+        d1_log("[eyes] layers drawn on what is there (depth tested, not written): %lu; without a matrix of the player's: %lu; left out, their pipeline not there yet: %lu",
                D.equal, D.equal_not, D.equal_late);
         char why[256] = "";
         for (int i = 0, n = 0; i < 8; i++)

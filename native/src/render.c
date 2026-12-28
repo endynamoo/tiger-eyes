@@ -321,6 +321,15 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
             if (e->flat) { memcpy(e->flat, out.flat, out.nflat * sizeof *e->flat); e->nflat = out.nflat; }
             else e->status = ST_FAIL;
         }
+        e->eye_place = out.eye_place;
+        e->eye_buf = out.eye_buf;
+        e->eye_row = out.eye_row;
+        e->eye_why = out.eye_why;
+        if (out.neye_rules) {
+            e->eye_rules = malloc(out.neye_rules * sizeof *e->eye_rules);
+            if (e->eye_rules) { memcpy(e->eye_rules, out.eye_rules, out.neye_rules * sizeof *e->eye_rules); e->neye_rules = out.neye_rules; }
+            else { e->eye_place = 2; e->eye_why = "no memory"; }
+        }
         // Only the translator needs room for GCN_MAX_RES of each. The table by content
         // keeps the populated descriptors alive even after the original address is swept.
         if (e->status != ST_FAIL && (out.nimages || out.nsamplers)) {
@@ -340,6 +349,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
             free(e->spirv); e->spirv = NULL; e->spirv_words = 0;
             free(e->flat); e->flat = NULL; e->nflat = 0;
             free(e->vbuf_fmts); e->vbuf_fmts = NULL; e->nvbuf_fmts = 0;
+            free(e->eye_rules); e->eye_rules = NULL; e->neye_rules = 0; e->eye_place = 0;
         }
         e->flat_dwords = out.flat_dwords;
         memcpy(e->vsh, out.flat_vsharp, sizeof e->vsh);

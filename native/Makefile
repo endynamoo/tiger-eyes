@@ -347,9 +347,9 @@ build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
 build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_LIBS := -pthread
 build/check/shader_reuse_test build/check/shader_epoch_test: src/render.c src/render_int.h src/d1.h
-XLATE_TESTS := build/check/shader_reuse_test build/check/shader_epoch_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
+XLATE_TESTS := build/check/shader_reuse_test build/check/shader_epoch_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX) build/check/eye_trace_test$(CHECK_SUFFIX)
 $(XLATE_TESTS): CHECK_SOURCES := $(TEST_XLATE)
-$(XLATE_TESTS): src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
+$(XLATE_TESTS): src/eye_trace.h src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_EXTRA := -DGCN_TILE_REFERENCE
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_SOURCES := src/gcn_tile.c
 build/check/gcn_tile_test$(CHECK_SUFFIX): src/gcn_tile.c src/gcn_tile.h
@@ -369,7 +369,7 @@ $(HOOK_TESTS): tools/game_code.h src/detour.c src/trampoline.h
 build/check/eyes_test$(CHECK_SUFFIX): src/eyes.h
 # The renderer with a device of its own: it says SKIP where there is none that can draw two views at once.
 EYES_VK := build/check/eyes_vktest$(CHECK_SUFFIX)
-$(EYES_VK): src/draw.c src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
+$(EYES_VK): src/eye_trace.h src/draw.c src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
 $(EYES_VK): CHECK_SOURCES := src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE)
 $(EYES_VK): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables -Wno-unused-function -Wno-address
 $(EYES_VK): CHECK_LIBS := -pthread -ldl

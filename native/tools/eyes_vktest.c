@@ -107,9 +107,9 @@ static void VOP3(int op, int vd, int s0, int s1, int s2) { I(0xD0000000u | op <<
 static void VINTRP(int op, int vd, int attr, int chan, int vs) { I(0xC8000000u | vd << 18 | op << 16 | attr << 10 | chan << 8 | vs); }
 static void MIMG(int op, int dmask, int vd, int va, int srsrc, int ssamp) { I(0xF0000000u | op << 18 | dmask << 8); I(va | vd << 8 | (srsrc / 4) << 16 | (u32)(ssamp / 4) << 21); }
 static void EXP(int tgt, int done, int v0, int v1, int v2, int v3) { I(0xF8000000u | 1 << 12 | done << 11 | tgt << 4 | 15); I((u32)v0 | v1 << 8 | v2 << 16 | (u32)v3 << 24); }
-enum { VG = 256, K0 = 128, K1 = 129, F1 = 242, FM1 = 243, F4 = 246, MOV = 1, F2I = 8, U2F = 6, RCP = 42, MUL = 8, MAC = 31 };
+enum { VG = 256, K0 = 128, K1 = 129, F1 = 242, FM1 = 243, F4 = 246, MOV = 1, F2I = 8, U2F = 6, RCP = 42, RSQ = 46, ADD = 3, SUB = 4, MUL = 8, MAC = 31 };
 
-enum { VS_GEO, VS_FULL, PS_COLOUR, PS_LIGHT, PS_COPY, PS_SAMPLE, NSH };
+enum { VS_GEO, VS_FULL, PS_COLOUR, PS_LIGHT, PS_SHINE, PS_FACE, PS_COPY, PS_SAMPLE, NSH };
 static u64 g_sh[NSH];
 static u64 g_at = GUEST;
 static void* guest(u64 n, u64* a) {
@@ -150,6 +150,7 @@ static void shaders(void) {
             EXP(0, 1, 4, 5, 6, 7);
             break;
         case PS_LIGHT:  // s[0:7] depth, s[8:11] constants: rows 3..6 lead from a pixel and its depth to a place
+        case PS_SHINE:  // the same, and what a light does with it
             VOP1(F2I, 12, VG + 2); VOP1(F2I, 13, VG + 3); VOP1(MOV, 14, K0);
             MIMG(1, 1, 6, 12, 0, 0);  // image_load_mip v6
             SMRD(12, 16, 8, 12);
@@ -158,7 +159,24 @@ static void shaders(void) {
             mac_rows(16);
             VOP1(RCP, 12, VG + 11);
             for (int i = 8; i < 11; i++) VOP2(MUL, i, VG + 12, i);
-            EXP(0, 1, 8, 9, 10, 6);
+            if (s == PS_LIGHT) { EXP(0, 1, 8, 9, 10, 6); break; }
+            SMRD(12, 32, 8, 28); SMRD(11, 48, 8, 44);  // rows 7..12
+            SOPP(12, 0);
+            VOP2(SUB, 4, 32, 8);  // from a light at row 7
+            VOP1(MOV, 5, 39);     // over a plane, row 8, and across a shadow map, rows 9..12
+            for (int k = 0; k < 3; k++) { VOP2(MAC, 5, 36 + k, 8 + k); VOP2(MAC, 5, 40 + 4 * k, 8 + k); }
+            VOP2(ADD, 5, 52, 5);
+            VOP2(MUL, 11, VG + 8, 8); VOP2(MAC, 11, VG + 9, 9); VOP2(MAC, 11, VG + 10, 10);  // and which way it is looked at
+            VOP1(RSQ, 11, VG + 11);
+            VOP2(MUL, 6, VG + 8, 11); VOP2(MUL, 7, VG + 9, 11);
+            EXP(0, 1, 4, 5, 6, 7);
+            break;
+        case PS_FACE:  // s[0:3] the view's constants: from a place to the camera
+            for (int i = 0; i < 4; i++) { VINTRP(0, 4 + i, 0, i, 0); VINTRP(1, 4 + i, 0, i, 1); }
+            SMRD(10, 16, 0, 28);
+            SOPP(12, 0);
+            for (int i = 0; i < 4; i++) VOP2(SUB, 4 + i, 16 + i, 4 + i);
+            EXP(0, 1, 4, 5, 6, 7);
             break;
         case PS_COPY:
             VOP1(F2I, 12, VG + 2); VOP1(F2I, 13, VG + 3); VOP1(MOV, 14, K0);
@@ -543,7 +561,7 @@ static int check(void) {
     double vworld[3][3];
     for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) vworld[k][i] = vt[k][0] * vol.m[0][i] + vt[k][1] * vol.m[1][i] + vt[k][2] * vol.m[2][i] + vol.m[3][i];
 
-    Surf shadow = surf(SHADOW, SHADOW, 1), colour = surf(W, H, 0), depth = surf(W, H, 1), light = surf(W, H, 0), post = surf(W, H, 0), sum = surf(8, 8, 0), volt = surf(W, H, 0);
+    Surf shadow = surf(SHADOW, SHADOW, 1), colour = surf(W, H, 0), depth = surf(W, H, 1), light = surf(W, H, 0), shine = surf(W, H, 0), face = surf(W, H, 0), post = surf(W, H, 0), sum = surf(8, 8, 0), volt = surf(W, H, 0);
     u64 draws0 = D.draws, sent0 = g_sent, pairs0 = E.pairs;
     for (int frame = 0; frame < 3; frame++) {  // the first one makes the targets; the others must find them so
         // shadow map
@@ -564,6 +582,13 @@ static int check(void) {
         into(&light, NULL);
         tsharp(&g_shr[0x0C], depth); vsharp(&g_shr[0x14], cb_light, 16);
         draw(VS_FULL, PS_LIGHT, 3);
+        into(&shine, NULL);
+        tsharp(&g_shr[0x0C], depth); vsharp(&g_shr[0x14], cb_light, 16);
+        draw(VS_FULL, PS_SHINE, 3);
+        into(&face, &depth);
+        g_ctx[0x200] = 2 | 2 << 4;
+        vsharp(&g_shr[0x4C], cb_view, 13); vsharp(&g_shr[0x50], g_places, NTRI * 3); vsharp(&g_shr[0x0C], cb_view, 13);
+        draw(VS_GEO, PS_FACE, NTRI * 3);
         // a light's volume, cut to the rectangle the middle of the head sees it in
         into(&volt, NULL);
         double x0 = W, x1 = 0;
@@ -589,18 +614,19 @@ static int check(void) {
     }
     // one recorded draw for each of the game's, whatever number of pictures it makes
     if (D.skipped) printf("skipped: %s\n", D.skip_reason);
-    assert(g_sent - sent0 == 3 * 8 && D.draws - draws0 == 3 * 8 && !D.skipped);
+    assert(g_sent - sent0 == 3 * 10 && D.draws - draws0 == 3 * 10 && !D.skipped);
     // what the player sees is there for both eyes; the shadow map and the summary once
     u32 pics = g_one ? 1 : 2;
     assert(eye_layers(target(colour)) == pics && eye_layers(target(depth)) == pics && eye_layers(target(light)) == pics && eye_layers(target(post)) == pics && eye_layers(target(volt)) == pics);
     assert(eye_layers(target(shadow)) == 1 && eye_layers(target(sum)) == 1);
     if (g_one) assert(!D.eyes && !E.nview && !E.pairs && !E.views && !D.eye_draws && !D.eye_passes && !D.eye_made && VIEW_2D == VK_IMAGE_VIEW_TYPE_2D);
-    else assert(E.nview == 1 && E.pairs > pairs0);
+    else assert(E.nview == 1 && E.pairs > pairs0 && E.owns == 3 && E.moves && E.unlike == 3);
+    r = (void*)(uintptr_t)cb_light;
 
     int bad = 0, seen = 0, vseen = 0, differ = 0;
     float (*left)[4] = picture(colour, 0), (*lsum)[4] = picture(sum, 0), (*lpost)[4] = picture(post, 0);
     for (int eye = 0; eye < (int)pics; eye++) {
-        float (*pc)[4] = picture(colour, eye), (*pl)[4] = picture(light, eye), (*pp)[4] = picture(post, eye), (*pv)[4] = picture(volt, eye);
+        float (*pc)[4] = picture(colour, eye), (*pl)[4] = picture(light, eye), (*pp)[4] = picture(post, eye), (*pv)[4] = picture(volt, eye), (*ps)[4] = picture(shine, eye), (*pf)[4] = picture(face, eye);
         const float* pd = (const float*)picture(depth, eye);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
@@ -631,6 +657,18 @@ static int check(void) {
                     err = fmax(err, fabs(pc[i][j] - at));
                     lerr = fmax(lerr, fabs(pl[i][j] - (at - e.cam.pos[j])));
                 }
+                // lit as this eye sees it: the light where it was, the way to the camera is the way to the eye
+                double p[3], want[4], len = 0, serr = 0, ferr = 0;
+                for (int j = 0; j < 3; j++) { p[j] = o[j] + best * dir[j] - e.cam.pos[j]; len += best * dir[j] * best * dir[j]; }
+                want[0] = r[7][0] - p[0];
+                want[1] = r[8][3] + r[12][0];
+                for (int j = 0; j < 3; j++) want[1] += (r[8][j] + r[9 + j][0]) * p[j];
+                want[2] = best * dir[0] / sqrt(len);
+                want[3] = best * dir[1] / sqrt(len);
+                for (int j = 0; j < 4; j++) serr = fmax(serr, fabs(ps[i][j] - want[j]) / (j < 2 ? (1e-3 + 2e-3 * best) * (j ? 30 : 2) : 2e-3));
+                for (int j = 0; j < 3; j++) ferr = fmax(ferr, fabs(pf[i][j] + best * dir[j]));
+                if ((serr > 1 || ferr > 2e-3 * best + 1e-3) && bad++ < 8)
+                    printf("eye %d, %d %d at %.2f: lit wrongly: %g %g %g %g, not %g %g %g %g; the way to the eye is %g off\n", eye, x, y, best, ps[i][0], ps[i][1], ps[i][2], ps[i][3], want[0], want[1], want[2], want[3], ferr);
                 seen++;
                 if (eye && fabsf(pc[i][0] - left[i][0]) + fabsf(pc[i][1] - left[i][1]) > 1e-3f) differ++;
                 double tol = 2e-3 * best + 1e-3;

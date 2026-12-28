@@ -118,20 +118,62 @@ static void test_eyes(void) {
         from = eye_mul(&from, &rel);
         EyeM4 ndc = from;
         from = eye_mul(&pix, &from);
-        float cb[22][4], eye[2][22][4];
-        for (int i = 0; i < 22; i++) for (int j = 0; j < 4; j++) cb[i][j] = (float)rnd(-2, 2);
+        float cb[24][4], eye[2][24][4];
+        for (int i = 0; i < 24; i++) for (int j = 0; j < 4; j++) cb[i][j] = (float)rnd(-2, 2);
         put(cb + 3, from);
         put(cb + 8, ndc);
         put(cb + 15, to);
         memcpy(eye[0], cb, sizeof cb);
         memcpy(eye[1], cb, sizeof cb);
-        assert(eye_patch(cb, 22, &v, 1, n & 4 ? w : 0, h, eye[0], eye[1]) == (EYE_TO | EYE_FROM));
+        assert(eye_patch(cb, 24, &v, 1, n & 4 ? w : 0, h, 0, eye[0], eye[1]) == (EYE_TO | EYE_FROM));
         float seen[2][13][4];
         memcpy(seen[0], r, sizeof r);
         memcpy(seen[1], r, sizeof r);
-        assert(eye_patch(r, 13, &v, 1, w, h, seen[0], seen[1]) == EYE_TO);
+        assert(eye_patch(r, 13, &v, 1, w, h, 0, seen[0], seen[1]) == EYE_TO);
+        // places measured from the eye instead: what else is measured from the camera goes with them, and sums stay the same
+        float mine[2][24][4], abs[4][4], here[2][13][4];
+        double off[2][3], other[2][3];
+        memcpy(mine[0], cb, sizeof cb);
+        memcpy(mine[1], cb, sizeof cb);
+        assert(eye_patch(cb, 24, &v, 1, n & 4 ? w : 0, h, 1, mine[0], mine[1]) == (EYE_TO | EYE_FROM));
+        assert(eye_offset(cb + 3, &v, n & 4 ? w : 0, h, off) == 1 && eye_offset(cb + 8, &v, w, h, other) == 1);
+        EyeM4 unproj = inverse(s.proj), whole = eye_mul(&unproj, &s.cam);
+        put(abs, whole);
+        assert(!away || eye_offset(abs, &v, w, h, other) != 1);  // (far out its floats may not even say what it is)
+        assert(!eye_offset(cb + 15, &v, w, h, other));
+        static const GcnEyeRule rule[3] = {{0, GCN_EYE_POINT, 1, -1, 1}, {0, GCN_EYE_PLANE, 0, 0, 7}, {0, GCN_EYE_ROW, 0, 0, 22 * 4 + 2}};
         for (int e = 0; e < 2; e++) {
-            for (int i = 0; i < 22; i++)
+            for (int i = 0; i < 3; i++) assert(eye_move(&rule[i], off[e], 24, mine[e]) && !eye_move(&rule[i], off[e], 0, mine[e]));
+            memcpy(here[e], r, sizeof r);
+            eye_here(r, &v, e, here[e]);
+            assert(!memcmp(here[e], r, 7 * 16) && !memcmp(here[e] + 8, r + 8, 5 * 16) && here[e][7][3] == 1);
+            for (int i = 0; i < 3; i++) assert(fabs(here[e][7][i] - s.world[e].m[3][i]) < 1e-5 + 2e-7 * away);
+            EyeM4 ev = inverse(s.world[e]), evp = eye_mul(&ev, &s.eproj[e]);
+            for (int k = 0; k < 4; k++) {
+                double p[4], clip[4], from_eye[4], x[3], y[3], dist = 0, err = 0;
+                point(&s, p);
+                apply4(p, &evp, clip);
+                if (clip[3] < 0.2) continue;
+                for (int i = 0; i < 3; i++) clip[i] /= clip[3];
+                clip[3] = 1;
+                apply(clip, mine[e] + 8, from_eye);
+                for (int i = 0; i < 3; i++) {
+                    y[i] = p[i] - s.world[e].m[3][i];
+                    x[i] = p[i] - s.cam.m[3][i];
+                    dist += y[i] * y[i];
+                    err += (from_eye[i] / from_eye[3] - y[i]) * (from_eye[i] / from_eye[3] - y[i]);
+                }
+                assert(sqrt(err) < 2e-3 * sqrt(dist) + 1e-4);
+                double before[3] = {cb[0][1] - x[1], cb[1][3], cb[22][2]}, after[3] = {mine[e][0][1] - y[1], mine[e][1][3], mine[e][22][2]};
+                for (int i = 0; i < 3; i++) {
+                    before[1] += cb[1][i] * x[i]; after[1] += mine[e][1][i] * y[i];
+                    before[2] += cb[19 + i][2] * x[i]; after[2] += mine[e][19 + i][2] * y[i];
+                }
+                for (int i = 0; i < 3; i++) assert(fabs(before[i] - after[i]) < 1e-5 + 1e-6 * sqrt(dist));
+            }
+        }
+        for (int e = 0; e < 2; e++) {
+            for (int i = 0; i < 24; i++)
                 if (i < 3 || i == 7 || (i > 11 && i < 15) || i > 18) assert(!memcmp(eye[e][i], cb[i], 16));  // nothing else is touched
             assert(!memcmp(seen[e] + 4, r + 4, 9 * 16));
             EyeM4 ev = inverse(s.world[e]), evp = eye_mul(&ev, &s.eproj[e]);
@@ -188,14 +230,14 @@ static void test_others(void) {
         assert(!eye_scope(r, &s.cams, 1, &which, &c, &d));
         EyeView v = eye_view_make(&s.cams, s.c, s.d);
         float a[13][4], b[13][4];
-        false_hits += eye_patch(r, 13, &v, 1, 1920, 1080, a, b) != 0;
+        false_hits += eye_patch(r, 13, &v, 1, 1920, 1080, 0, a, b) != 0;
         float zero[13][4] = {{0}};
-        assert(!eye_patch(zero, 13, &v, 1, 1920, 1080, a, b));
+        assert(!eye_patch(zero, 13, &v, 1, 1920, 1080, 0, a, b));
         // a model's place in the world, and a shadow map's matrix: neither leads to the player's picture
         put(zero, s.cam);
         put(zero + 4, m);
         put(zero + 8, one());
-        assert(!eye_patch(zero, 13, &v, 1, 1920, 1080, a, b));
+        assert(!eye_patch(zero, 13, &v, 1, 1920, 1080, 0, a, b));
     }
     assert(!false_hits);
 }

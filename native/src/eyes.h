@@ -10,7 +10,12 @@
 //                       position, in the camera's, the world's or a light's axes). The eye's is Pe^-1 * T * A, or N * that.
 // P is the middle camera's projection, Pe the eye's, T the eye's place in the middle camera's axes. So everything between
 // the two kinds stays as the game made it: positions, lights and shadows are the middle camera's, for both eyes, and
-// nothing else in the buffers has to be understood. What is lost: highlights and reflections are those the middle sees.
+// nothing else in the buffers has to be understood.
+//
+// Highlights and reflections depend on where the light goes to. The view's constants say where the camera is: the eye's
+// place goes there (eye_here). The deferred lights measure places from the camera instead, so their matrix is made to
+// measure from the eye, and what else is measured from the camera moves with it; which constants those are is read
+// out of each shader (eye_trace.h). A shader that isn't understood keeps the highlights the middle of the head sees.
 //
 // Which projection is the player's is learnt from the constants of the view itself: world to picture in rows 0 to 3,
 // camera to world in rows 4 to 7 (read from the shaders of 56578 and from eboot+0x831070, which fills them). The two
@@ -21,6 +26,7 @@
 #pragma once
 #include <math.h>
 #include <string.h>
+#include "gcn_translate.h"
 
 // What the camera code knows about a frame (d1vr.c). Axes of a camera: right, up, back; in game units.
 typedef struct {
@@ -152,8 +158,41 @@ static inline int eye_matrix(const float (*r)[4], const EyeView* v, double* w, d
     }
     return EYE_M_NONE;
 }
-// The same four rows for eye e.
-static inline void eye_matrix_for(int kind, const float (*r)[4], const EyeView* v, int e, double w, double h, float (*out)[4]) {
+// Of a matrix from the picture: what it does after the projection is undone. Its first three rows are the middle camera's axes
+// in the axes the places are in, the fourth is where the camera is there.
+static inline EyeM4 eye_after(int kind, const float (*r)[4], const EyeView* v, double w, double h) {
+    const EyeLens* p = &v->mid;
+    EyeM4 a;
+    for (int j = 0; j < 4; j++) {
+        double X = r[0][j], Y = r[1][j], Z = r[2][j], W = r[3][j];
+        if (kind == EYE_M_PIXELS) { X *= w / 2; Y *= -h / 2; W += X - Y; }
+        a.m[0][j] = p->sx * X;
+        a.m[1][j] = p->sy * Y;
+        a.m[2][j] = p->ox * X + p->oy * Y + v->c * Z - W;
+        a.m[3][j] = v->d * Z;
+    }
+    return a;
+}
+// Are the places measured from the camera?
+static inline int eye_centred(const EyeM4* a) { return fabs(a->m[3][0]) < 1e-4 && fabs(a->m[3][1]) < 1e-4 && fabs(a->m[3][2]) < 1e-4 && fabs(a->m[3][3] - 1) < 1e-2; }
+// How far each eye is from the camera in those axes: 1. -1: these rows lead to places measured from somewhere else, which
+// are the same for both eyes. 0: to none.
+static inline int eye_offset(const float (*r)[4], const EyeView* v, double w, double h, double off[2][3]) {
+    double pw = 0, ph = 0;
+    int kind = eye_matrix(r, v, &pw, &ph);
+    if (kind != EYE_M_FROM && kind != EYE_M_PIXELS) return 0;
+    if (w > 0 && h > 0 && fabs(pw - w) < 0.05 * w && fabs(ph - h) < 0.05 * h) { pw = w; ph = h; }
+    EyeM4 a = eye_after(kind, r, v, pw, ph);
+    if (!eye_centred(&a)) return -1;
+    for (int e = 0; e < 2; e++)
+        for (int j = 0; j < 3; j++) {
+            off[e][j] = 0;
+            for (int k = 0; k < 3; k++) off[e][j] += v->place[e].m[3][k] * a.m[k][j];
+        }
+    return 1;
+}
+// The same four rows for eye e. own: places measured from the camera are then measured from the eye.
+static inline void eye_matrix_for(int kind, const float (*r)[4], const EyeView* v, int e, double w, double h, int own, float (*out)[4]) {
     const EyeLens *p = &v->mid, *q = &v->lens[e];
     EyeM4 a, m;
     if (kind == EYE_M_TO) {
@@ -173,15 +212,9 @@ static inline void eye_matrix_for(int kind, const float (*r)[4], const EyeView* 
             m.m[i][3] = -z;
         }
     } else {
-        for (int j = 0; j < 4; j++) {
-            double X = r[0][j], Y = r[1][j], Z = r[2][j], W = r[3][j];
-            if (kind == EYE_M_PIXELS) { X *= w / 2; Y *= -h / 2; W += X - Y; }
-            a.m[0][j] = p->sx * X;
-            a.m[1][j] = p->sy * Y;
-            a.m[2][j] = p->ox * X + p->oy * Y + v->c * Z - W;
-            a.m[3][j] = v->d * Z;
-        }
-        a = eye_mul(&v->place[e], &a);
+        EyeM4 mid = eye_after(kind, r, v, w, h);
+        a = eye_mul(&v->place[e], &mid);
+        if (own && eye_centred(&mid)) memcpy(a.m[3], mid.m[3], sizeof mid.m[3]);
         for (int j = 0; j < 4; j++) {
             double X = a.m[0][j] / q->sx, Y = a.m[1][j] / q->sy, Z = a.m[3][j] / v->d;
             double W = q->ox * X + q->oy * Y - a.m[2][j] + v->c * Z;
@@ -195,8 +228,8 @@ static inline void eye_matrix_for(int kind, const float (*r)[4], const EyeView* 
 
 enum { EYE_VIEW = 1, EYE_OTHER = 2, EYE_TO = 4, EYE_FROM = 8 };  // what a buffer held
 // Looks for matrices of the player's views in rows rows of constants, and writes each eye's version of the buffer when
-// there are any: left and right already hold a copy. w, h: the size of the picture being drawn, 0 if unknown.
-static inline unsigned eye_patch(const float (*r)[4], int rows, const EyeView* views, int nviews, double w, double h, float (*left)[4], float (*right)[4]) {
+// there are any: left and right already hold a copy. w, h: the size of the picture being drawn, 0 if unknown. own: as above.
+static inline unsigned eye_patch(const float (*r)[4], int rows, const EyeView* views, int nviews, double w, double h, int own, float (*left)[4], float (*right)[4]) {
     unsigned found = 0;
     for (int i = 0; i + 4 <= rows; i++)
         for (int k = 0; k < nviews; k++) {
@@ -204,11 +237,33 @@ static inline unsigned eye_patch(const float (*r)[4], int rows, const EyeView* v
             int kind = eye_matrix(r + i, &views[k], &pw, &ph);
             if (!kind) continue;
             if (kind == EYE_M_PIXELS && w > 0 && h > 0 && fabs(pw - w) < 0.05 * w && fabs(ph - h) < 0.05 * h) { pw = w; ph = h; }
-            eye_matrix_for(kind, r + i, &views[k], 0, pw, ph, left + i);
-            eye_matrix_for(kind, r + i, &views[k], 1, pw, ph, right + i);
+            eye_matrix_for(kind, r + i, &views[k], 0, pw, ph, own, left + i);
+            eye_matrix_for(kind, r + i, &views[k], 1, pw, ph, own, right + i);
             found |= kind == EYE_M_TO ? EYE_TO : EYE_FROM;
             i += 3;
             break;
         }
     return found;
+}
+// The view's own constants r (eye_scope) say where the camera is: where eye e is.
+static inline void eye_here(const float (*r)[4], const EyeView* v, int e, float (*out)[4]) {
+    for (int j = 0; j < 3; j++) {
+        double s = r[7][j];
+        for (int k = 0; k < 3; k++) s += v->place[e].m[3][k] * r[4 + k][j];
+        out[7][j] = (float)s;
+    }
+}
+// A constant of a shader whose places are measured from the eye now, off further on than before. rows: how many there are.
+static inline int eye_move(const GcnEyeRule* q, const double off[3], int rows, float (*out)[4]) {
+    float* c = &out[0][0];
+    if (q->dw >= rows * 4) return 0;
+    double s = c[q->dw];
+    if (q->kind == GCN_EYE_POINT) s += q->sign * off[q->axis];
+    else {
+        int step = q->kind == GCN_EYE_ROW ? 4 : 1, first = q->dw - 3 * step;
+        if (first < 0) return 0;
+        for (int i = 0; i < 3; i++) s += off[i] * c[first + i * step];
+    }
+    c[q->dw] = (float)s;
+    return 1;
 }
