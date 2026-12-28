@@ -37,6 +37,7 @@ typedef enum {
 void d1_mouse_install(void);
 void d1_mouse_add(float dx, float dy);
 D1MouseUiMode d1_mouse_ui_mode(void);
+int d1_mouse_film(void);  // a film is on the screen
 int d1_mouse_menu(void);
 int d1_fov_available(void);
 void d1_mouse_cursor_norm(float* nx, float* ny);
