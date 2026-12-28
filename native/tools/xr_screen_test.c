@@ -80,6 +80,7 @@ static VkImageCreateInfo g_mid_ci;
 static int g_mids, g_mems, g_blits, g_copies, g_idles, g_next_mid;
 static VkImageBlit g_blit, g_shown;
 static int g_window;
+static u32 g_shown_n;
 static VkImage g_blit_from;
 static void VKAPI_CALL f_barrier(VkCommandBuffer cb, VkPipelineStageFlags a, VkPipelineStageFlags b, VkDependencyFlags d, u32 nm, const VkMemoryBarrier* m,
                                  u32 nb, const VkBufferMemoryBarrier* bb, u32 ni, const VkImageMemoryBarrier* ib) {
@@ -95,7 +96,8 @@ static void VKAPI_CALL f_blit(VkCommandBuffer cb, VkImage s, VkImageLayout sl, V
     if ((uintptr_t)d == WINDOW) {  // the left eye, for the PC's window
         assert((uintptr_t)s >= MID && (uintptr_t)s < SWAP && sl == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && dl == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
                g_layout[(uintptr_t)s] == sl && g_layout[WINDOW] == dl);
-        g_shown = *r;
+        g_shown = r[n - 1];
+        g_shown_n = n;
         g_window++;
         return;
     }
@@ -524,6 +526,7 @@ static void test_stereo(void) {
         float y = (float)(g_shown.srcOffsets[1].y - g_shown.srcOffsets[0].y) / 576 * (t[2] - t[3]);
         assert(fabsf(x / y - 960.0f / 540) < 0.02f);
     }
+    int shown;
     for (int way = WIN_FULL; way <= WIN_EYES; way++) {
         xr.window = way;
         l = draw(); r = draw();
@@ -532,6 +535,12 @@ static void test_stereo(void) {
         present_tag(960, 540, l); present_tag(960, 540, r);
         assert(g_window == n + (way == WIN_FULL ? 2 : 0) && (way == WIN_EYES || (g_shown.srcOffsets[0].y == 0 && g_shown.srcOffsets[1].y == 576)));
     }
+    // both eyes side by side, once for each pair, in the right half the right eye's half of the picture
+    xr.window = WIN_PAIR;
+    l = draw(); r = draw();
+    shown = g_window;
+    assert(headset_frame() && !present_tag(960, 540, l) && g_window == shown && present_tag(960, 540, r) && g_window == shown + 1 && g_shown_n == 2);
+    assert(g_shown.srcOffsets[0].x >= 1024 && g_shown.srcOffsets[1].x <= 2048 && g_shown.dstOffsets[0].x == 480 && g_shown.dstOffsets[1].x == 960);
     xr.window = WIN_LEFT;
     assert(headset_frame());
     // eyes of two different pairs never meet, and a busy headset costs a pair, not a wait
@@ -543,7 +552,7 @@ static void test_stereo(void) {
     l = draw(); r = draw();
     assert(!present_tag(960, 540, l) && present_tag(960, 540, r) && headset_frame() && released() == flat + 1);
     l = draw(); r = draw();
-    int shown = g_window;
+    shown = g_window;
     assert(!present_tag(960, 540, l) && !present_tag(960, 540, r) && headset_frame() && released() == flat + 1 && F.stereo);
     assert(g_window == shown + 2);
     F.wait = XR_SUCCESS;
