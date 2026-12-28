@@ -309,6 +309,9 @@ pub const OBJECTIVE_DIRECTIVE: usize = 0x0C;
 /// after it that shows it. The HUD counts what is left, `base + offset - (offset + (now - start) x rate)`.
 const OBJECTIVE_TIMER: usize = 0x10;
 const OBJECTIVE_TIMER_SHOWN: usize = 0x2C;
+/// Which players of the instance take part in it, one bit each. To the others a public event is announced only, and the time it has
+/// left stands at its marker (56578 `0x40ba6e`, `0x40b714`).
+const OBJECTIVE_PLAYERS: usize = 0x2C0;
 /// The byte an objective's mode is in, and the mode "done".
 const OBJECTIVE_DONE: u8 = 4;
 /// What the client reports of a carried object, a component of the object's B: a bool (somebody has it), the holder's
@@ -676,6 +679,13 @@ pub fn shift_clock(kind: u8, image: &mut [u8], by: i64) {
         put_u32(image, start, at.max(0) as u32);
         put_u32(image, offset, (word(image, offset) + gone) as u32);
         put_u32(image, base, (word(image, base) - gone) as u32);
+    }
+}
+
+/// A public event's objective as it goes to somebody who does not take part in it.
+pub fn takes_no_part(image: &mut [u8]) {
+    if let Some(players) = image.get_mut(OBJECTIVE_PLAYERS..OBJECTIVE_PLAYERS + 4) {
+        players.fill(0);
     }
 }
 
@@ -1713,7 +1723,7 @@ impl RowEncoders {
                 if let Some(e) = expect(KIND_SQUAD) {
                     return e;
                 }
-                let known = ["wave", "bodies", "objective", "roster", "task", "taskInfluencer", "temperaments", "placedAt", "killed"];
+                let known = ["wave", "bodies", "objective", "roster", "task", "taskInfluencer", "temperaments", "placedAt", "killed", "spawnFrom"];
                 self.note_fields_rows(kind, state, &known, &["named", "drop", SPAWN_MODE]);
                 let wave = state.get("wave").and_then(Value::as_u64).unwrap_or(0);
                 let roster: Option<Vec<i64>> = state
@@ -1802,6 +1812,10 @@ impl RowEncoders {
                         put_ref(&mut image, 0x58, drop.and_then(|d| d.get("squads")?.get(0)).and_then(map));
                         put_u32(&mut image, 0x70, drop.and_then(|d| d.get("id")?.as_u64()).unwrap_or(0) as u32);
                     }
+                }
+                // The squad whose spawn places it uses (56578 0x179FB0; notes/ps4-56578-breach-sequences-2026-10-31.md).
+                if let Some(from) = state.get("spawnFrom").and_then(map) {
+                    put_ref(&mut image, 0x50, Some(from));
                 }
                 // The live host's tasks: +0x68 the task's influencer, +0x6C the task (both -1
                 // unplaced); hangar squads 6, 11 and 12 at 866/938 s match BullShcript's
@@ -1911,9 +1925,9 @@ impl RowEncoders {
                             };
                         image[0] = mode;
                         image[0x64] = n.kind;
-                        // What a public event's marker hangs on is an object, and it is of a kind of its own: the only one that shows
-                        // from everywhere without the Ghost out (56578 0x3d8464, 0x3d85ca).
-                        image[OBJECTIVE_MARKER] = if event && n.kind == KIND_OBJECT { 4 } else { 1 };
+                        // What a public event's marker hangs on is an object, or the enemy it is about, and it is of a kind of its
+                        // own: the only one that shows from everywhere without the Ghost out (56578 0x3d8464, 0x3d85ca).
+                        image[OBJECTIVE_MARKER] = if event && matches!(n.kind, KIND_OBJECT | KIND_ACTOR) { 4 } else { 1 };
                         // Its place, if the script side knows it. The client takes the nav point's own while its area is
                         // loaded, and this one until then (56578 0x3d8a62): left zero, the marker stood at the world's
                         // origin (a Taken hunt on Venus: under the Citadel).
@@ -3168,6 +3182,18 @@ mod squad_generation_tests {
     /// The rows of a carrier's trip as the live host sent them: the squad and its named member carried, let go, and the
     /// carrier with one squad, with another under the next number, and gone.
     #[test]
+    fn a_squad_names_the_squad_whose_spawn_places_it_uses() {
+        let sent = |state: Value| {
+            let Encoded::Row(Row { a: Some((_, image)), .. }) = RowEncoders::new().encode(KEY, "squad", &state, None, CTX, &map) else { panic!("no squad value") };
+            image[0x50..0x58].to_vec()
+        };
+        let mut state = json!({"wave": 0, "bodies": 1, "roster": [1], "placedAt": 5});
+        assert_eq!(sent(state.clone()), squad_default()[0x50..0x58], "its own");
+        state["spawnFrom"] = json!({"bundle": 7, "typeId": 1, "typeIndex": 6});
+        assert_eq!(sent(state), [7, 0, 0, 0, 1, 0, 6, 0]);
+    }
+
+    #[test]
     fn a_carrier_names_what_it_lets_go_and_the_squad_says_who_has_it() {
         let mut e = RowEncoders::new();
         e.set_squad_generation(true);
@@ -3964,7 +3990,7 @@ mod tests {
     }
 
     #[test]
-    fn a_public_events_marker_hangs_on_an_object_and_has_a_kind_of_its_own() {
+    fn a_public_events_marker_hangs_on_an_object_or_an_enemy_and_has_a_kind_of_its_own() {
         let k = RowKey { group: 0x992B_B471, kind: 32, index: 7 };
         let at = |public: bool, on: u8| {
             let mut e = RowEncoders::new();
@@ -3974,6 +4000,7 @@ mod tests {
             (i[OBJECTIVE_MARKER], i[0x64])
         };
         assert_eq!((at(true, KIND_OBJECT), at(true, 0x2C), at(false, KIND_OBJECT)), ((4, KIND_OBJECT), (1, 0x2C), (1, KIND_OBJECT)));
+        assert_eq!((at(true, KIND_ACTOR), at(false, KIND_ACTOR)), ((4, KIND_ACTOR), (1, KIND_ACTOR)));
     }
 
     #[test]

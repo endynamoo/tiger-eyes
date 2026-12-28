@@ -31,11 +31,11 @@ On Windows it builds with MinGW-w64 (`build-win.ps1`) and plays story missions o
 `libssl-3.dll` and `libcrypto-3.dll`); it takes the emulator's `-p PATCH -g eboot.bin` command line and logs to `user/log/shad_log.txt`.
 The Linux launcher (`linux/d1-launcher.py`) has the same toggle when the source has this `native/` folder: Settings >
 "Run without the emulator (experimental)" (`D1_LAUNCHER_NATIVE=1`). The Linux release zip brings `d1native` ready-built (glibc 2.35 or
-newer), so it needs no compiler or system headers. From a source checkout, Play on Our servers and the Test server builds d1native
+newer), so it needs no compiler or system headers. From a source checkout, Play builds d1native
 (`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/ProjectTiger/data/d1native-build.log`)
 and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
 `tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
-This PC always uses the emulator. `native/Play-Native.sh` is the separate native launcher.
+It works on Our servers, the Test server and This PC. `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
@@ -204,6 +204,7 @@ Useful environment variables:
 | `D1_NO_EARLYZ_OPT=1` | pixel shaders that change EXEC and export can discard again, so no early depth test for them (for A/B; not exactly the old behaviour: which shaders change EXEC is still worked out the new way) |
 | `D1_GPU_WINDOW=0` | keep per-draw data and the address table in system memory, instead of the part of the GPU's memory the CPU can write |
 | `D1_DIRECT_VSHARP=1` | shaders read vertices and constants in the game's memory by device address, without the address table, and only inside a buffer's declared size (off by default). Does nothing while the geometry cache is on (the Windows default), and not for the map `D1_GPU_MIRROR` keeps |
+| `D1_DYNAMIC_VBUF_FMT=1` | shaders work out a vertex buffer's format while they run, so that a new format needs no new translation (off by default: each vertex attribute costs more, not measured on slower cards yet) |
 | `D1_GEO_CACHE=<MB>` | Windows: how much of the GPU's memory keeps the pages draws read vertices and constants from, instead of fetching them from system memory every draw (default a fifth of it, at most 1024; `0`: off). Index buffers are bound from it too (`D1_GEO_INDEX=0`: from system memory). `[geo]` in the log every 10 s |
 | `D1_GPU_MIRROR=1` / `0` | Keep the game's largest map (the 2 GB the levels stream into) in the GPU's own memory instead of sharing it: the pages draws read are copied there before each batch. By default on Windows PCs with less than 12 GB of RAM and more than 5 GB of GPU memory, where the game's 3.4 GB don't fit in what Windows lets the GPU share. `[mirror]` in the log every 10 s |
 | `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher) |
@@ -256,19 +257,18 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 | Vehicle primary fire | your Fire key (left mouse button) | R2 |
 | Vehicle boost | your Aim key (right mouse button) | L2 |
 | Vehicle brake / roll | your Sprint key (Left Shift), on unarmed vehicles | R2 |
-| Vehicle dodge left | double-tap your move-left key (A) | L1 |
-| Vehicle dodge right | double-tap your move-right key (D) | R1 |
-| Exit vehicle | your Jump and Interact keys (Space, E) | square |
-| Sparrow horn | H and your Crouch key (Left Ctrl) | circle |
+| Vehicle dodge left | optional extra key (double-tap Move left always dodges) | L1 |
+| Vehicle dodge right | optional extra key (double-tap Move right always dodges) | R1 |
+| Exit vehicle | your Jump key (Space); with none that can be held, your Interact or Reload key | square |
+| Sparrow horn | F | circle |
 | Sword light attack | your Fire key (left mouse button) | R1 |
 | Sword heavy attack | your Aim key (right mouse button) | R2 |
 | Sword block | your Melee key (C) | L2 |
 
 The vehicle rows apply while you ride, the sword rows while you hold a sword or relic. Until you set one of them in
-F10, it follows the key you have for the action named in its row, and it never takes a key you move with (other than
-the two dodges). Your other keys keep doing what
-they do on foot unless a row above has them there: R still leaves a vehicle when held, Q and C still dodge on one,
-and on an armed vehicle Sprint stays L3.
+F10, it follows the key you have for the action named in its row, and it never takes a key you move with. While riding
+a vehicle, on-foot combat keys (Q, C, R, E, Left Ctrl, 1-3, and Super on F) do not leak into vehicle controls; double-tapping your
+Move left / Move right keys always side-dodges like Destiny 2 PC, even when the optional dodge keys are unbound.
 
 **Shortcuts** are keys too, changed in the same place (F10 > Controls > Shortcuts) and saved in `settings.ini`:
 
@@ -296,13 +296,13 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
 - **Controls**: every action's two keys: click one and press the new key (Esc cancels), right-click
   clears it, "Restore default keys" puts the layout back. A key already on another action that is used at the same time (on foot,
   on a vehicle, with a sword) moves.
-  **Buttons in the game's prompts** (above the keys): pictures of your keys and of the mouse, such as
-  "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Last used* follows
+  **Button prompt icons** (above the keys): pictures of your keys and of the mouse, such as
+  "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Auto (last used)* follows
   whichever you touched last; prompts in menus change at once, ones in the world the next time they
   appear. The other two keep to the keyboard and mouse or to the controller.
   Icons with no key of their own keep the controller's picture.
   The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
-  d1native: off is the controller's buttons, on is the choice made here (*Last used* if that was the
+  d1native: off is the controller's buttons, on is the choice made here (*Auto (last used)* if that was the
   controller). `D1_KBM_PROMPTS=0` or `1` does the same by hand.
 - **Overlay**: a stats box in the top-right corner: FPS, or FPS, frame times, 1% low, the game's
   ticks per second, the frame rate and a graph of the last 240 frame times (0 to 50 ms, with a line
@@ -328,8 +328,12 @@ whichever is pushed further.
 F10 saves general choices in `<user dir>/settings.ini` and KBM keybindings in Destiny-2-format
 `<user dir>/cvars.xml` (`~/.local/share/d1native`, mirrored to `settings.ini` as a fallback; note
 that 0.1.37 and earlier builds do not read `key.26`+ or mouse bind codes from `settings.ini`).
-In cursor menus the arrow keys also move the cursor, unless you move with them, and a hold-triangle prompt such as
-the results screen's Continue is held with the right mouse button. Sliders save on
+In cursor menus the arrow keys also move the cursor, unless you move with them, `F` dismantles,
+discards, or abandons items and bounties (Square), `Q` compares items (R2), Interact (`E`) shows
+damage types (L2), holding Shift for a moment locks or unlocks hovered items (R3, separate from in-world
+Highlight Player), holding Ctrl toggles Hide Menu on Inspect screens (L3; neither when the key is another
+action's), and a hold-triangle prompt such as the results screen's Continue is held with
+the right mouse button. Sliders save on
 release or panel close. The fullscreen key (F11) changes window mode for the current session only.
 What a launcher or the environment sets (`D1_FPS`, `D1_FPS_GUARD`, `D1_NATIVE_INTERP`, `D1_PRESENT_PACE`, `D1_MOUSE_REFRESH`, `D1_FSR`, `D1_FSR_SHARPNESS`,
 `D1_MOUSE_LOOK_SENS`, `D1_MOUSE_ADS_SENS`, `D1_MOUSE_INVERT_Y`, `D1_MOUSE`, `D1_OVERLAY`, `D1_KBM_PROMPTS`, `D1_FULLSCREEN`)
@@ -357,6 +361,10 @@ checkout takes `../mods`). The files there are not checked for changes. Switches
 server's name, for mods that only run on some. Only a build made with `-DD1MOD_DEV` (the tests) also takes
 `D1_MODS_DIR` and `D1_MODS_STATE`.
 
+Two things of the game itself reach a mod through `src/d1abilities.c`: your own element (from the subclass you wear, read
+only) and the colour of your own grenade and melee boxes, which is the game's again when the mod is off. Nothing on
+disk or in the game's code changes. The log has a `[mods]` line when the element changes.
+
 Chat needs a shadNet sign-in (below) to a server that passes messages on. It stays shut on the title and
 loading screens. The game log has `[mods]` lines for what runs and where the player is.
 
@@ -373,16 +381,21 @@ everything works as with it off.
 
 - `D1_SIM_FPS=60`: simulate 60 ticks a second instead of 30.
 - `D1_LATE_LATCH=0`: don't turn the drawn view by the mouse motion the next tick hasn't taken yet.
+- `D1_LATE_LATCH_3P=0`: the same for third-person cameras only (the Tower, swords, Sparrows, supers), which turn around the Guardian.
+- `D1_WALL_ALPHA=0`: place each frame between two ticks by the game's own fraction, not by the clock since the last tick.
 - `D1_PRESENT_PACE=1..3` (default `0`, off; also "Even frame pacing" in F10 while interpolation is on, from the next launch): pace capped, non-FIFO presents (`1` early, `2` deadline,
   `3` adaptive). A frame is never held past one capped period after the previous one.
 - `D1_PACER_SLEEP=1` (default off): sleep through part of the 3 ms busy-spin of the capped outer display loop.
 - `D1_MOUSE_REFRESH=1` (default off; also in F10 while interpolation is on, from the next launch): when capped with late latching, read the pending mouse again at the
   first-person view switch.
 - `D1_LATE_EXTRACT=1` or `2` (Linux, default off): defer the split-path view build to sample the camera
-  later (`2` aims at the next counter check, `1` at the slower of two recent frames). It spins at most 2 ms per view.
+  later (`2` aims at the next counter check, `1` at the slower of two recent frames). The view's job thread sleeps for it, at most 25 ms or one simulation tick per view.
 - `D1_SUBMIT_WAKE=1` (Linux, default off): recheck the submit counter on graphics interrupts.
+- `D1_HUD_PROJ_SYNC=0`: enemy names and health bars keep their tick positions, and (Linux) the HUD job doesn't wait for the frame's camera.
 - `D1_NO_EMITTER_INTERP=1`: particle attachments keep their tick positions (for A/B).
 - `D1_NO_CLOTH_INTERP=1`: cloth is not held to the simulation's 30 steps a second and blended between them; it runs as before (for A/B).
+- `D1_NO_WIND_FIX=1`: material time may step back at a tick and tree wind gusts are rolled every rendered frame, as before (for A/B).
+- `D1_NO_WC_GATE=1`: `world_controller_update` is not gated to simulation ticks; it runs every rendered frame as before (for A/B).
 - `D1_CLOTH_TICK_DT=1` (default off; only without interpolation): the cloth solver steps by the tick's length too, not by its own 1/30 s.
 
 The `[interp]` lines at start say which hooks went in. `make check-interp` runs the pose, preview,
@@ -591,6 +604,9 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
 - `D1_SYNC_PIPELINES=1`: build each new pipeline on the GPU thread when a draw first needs it (the
   old way: the game stops while the driver compiles). By default new ones are built on worker
   threads and the draws that need them are skipped until they're ready.
+- `D1_NO_EDS3=1`: disable `VK_EXT_extended_dynamic_state3` dynamic color blend and write-mask state (bake blend state into pipelines instead).
+- `D1_NO_GPL=1`: disable `VK_EXT_graphics_pipeline_library` stage-library caching and fast linking (build monolithic pipelines instead).
+- `D1_EDS3=1`, `D1_GPL=1`: use them on AMD and Intel too. Without these only NVIDIA cards do, the only ones they were tried on.
 - Descriptor tables: each draw copies just the table entries its shaders load (as shadPS4 does);
   buffers in command streams or in table-dump memory are copied when the draw is recorded, and a
   table dump that user data points at is copied once, when the first draw points at it.

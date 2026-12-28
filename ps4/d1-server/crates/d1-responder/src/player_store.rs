@@ -45,7 +45,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -380,8 +380,11 @@ pub fn sidecar(path: &Path, ext: &str) -> PathBuf {
 /// hand edit gone wrong) is moved aside to `<path>.corrupt-<unix>` and `<path>.prev` is read
 /// instead; the second value says so. A leftover `.tmp` (a crash before the rename) is ignored.
 pub fn read_json_recovering(path: &Path) -> anyhow::Result<(Value, Option<String>)> {
-    let bytes = std::fs::read(path)?;
-    match serde_json::from_slice::<Value>(&bytes) {
+    parse_json_recovering(path, &std::fs::read(path)?)
+}
+
+fn parse_json_recovering(path: &Path, bytes: &[u8]) -> anyhow::Result<(Value, Option<String>)> {
+    match serde_json::from_slice::<Value>(bytes) {
         Ok(v) => Ok((v, None)),
         Err(e) => {
             let prev = sidecar(path, "prev");
@@ -443,6 +446,58 @@ pub struct Identities {
     /// How many identities have been allocated (the n-th gets [`Identity::allocated`]`(n)`).
     pub allocated: u32,
     pub players: BTreeMap<String, Identity>,
+    /// Owner ([`d1_status::names`]) -> the player name their Guardians are filed under.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub owners: BTreeMap<String, String>,
+}
+
+impl Identities {
+    /// `player` is `owner`'s name now: what they had under another name moves to it, and what someone else has
+    /// under it waits under a name nobody can take (`~<account>`) until they sign in again. Whether anything changed.
+    fn claim(&mut self, player: &str, owner: &str) -> bool {
+        let old = self.owners.get(owner).cloned();
+        if old.as_deref() == Some(player) {
+            return false;
+        }
+        let mine = old.as_ref().and_then(|o| self.players.remove(o));
+        let holder = self.owners.iter().find(|(_, n)| *n == player).map(|(o, _)| o.clone());
+        if mine.is_some() || holder.is_some() {
+            if let Some(theirs) = self.players.remove(player) {
+                let parked = format!("~{:x}", theirs.account);
+                if let Some(h) = holder {
+                    self.owners.insert(h, parked.clone());
+                }
+                self.players.insert(parked, theirs);
+            }
+        }
+        if let Some(id) = mine {
+            tracing::warn!("⭐ player store: account {:#x} has another name now and keeps its Guardians", id.account);
+            self.players.insert(player.to_string(), id);
+        }
+        self.owners.insert(owner.to_string(), player.to_string());
+        true
+    }
+}
+
+/// File every name whose owner is known under that owner, before anyone signs in: a name freed since then does not
+/// hand its Guardians to whoever takes it next.
+pub fn claim_names(dir: &Path) -> anyhow::Result<()> {
+    let path = dir.join("identities.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut ids: Identities = serde_json::from_value(read_json_recovering(&path)?.0)?;
+    let mut changed = false;
+    for player in d1_status::names::all(dir) {
+        let Some(owner) = d1_status::names::owner(dir, &player) else { continue };
+        if ids.players.contains_key(&player) && !ids.owners.contains_key(&owner) {
+            changed |= ids.claim(&player, &owner);
+        }
+    }
+    if changed {
+        atomic_write(&path, &serde_json::to_vec_pretty(&ids)?)?;
+    }
+    Ok(())
 }
 
 /// `identities.json` in `dir`: the player's identity, allocated (and saved) on first sight. The
@@ -460,8 +515,12 @@ pub fn identity_for(dir: &Path, player: &str, first: Identity) -> anyhow::Result
     } else {
         Identities { schema: 1, ..Default::default() }
     };
-    if let Some(id) = ids.players.get(player) {
-        return Ok(*id);
+    let claimed = d1_status::names::owner(dir, player).is_some_and(|owner| ids.claim(player, &owner));
+    if let Some(id) = ids.players.get(player).copied() {
+        if claimed {
+            atomic_write(&path, &serde_json::to_vec_pretty(&ids)?)?;
+        }
+        return Ok(id);
     }
     let id = if ids.allocated == 0 { first } else { Identity::allocated(ids.allocated) };
     anyhow::ensure!(!ids.players.values().any(|o| o.account == id.account), "identity {:#x} is already taken", id.account);
@@ -2531,27 +2590,56 @@ fn others() -> Vec<&'static Mutex<Store>> {
     other_stores().lock().map(|m| m.values().copied().collect()).unwrap_or_default()
 }
 
+struct IdentitySnapshot {
+    bytes: Vec<u8>,
+    players: BTreeMap<String, Identity>,
+}
+
+struct IdentityCache(Mutex<Option<Arc<IdentitySnapshot>>>);
+
+static FILED: IdentityCache = IdentityCache(Mutex::new(None));
+
+// Retain just one file and its decoded map. Larger stores still work, uncached.
+const MAX_CACHED_IDENTITY_BYTES: usize = 8 * 1024 * 1024;
+
+impl IdentityCache {
+    fn read(&self, dir: &Path) -> Option<Arc<IdentitySnapshot>> {
+        // A grant must see this read, even after a same-size edit or a concurrent replacement.
+        // Only the bytes determine the map. Keep file I/O, comparison and parsing outside the lock.
+        let path = dir.join("identities.json");
+        let bytes = std::fs::read(&path).ok()?;
+        let last = self.0.lock().ok().and_then(|slot| slot.clone());
+        if let Some(hit) = last.filter(|s| s.bytes == bytes) {
+            return Some(hit);
+        }
+
+        let (v, recovered) = parse_json_recovering(&path, &bytes).ok()?;
+        let ids: Identities = serde_json::from_value(v).ok()?;
+        let current = Arc::new(IdentitySnapshot { bytes, players: ids.players });
+        // A recovered map belongs to .prev, never to the broken bytes we just read.
+        if recovered.is_none() && current.bytes.capacity() <= MAX_CACHED_IDENTITY_BYTES {
+            let _old = self.0.lock().ok().and_then(|mut slot| slot.replace(current.clone()));
+        }
+        Some(current)
+    }
+}
+
 /// The player `identities.json` in `dir` files under exactly this identity (account, character
 /// and profile), if any.
 pub fn filed_player(dir: &Path, id: &Identity) -> Option<String> {
-    let (v, _) = read_json_recovering(&dir.join("identities.json")).ok()?;
-    let ids: Identities = serde_json::from_value(v).ok()?;
-    ids.players.into_iter().find(|(_, i)| i == id).map(|(p, _)| p)
+    FILED.read(dir)?.players.iter().find_map(|(p, i)| (i == id).then(|| p.clone()))
 }
 
 /// The player filed with this account and character (a grant's identity names both), if any.
 pub fn filed_identity(dir: &Path, account: u64, character: u64) -> Option<Identity> {
-    let (v, _) = read_json_recovering(&dir.join("identities.json")).ok()?;
-    let ids: Identities = serde_json::from_value(v).ok()?;
-    ids.players.into_values().find(|i| i.account == account && i.named_by(character))
+    FILED.read(dir)?.players.values().find(|i| i.account == account && i.named_by(character)).copied()
 }
 
 /// The filed player whose character (or profile, [`Identity::named_by`]) is `character` (a grant
 /// that names only a key), if exactly one.
 pub fn filed_character(dir: &Path, character: u64) -> Option<Identity> {
-    let (v, _) = read_json_recovering(&dir.join("identities.json")).ok()?;
-    let ids: Identities = serde_json::from_value(v).ok()?;
-    let mut found = ids.players.into_values().filter(|i| i.named_by(character));
+    let ids = FILED.read(dir)?;
+    let mut found = ids.players.values().copied().filter(|i| i.named_by(character));
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
@@ -7993,28 +8081,7 @@ fn ensure_profile_object(m: &Mutex<Store>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `D1_BOUNTY_COUNTS` (#1228): a finished Crucible match counted on the held bounties that ask for it.
-fn count_crucible(m: &Mutex<Store>, source: &str) -> String {
-    use crate::investment::bounties;
-    let mut out = String::new();
-    let mut reading = true;
-    if let Err(e) = ensure_profile_object(m) {
-        return format!("; bounties NOT counted: {e:#}");
-    }
-    for (content, slot) in bounties::crucible_counts(source) {
-        if m.lock().is_ok_and(|s| matches!(held_instance(&s, content), Ok(None))) {
-            continue;
-        }
-        let what = format!("bounty {content} objective {slot} +1");
-        match change_objective(m, content, &what, &mut reading, |object| bounties::count_objective(content, object, slot)) {
-            Ok(w) => out += &format!("; {w}"),
-            Err(e) => out += &format!("; {what} NOT counted: {e:#}"),
-        }
-    }
-    out
-}
-
-/// [`run_objective`]'s and [`count_crucible`]'s change of one held item; `edit` answers whether it changed anything.
+/// [`run_objective`]'s change of one held item; `edit` answers whether it changed anything.
 /// `reading`: whether the client takes its pushes. Once it did not in the whole wait, nothing more is waited for or
 /// written over the push it left: the count is saved and served at the next sign-on.
 /// shortcut: a push of this same item left from before is delivered then and sets the older count; replace it here if
@@ -8100,7 +8167,8 @@ fn apply_kill_xp(s: &mut Store, elements: &mut Vec<(u64, Vec<u8>)>, total: u32) 
 /// A `kill` from the activity host: `D1_KILL_XP` x `count` to the character and its equipped items
 /// (the subclass included when it has a grid), then the profile and the items pushed.
 fn run_kill(m: &Mutex<Store>, count: u32) -> anyhow::Result<String> {
-    pay_xp(m, kill_xp()?.saturating_mul(count), &format!("kill XP ({count} kill(s))"))
+    let counted = crate::investment::starter_quest::on_counted(crate::investment::counts::Event::Kills(count), 0).unwrap_or_default();
+    Ok(pay_xp(m, kill_xp()?.saturating_mul(count), &format!("kill XP ({count} kill(s))"))? + &counted)
 }
 
 /// `total` XP to the character and its equipped items, then the profile and the items pushed.
@@ -8514,7 +8582,15 @@ fn run_grant(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand) -> anyh
     };
     let counted = match &g.source {
         // A retargeted grant is another player's result.
-        Some(source) if g.outcome == remote::GrantOutcome::Completed && !summary.retargeted && crate::investment::bounties::counts_on() => count_crucible(m, source),
+        Some(source) if g.outcome == remote::GrantOutcome::Completed && !summary.retargeted => {
+            use crate::investment::counts::Event;
+            let event = match source.as_str() {
+                "script" => Some(Event::Finished),
+                "patrol" => Some(Event::Patrol),
+                s => s.starts_with("crucible:").then_some(Event::Match(s)),
+            };
+            event.and_then(|e| crate::investment::starter_quest::on_counted(e, g.activity_hash)).unwrap_or_default()
+        }
         _ => String::new(),
     };
     let paid = match summary.xp {
@@ -11577,6 +11653,105 @@ mod tests {
     }
 
     // ── identity ──
+
+    #[test]
+    fn a_grant_follows_same_size_edits_and_removal() {
+        use crate::rewards::remote::GrantTarget;
+        let d = tempdir("filed-grant");
+        let other = tempdir("filed-other");
+        let a = identity_for(&d.0, "one", Identity::allocated(1)).unwrap();
+        let b = identity_for(&other.0, "two", Identity::allocated(2)).unwrap();
+        let own = Identity::allocated(0);
+        let primary = Mutex::new(Store::in_memory(own, &Sources::default()));
+        let store = Mutex::new(Store::in_memory(a, &Sources::default()));
+        let open = |id: &Identity| (*id == a).then_some(&store);
+        let target = GrantTarget::Key(a.profile);
+        let grant = || target_store_in(&target, &primary, own, Some(&d.0), true, &open);
+        assert_eq!(grant().unwrap().1, Some(a));
+        assert_eq!(filed_player(&other.0, &a), None);
+        assert_eq!(grant().unwrap().1, Some(a));
+
+        let path = d.0.join("identities.json");
+        let before = std::fs::metadata(&path).unwrap();
+        let changed = std::fs::read(other.0.join("identities.json")).unwrap();
+        assert_eq!(changed.len() as u64, before.len());
+        std::fs::write(&path, changed).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(before.modified().unwrap()).unwrap();
+        assert!(grant().is_err());
+        assert_eq!(filed_identity(&d.0, a.account, a.character), None);
+        assert_eq!(filed_identity(&d.0, b.account, b.profile), Some(b));
+        assert_eq!(filed_player(&d.0, &b).as_deref(), Some("two"));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(filed_character(&d.0, b.profile), None);
+    }
+
+    #[test]
+    fn filed_lookups_recover_bad_json_once_but_never_cache_it() {
+        let d = tempdir("filed-recovery");
+        let path = d.0.join("identities.json");
+        let prev = sidecar(&path, "prev");
+        let a = identity_for(&d.0, "one", Identity::allocated(1)).unwrap();
+        std::fs::rename(&path, &prev).unwrap();
+        let b = identity_for(&d.0, "two", Identity::allocated(2)).unwrap();
+        assert_eq!(filed_character(&d.0, b.character), Some(b));
+
+        std::fs::write(&path, b"{}").unwrap();
+        assert_eq!(filed_character(&d.0, a.character), None, "valid JSON of the wrong shape");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(filed_character(&d.0, a.character), Some(a), "read .prev");
+        assert!(!path.exists(), "the bad file was moved aside");
+        assert_eq!(filed_character(&d.0, a.character), None, "missing primary");
+        std::fs::write(&path, b"{").unwrap();
+        std::fs::write(prev, b"?").unwrap();
+        assert_eq!(filed_character(&d.0, a.character), None, "same bad bytes, unreadable .prev");
+        assert_eq!(std::fs::read(path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn filed_lookups_take_the_first_name_but_require_a_unique_bare_key() {
+        let d = tempdir("filed-ambiguous");
+        let a = Identity::allocated(1);
+        let b = Identity { account: a.account, profile: a.character, ..Identity::allocated(2) };
+        let c = Identity::allocated(3);
+        let players = BTreeMap::from([("z".into(), c), ("c".into(), c), ("b".into(), b), ("a".into(), a)]);
+        let ids = Identities { schema: 1, allocated: 4, players, ..Default::default() };
+        std::fs::write(d.0.join("identities.json"), serde_json::to_vec(&ids).unwrap()).unwrap();
+        assert_eq!(filed_player(&d.0, &c).as_deref(), Some("c"));
+        assert_eq!(filed_identity(&d.0, a.account, a.character), Some(a));
+        assert_eq!(filed_character(&d.0, c.profile), None, "two names for one identity");
+        assert_eq!(filed_character(&d.0, a.character), None, "also another player's profile");
+        assert_eq!(filed_character(&d.0, b.character), Some(b));
+    }
+
+    #[test]
+    fn only_one_bounded_identity_snapshot_survives_its_readers() {
+        let d = tempdir("filed-cache");
+        let cache = IdentityCache(Mutex::new(None));
+        let a = identity_for(&d.0, "one", Identity::allocated(0)).unwrap();
+        let first = cache.read(&d.0).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.read(&d.0).unwrap()));
+        let old = Arc::downgrade(&first);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let b = identity_for(&d.0, "two", a).unwrap();
+                assert_eq!(cache.read(&d.0).unwrap().players["two"], b);
+            });
+            assert_eq!(cache.read(&d.0).unwrap().players["one"], a);
+        });
+        assert_eq!(first.players.len(), 1, "a reader keeps its original view");
+        assert_eq!(cache.read(&d.0).unwrap().players.len(), 2);
+        drop(first);
+        assert!(old.upgrade().is_none());
+
+        let path = d.0.join("identities.json");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.resize(MAX_CACHED_IDENTITY_BYTES + 1, b' ');
+        std::fs::write(path, bytes).unwrap();
+        let large = cache.read(&d.0).unwrap();
+        assert_eq!(large.players["one"], a);
+        assert_eq!(Arc::strong_count(&large), 1, "oversized files are read without retention");
+    }
 
     /// Stream O3: each player has its own push files beside the knob's, and a record is opened
     /// only for a player `identities.json` files under that exact identity.

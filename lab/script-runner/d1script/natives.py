@@ -61,7 +61,7 @@ class TriggerVolume(RefOnly):
         return False
 
 
-TEMPERAMENTS = 4        # so many at a time (tools/script-host's squads: the client's own list)
+TEMPERAMENTS = 6        # so many at a time: the client's own list (tools/script-host/src/row_reports.mjs)
 
 
 class NavPoint(RefOnly):
@@ -78,6 +78,7 @@ class Squad(Row):
         self.taken_at = None    # its last placement, once remove() took it away
         self.temperaments = []  # names (hashes) its members are told (_temperament)
         self.stands_by_members = False  # a named member of it was placed by itself (Actor.m_place)
+        self.lost = 0       # a public event's: how many are gone since it was placed (squad_lost)
 
     def _send(self):
         st = {'wave': self.wave, 'placedAt': self.placed_at}
@@ -153,6 +154,7 @@ class Squad(Row):
             self.wave += 1
         self.placed, self.placed_at, self.reported, self.zero_since, self.count = True, self.rt.now, False, None, 0
         self.taken_at = None
+        self.lost = 0
         self.lab_fallen = False
         self.state_up = self.state_down = False   # squad_state for squads with no count (runtime.py)
         self.place_tick = self.rt.tick
@@ -213,6 +215,9 @@ class Squad(Row):
 
     def m_count_at_firing_area(self, *_):
         return self.m_alive_count()
+
+    def m_count_lost(self):
+        return self.lost
 
     def m_was_reported_alive(self):
         return self.reported or self.absent() or self.assumed_dead()
@@ -308,13 +313,17 @@ class Squad(Row):
         # the client moves a squad to its firing areas only with the objective AND a top-level task index with
         # that task's influencer (tools/script-host/src/default_task.mjs). An int here is the task index; its influencer is
         # the task record's +0x0C (objective definition, class-0x8080050B list). A name (or its hash, "0x...") is looked up
-        # among the objective's tasks on an ambient world; a mission's (a script's set_task("0x...")) is not
-        # mapped to an index yet and is ignored.
-        if isinstance(task, str) and self.rt.ambient:
-            name = int(task, 16) if task.startswith('0x') else fnv1(task)
-            tasks = next((o.get('tasks') or [] for o in self.rt.orders.get(str(self.bundle)) or []
-                          if self.objective and o['typeIndex'] == self.objective['typeIndex']), [])
-            task, influencer = next(((k, t['influencer']) for k, t in enumerate(tasks) if t.get('name') == name), (None, None))
+        # among the objective's tasks on an ambient world, and so is an int's influencer; a mission's (a script's
+        # set_task("0x...")) is not mapped to an index yet and is ignored.
+        if self.rt.ambient and influencer is None:
+            own = self.objective or {}      # it may be another bundle's
+            tasks = next((o.get('tasks') or [] for o in self.rt.orders.get(str(own.get('bundle'))) or []
+                          if o['typeIndex'] == own.get('typeIndex')), [])
+            if isinstance(task, str):
+                name = int(task, 16) if task.startswith('0x') else fnv1(task)
+                task = next((k for k, t in enumerate(tasks) if t.get('name') == name), None)
+            if task is not None and 0 <= task < len(tasks):
+                influencer = tasks[int(task)]['influencer']
         if isinstance(task, (int, float)) and not isinstance(task, bool):
             self.task = int(task)
             self.task_influencer = int(influencer) if isinstance(influencer, (int, float)) else -1
@@ -683,6 +692,7 @@ class PlayerObjective(Row):
         super().__init__(*a)
         self.stage, self.nav, self.progress, self.banner = 0, [], None, False
         self.counts = None                          # a public event's: the object whose own count it shows
+        self.said = {}      # a public event's: how often the game said an incident of its, by the hash of its name (event_incident)
         self.tier, self.countdown = None, None      # a public event's; {'at', 'duration', 'remaining', 'running'}, seconds from tick `at`
 
     def _send(self):
@@ -747,6 +757,21 @@ class PlayerObjective(Row):
     def m_timer_is_complete(self, *_):
         return self.left() == 0
 
+    def m_is_due(self, *_):
+        """The host wants this event to begin (public_event): true once for each time it says so."""
+        due = self.rt.event_due is not None and self.name.startswith(self.rt.event_due + '.')
+        if due:
+            self.rt.event_due = None
+        return due
+
+    def m_announce(self, name=None, *_):
+        """The host says an incident of the game's own to everybody who is here, by its name or that one's hash: one of the game's lines."""
+        self.rt.g_announce_incident(int(name, 16) if str(name).lower().startswith('0x') else fnv1(str(name)))
+
+    def m_count_incident(self, name=None, *_):
+        """How often the game has said that incident while an event of the area was on, in all."""
+        return self.said.get(fnv1(str(name)), 0)
+
     def m_set_patrol(self, kind=0, *_):
         """The kind of patrol mission it is, for its picture (a number of the game's; row_encoders.rs TAG_MARKER_COMMAND). It goes
         out with what the objective is told next."""
@@ -804,8 +829,9 @@ class PlayerObjective(Row):
     def m_nav_point_activate(self, np=None, *_):
         r = np.ref() if hasattr(np, 'ref') else None
         # Its place goes with it: the client has it from the reference only while the nav point's area is loaded. A public event's
-        # hangs on an object (56578 0x109880 finds where any of a dozen kinds stands), which only the client knows the place of.
-        an_events = self.rt.ambient and r and KIND_OF_TYPE.get(r['typeId']) == 'object'
+        # hangs on an object or on an enemy (56578 0x109880 finds where any of a dozen kinds stands), which only the client knows
+        # the place of.
+        an_events = self.rt.ambient and r and KIND_OF_TYPE.get(r['typeId']) in ('object', 'actor')
         at = self.rt.nav_places.get((r['bundle'], r['typeIndex'])) if r and not an_events else None
         self.nav = [{'ref': r, **dict(zip('xyz', at or ()))}] if r else []
         self._send()

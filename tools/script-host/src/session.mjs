@@ -18,11 +18,13 @@ import { namedCommandAtoms } from "./command_atoms.mjs";
 import { keepEarlyTriggers } from "./early_triggers.mjs";
 import { loadSandboxApi, runSandbox } from "./sandbox.mjs";
 import { recordedTempers, withRecorded } from "./recorded_temperaments.mjs";
+import { spawnPlaces } from "./spawn_places.mjs";
 import { bindCues, bindDeviceReset, bindSquadReports, installNatives56578, missingNativeOf } from "./natives56578.mjs";
 import { NamedMembers, comeAndGo } from "./named_members.mjs";
 import { keepVerbs } from "./verb_names.mjs";
 import { Carriers, carriersOn, dropsRunOn } from "./carriers.mjs";
 import { ConsoleScans } from "./console_scans.mjs";
+import { DoorOpens } from "./door_opens.mjs";
 import { Players, installPlayerVerbs } from "./players.mjs";
 import { RowReports, installChannelVerbs, installLeaveVerbs, installRowReportVerbs, installZoneVerbs, rowsOn, splitSquad } from "./row_reports.mjs";
 import { aliasContent, annotateContent, parseBundles, standInBundles } from "./scripts.mjs";
@@ -228,6 +230,9 @@ export class ActivitySession {
     // reported at 0 (key -> script seconds; a count above 0 or a new placement drops it), and whether any squad has been reported alive since
     // the world began (a hard wipe starts it again). Only incoming squad_alive messages set them, never the assist.
     this.squadDown = new Map();
+    this.squadLost = new Map(); // of a public event's squads: how many each lost since its placement
+    this.eventCalls = { due: null }; // the public event the host wants to begin (public_event), until its script hears of it
+    this.eventSaid = new Map(); // `objective:incident` -> how often the game said it while a public event was on (event_incident)
     this.bodyReports = new Set(); // named members (item keys) the client has said something of
     this.placedBodies = new Map(); // squad or member -> its last placement (forgetBody)
     this.reportFlow = { on: false };
@@ -285,6 +290,11 @@ export class ActivitySession {
         this.newBodies(change);
         this.rowReports?.changed(change);
         this.who?.changed(change);
+        if (change.kind === "squad" && change.state?.placedAt != null) {
+          const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
+          const { placedAt } = change.state;
+          if (this.squadLost.get(key)?.placedAt !== placedAt) this.squadLost.set(key, { placedAt, count: 0 });
+        }
         if (change.kind === "squad" && squadCounts() && change.state?.placedAt != null) {
           const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
           if (this.sincePlaced.get(key)?.placedAt !== change.state.placedAt) {
@@ -364,8 +374,13 @@ export class ActivitySession {
     // The Ghost comes back at every console (src/console_scans.mjs).
     this.consoles = this.standIn ? undefined : new ConsoleScans(bs, this.runtime, this.bundles, this.types,
       this.closure.map((path) => scripts.byPath.get(path)?.text ?? ""), (line) => this.log(line));
+    this.doors = this.standIn || process.env.D1_AH_SCRIPTS_DEVICE_ROWS !== "1" ? undefined
+      : new DoorOpens(bs, this.runtime, this.bundles, this.types, this.activity.name, (line) => this.log(line));
+    this.spawnFrom = spawnPlaces(this.api.itemKey, this.types.Squad); // squad key -> the squad whose spawn places it uses
     bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
-      down: this.squadDown, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, zeros: this.zeros, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers,
+      spawnFrom: this.spawnFrom,
+      down: this.squadDown, lost: this.squadLost, said: this.eventSaid, calls: this.eventCalls, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, zeros: this.zeros, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers,
+      publicArea: /^ambient_/.test(this.activity.name),
     });
     bindDeviceReset(this.runtime);
     bindCues(this.runtime);
@@ -536,6 +551,7 @@ export class ActivitySession {
   phaseStarted(decl) {
     const name = this.phaseRowOf.get(decl) ?? decl;
     const authored = this.activity.phases.find((p) => p.name === name);
+    this.doors?.phase(name);
     this.out.push({
       decl,
       index: this.runtime.phaseIndex,
@@ -602,6 +618,8 @@ export class ActivitySession {
       }
       if (this.carriers) this.changes = [...this.letGo.splice(0), ...this.carriers.apply(this.changes, this.now / this.tickHz)];
       const changes = this.changes.map((change) => {
+        const spawnFrom = change.kind === "squad" && change.item && this.spawnFrom?.get(this.api.itemKey(change.item.bundle, change.item.typeIndex));
+        if (spawnFrom) change = { ...change, state: { ...change.state, spawnFrom } };
         // Here, after named_members.mjs has said which squads are placed.
         if (change.kind === "squad" && this.tempers) return withRecorded(change, this.tempers);
         if (change.kind === "playerObjective" && change.state.progress && progressCounters()) {
@@ -766,6 +784,7 @@ export class ActivitySession {
         r.tick();
         this.rowReports?.lateTimers();
         this.consoles?.tick(this.endedSent || r.activityEnded);
+        this.doors?.tick();
         this.assist?.scan();
         this.ticks += 1;
         this.collect();
@@ -903,6 +922,15 @@ export class ActivitySession {
         break;
       case "squad_tally":
         r.reportSquadTally(item(msg), (msg.tally ?? []).map(Number));
+        break;
+      case "squad_lost":
+        Object.assign(this.squadLost.get(this.api.itemKey(item(msg).bundle, item(msg).typeIndex)) ?? {}, { count: Number(msg.count) });
+        break;
+      case "public_event":
+        this.eventCalls.due = String(msg.name);
+        break;
+      case "event_incident":
+        this.eventSaid.set(`${this.api.itemKey(item(msg).bundle, item(msg).typeIndex)}:${msg.name_hash >>> 0}`, Number(msg.count));
         break;
       case "squad_kill":
         r.reportSquadKill(Number(msg.ident) >>> 0, msg.at);

@@ -713,19 +713,19 @@ script carry_clock():
             if idle_after([sq_fallen_initial01, sq_fallen_captain01, sq_fallen_sniper01, sq_fallen_sniper02, sq_fallen_initial02, sq_fallen_initial02_major, sq_fallen_captain02, sq_fallen_sniper03, sq_fallen_sniper04, sq_fallen_initial03, sq_fallen_initial03_major, sq_fallen_captain03, sq_fallen_captain03_major, sq_fallen_sniper05, sq_fallen_sniper06, sq_fallen_captain05, sq_fallen_shanks, sq_fallen_shanks_1, sq_fallen_stealth, sq_fallen_stealth_1, sq_phase02_initial01, sq_phase02_initial02, sq_phase02_initial03, sq_phase02_initial04, sq_objective_major00, sq_objective_major00_adds, sq_phase02_reinforce01, sq_phase02_reinforce01_1, sq_objective_major01, sq_objective_major01_adds, sq_phase02_reinforce02, sq_phase02_reinforce02_1, sq_objective_dropsquad01, sq_objective_dropsquad02, sq_objective_dropsquad03, sq_objective_dropsquad04, sq_objective_dropsquad05, sq_objective_dropsquad06, sq_array_hive_initial, sq_array_hive_initial_1, sq_array_hive_initial_2, sq_array_fallen_initial, sq_array_fallen_initial_1, sq_array_hive_trickle, sq_array_hive_trickle_1, sq_array_hive_boomer, sq_array_hive_boomer_1, sq_array_hive_dropsquad, sq_array_hive_dropsquad_1, sq_array_hive_dropsquad_melee, sq_array_hive_dropsquad_melee_1, sq_array_hive_shrieker, sq_array_hive_shrieker_1, sq_array_hive_dropsquad_final, sq_array_hive_dropsquad_final_1, sq_array_hive_dropsquad_final_2, sq_array_hive_dropsquad_final_fodder, sq_array_hive_dropsquad_final_fodder_1, sq_array_hive_ship, sq_objective_endsquad, sq_hive_trash00, sq_hive_trash01, sq_hive_trash02, sq_hive_trash03, sq_hive_trash04, sq_hive_trash05, sq_hive_trash06, sq_fallen_trash05, sq_fallen_trash06, sq_fallen_trash_boss01, sq_fallen_trash_boss02, sq_fallen_trash_door, sq_hive_initial, sq_hive_initial_1, sq_hive_initial_2, sq_hive_initial_ogre, sq_hive_initial_ogre_1, sq_hive_initial_ogre_2, sq_hive_initial_reinforce, sq_hive_initial_reinforce_1, sq_base_fallen, sq_base_fallen_1, sq_base_fallen_2, sq_base_anchor, sq_base_anchor_1, sq_base_hive, sq_base_hive_1, sq_base_final_hive, sq_base_final_hive_1, sq_base_final_hive_2, sq_base_final_hive_3], []) > 0:
                 cw_0.give_up("sq_fallen_initial01", sq_fallen_initial01, false)
                 cw_1.give_up("sq_fallen_captain01", sq_fallen_captain01, true)
-                cw_2.give_up("sq_fallen_sniper01", sq_fallen_sniper01, true)
-                cw_3.give_up("sq_fallen_sniper02", sq_fallen_sniper02, true)
+                cw_2.give_up("sq_fallen_sniper01", sq_fallen_sniper01, false)
+                cw_3.give_up("sq_fallen_sniper02", sq_fallen_sniper02, false)
                 cw_4.give_up("sq_fallen_initial02", sq_fallen_initial02, false)
                 cw_5.give_up("sq_fallen_initial02_major", sq_fallen_initial02_major, false)
                 cw_6.give_up("sq_fallen_captain02", sq_fallen_captain02, true)
-                cw_7.give_up("sq_fallen_sniper03", sq_fallen_sniper03, true)
-                cw_8.give_up("sq_fallen_sniper04", sq_fallen_sniper04, true)
+                cw_7.give_up("sq_fallen_sniper03", sq_fallen_sniper03, false)
+                cw_8.give_up("sq_fallen_sniper04", sq_fallen_sniper04, false)
                 cw_9.give_up("sq_fallen_initial03", sq_fallen_initial03, false)
                 cw_10.give_up("sq_fallen_initial03_major", sq_fallen_initial03_major, false)
                 cw_11.give_up("sq_fallen_captain03", sq_fallen_captain03, true)
                 cw_12.give_up("sq_fallen_captain03_major", sq_fallen_captain03_major, true)
-                cw_13.give_up("sq_fallen_sniper05", sq_fallen_sniper05, true)
-                cw_14.give_up("sq_fallen_sniper06", sq_fallen_sniper06, true)
+                cw_13.give_up("sq_fallen_sniper05", sq_fallen_sniper05, false)
+                cw_14.give_up("sq_fallen_sniper06", sq_fallen_sniper06, false)
                 cw_15.give_up("sq_fallen_captain05", sq_fallen_captain05, true)
                 cw_16.give_up("sq_fallen_shanks", sq_fallen_shanks, true)
                 cw_17.give_up("sq_fallen_shanks_1", sq_fallen_shanks_1, true)
@@ -807,23 +807,11 @@ script carry_clock():
 def lone(sq):
     if sq == sq_fallen_captain01:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_sniper01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_sniper02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_fallen_captain02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_sniper03:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_sniper04:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_fallen_captain03:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_fallen_captain03_major:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_sniper05:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_sniper06:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_fallen_captain05:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -936,7 +924,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_fallen_initial01:
         return cw_0.still_for()
@@ -1145,8 +1133,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):
@@ -1254,8 +1242,13 @@ script sc_array():
 def array_cleared():
     return array_done
 
+# The door stands on the way in, before pt_md_10_40 (row positions). Open from the start: so it is in the recordings of this
+# area in the year 1 strike (cosmo_portal_2) and in the story mission act_cosmo_m2_dome_c; this version has none.
+def open_way():
+    o_basement_door01.create()
+    o_basement_door01.set_device_position(1)
+
 def begin_end():
-    o_basement_door01.create()  # stands shut until the last squad is down
     sc_end.wake()
 
 # The last Fallen squad, then the Hive trash at the first trash volume and the rest,
@@ -1269,9 +1262,6 @@ script sc_end():
     if not pt_hivetrash02.is_triggered():
         pt_hivetrash02.reset()
     place_squads([sq_objective_endsquad], [])
-    # the way on opens before the fights that wait on a volume (stand-in: the moment and the 180 s are ours)
-    sleep_until_timeout(squads_dead([sq_objective_endsquad], []), 180)
-    o_basement_door01.set_device_position(1)
     sleep_until(squads_dead([sq_objective_endsquad], []))
     sleep_until(pt_hivetrash01.is_triggered())
     fight([sq_hive_trash00, sq_hive_trash01, sq_hive_trash02], [])
