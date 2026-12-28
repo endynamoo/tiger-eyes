@@ -1493,7 +1493,7 @@ static struct {
     double w, h;      // the picture being drawn
     float reach;      // how far an eye's picture is from the other's at half a metre, in parts of its width
     struct { u64 base, batch, gen, pair; u32 bytes, got; } seen[4096];
-    u64 pairs, views, others, full;
+    u64 pairs, views, others, full, late;
 } E;
 enum { EYE_LOOKS = 256, EYE_LOUD = 0xffff, EYE_AGAIN = 32, EYE_SCOPED = 127 };
 static typeof(E.quiet[0])* eye_quiet(int k) {
@@ -1522,11 +1522,15 @@ static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
     typeof(E.quiet[0])* q = E.e ? eye_quiet(E.k) : NULL;
     if (q && q->looks == EYE_LOOKS && ++q->now % EYE_AGAIN) return 0;
     typeof(E.seen[0])* s = &E.seen[h];
-    if (s->base != base || s->batch != P.batch || s->gen != gen || s->bytes != bytes) {
+    // A DMA copy into it is still to run: what it will hold is read through the copy, for this draw alone. Leaving it as it was drew one layer of the ground
+    // from the middle of the head, for a frame, and the layer below shone through.
+    int late = d1_split ? d1_draw_dma_overlap(base, bytes) : D.ndma && dma_dst_overlap(base, bytes);
+    if (late || s->base != base || s->batch != P.batch || s->gen != gen || s->bytes != bytes) {
         static _Alignas(32) float r[256][4], out[2][256][4];
         *s = (typeof(*s)){.base = base, .batch = P.batch, .gen = gen, .bytes = bytes};
-        if (!d1_mem_valid(base, bytes) || (d1_split ? d1_draw_dma_overlap(base, bytes) : D.ndma && dma_dst_overlap(base, bytes))) return 0;
-        memcpy(r, (const void*)(uintptr_t)base, bytes);
+        if (!d1_mem_valid(base, bytes)) return 0;
+        if (late) d1_draw_dma_read(base, r, bytes);
+        else memcpy(r, (const void*)(uintptr_t)base, bytes);
         if (n >= 8 && r[7][3] == 1 && r[4][3] == 0 && r[5][3] == 0 && r[6][3] == 0) {
             int which = 0;
             double c, d;
@@ -1549,6 +1553,7 @@ static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
                 E.pairs++;
             }
             s->got |= found;
+            if (late && found) E.late++;
         }
         // (a vertex shader that knows no view keeps being looked at: its one matrix can be a shadow map's many times
         // before it is the player's)
@@ -5740,6 +5745,9 @@ void d1_draw_stats(void) {
         d1_log("[eyes] of %lu draws %lu made both eyes' pictures, in %lu passes; %lu buffers copied for each eye (%lu not: no room); views: %lu the player's, %lu others; "
                "%lu targets have two pictures, %lu could not", now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3], now[6] - was[6], now[4] - was[4],
                now[5] - was[5], D.eye_made, D.eye_not);
+        static u64 late;
+        if (E.late != late) d1_log("[eyes] %lu of these buffers were read through a memory copy still to run", E.late - late);
+        late = E.late;
         memcpy(was, now, sizeof was);
     }
     d1_log("[draw] stream buffers reused %lu times, %lu not copied (no room); %lu table copies without room",
