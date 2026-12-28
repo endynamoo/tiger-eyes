@@ -1975,11 +1975,11 @@ static void stereo_frustum(void) {
     if (!tl_vr.tag || !tl_vr.served) return;
     float *world = (float*)(EB + VA_MAIN_VIEW + VIEW_PROJECTION), *weapon = (float*)(EB + VA_WEAPON_VIEW + VIEW_PROJECTION), was[16];
     memcpy(was, world, sizeof was);
-    if (!d1_vr_frustum(tl_vr.tag, world)) return;
+    if (!d1_vr_frustum(tl_vr.tag, world, 0)) return;
     if (!memcmp(world + 16, was, sizeof was)) memcpy(world + 16, world, sizeof was);
     if (!memcmp(weapon + 16, was, sizeof was)) memcpy(weapon + 16, world, sizeof was);
     static int said;
-    if (!d1_vr_frustum(tl_vr.tag, weapon) && !said++) d1_log("[vr] the weapon's projection makes no sense: it will not be at its real depth");
+    if (!d1_vr_frustum(tl_vr.tag, weapon, 1) && !said++) d1_log("[vr] the weapon's projection makes no sense: it will not be at its real depth");
 }
 
 static void on_view_fp(void) {
@@ -2215,6 +2215,7 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         if (dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] == 0.0f || !xform_finite(root)) return;
         local = *root;
         rotate_root(fp.inv_live, &local);
+        d1_vr_gun_part(slot, count, local.ps);
         // 0x896D40 derives nodes 1..n-1 from the already blended parent
         // when +0x79 is set. Otherwise all nodes come from the raw FP packet.
         u64 parent = *(const u64*)(r->rbp - 0x50);

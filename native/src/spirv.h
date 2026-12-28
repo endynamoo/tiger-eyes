@@ -103,12 +103,12 @@ enum { SpvDecorationBlock = 2, SpvDecorationArrayStride = 6, SpvDecorationBuiltI
 enum { SpvBuiltInPosition = 0, SpvBuiltInPointSize = 1, SpvBuiltInClipDistance = 3, SpvBuiltInCullDistance = 4,
        SpvBuiltInWorkgroupId = 26, SpvBuiltInLocalInvocationId = 27, SpvBuiltInFragCoord = 15, SpvBuiltInFrontFacing = 17,
        SpvBuiltInFragDepth = 22, SpvBuiltInSubgroupLocalInvocationId = 41, SpvBuiltInVertexIndex = 42,
-       SpvBuiltInInstanceIndex = 43 };
+       SpvBuiltInInstanceIndex = 43, SpvBuiltInViewIndex = 4440 };
 enum { SpvCapabilityShader = 1, SpvCapabilityClipDistance = 32, SpvCapabilityCullDistance = 33,
        SpvCapabilityStorageImageWriteWithoutFormat = 56, SpvCapabilityFloat16 = 9, SpvCapabilityInt64 = 11,
        SpvCapabilityImageGatherExtended = 25, SpvCapabilitySampledCubeArray = 45, SpvCapabilityMinLod = 42,
        SpvCapabilityImageQuery = 50, SpvCapabilitySampled1D = 43, SpvCapabilityGroupNonUniform = 61, SpvCapabilityGroupNonUniformQuad = 68,
-       SpvCapabilityPhysicalStorageBufferAddresses = 5347 };
+       SpvCapabilityMultiView = 4439, SpvCapabilityPhysicalStorageBufferAddresses = 5347 };
 enum { SpvExecutionModelVertex = 0, SpvExecutionModelFragment = 4, SpvExecutionModelGLCompute = 5 };
 enum { SpvExecutionModeOriginUpperLeft = 7, SpvExecutionModeDepthReplacing = 12, SpvExecutionModeLocalSize = 17 };
 enum { SpvMemoryAccessAligned = 2 };

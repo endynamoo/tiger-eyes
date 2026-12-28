@@ -5,9 +5,11 @@
 // OpenXR's axes: x right, y up, -z ahead, metres. The game's: z up, right-handed, x ahead at yaw 0.
 #pragma once
 #include "d1.h"
+#include "eyes.h"
 
 typedef struct { float pos[3], q[4]; } D1VrPose;                    // OpenXR's axes; q is xyzw
 typedef struct { D1VrPose eye[2]; float tan[2][4]; } D1VrHead;       // left, right; tan: left, right, up, down (left and down negative)
+void d1_vr_between(const D1VrPose* a, const D1VrPose* b, float t, D1VrPose* out);  // t: 0 a, 1 b, a little beyond too
 typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov; } D1VrCam;  // the game's axes and its own unit of angle
 
 // Both hands at one moment (d1_xrin_hands, d1xrinput.h), in the space the head's poses are in and predicted as far ahead.
@@ -25,8 +27,17 @@ typedef struct {
 // The headset (d1xr.c). 1: it is on and tracked; where its eyes will be when a frame begun now is seen.
 typedef int (*D1VrSource)(D1VrHead* out);
 void d1_vr_source(D1VrSource head);
+typedef int (*D1VrHandSource)(D1VrHands* out);  // 1: a controller is on; both hands at that same moment (d1_xrin_hands)
+void d1_vr_hand_source(D1VrHandSource hands);
 
-int d1_vr_wanted(void);        // D1_VR=2
+int d1_vr_wanted(void);        // D1_VR=2 or 3
+// D1_VR=3: both eyes from each frame. The game draws from the middle of the head and the renderer makes the two pictures
+// (eyes.h, draw.c). The renderer says once, before the first frame, whether it can; if not, the eyes take turns as with D1_VR=2.
+int d1_vr_both_wanted(void);
+void d1_vr_both_eyes(int can, const char* why);
+int d1_vr_both(void);
+// The newest frames' cameras for the renderer, newest first: how many. Only with d1_vr_both().
+int d1_vr_cams(EyeCams* out, int max);
 int d1_vr_eye_size(u32* w, u32* h);  // D1_VR_EYE: the size of an eye's picture, for the game to draw at. 0: none asked for
 void d1_vr_ready(int clock);   // the hooks are in; clock: time can be held between the eyes
 int d1_vr_on(void);            // wanted, and the hooks are in
@@ -42,7 +53,8 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
 void d1_vr_projection(u32 tag, float fov, const float m[16]);
 // A stereo view's projection matrix, once the game has built it and before anything reads it: gives it the edges the
 // headset needs instead of the game's 16:9 shape, so that less is drawn that no eye sees. 0: left as it is.
-int d1_vr_frustum(u32 tag, float m[16]);
+// weapon: it is the weapon's own.
+int d1_vr_frustum(u32 tag, float m[16], int weapon);
 void d1_vr_recenter(void);     // the player recentred in the headset's own menu
 void d1_vr_recenter_at(const D1VrHead* h, D1VrPose* at);  // ... or by our own controls, with the head here. at: its place and the way it faces, upright
 
@@ -53,12 +65,34 @@ float d1_vr_clock(float dt);
 void d1_vr_packet(u64 packet, u32 tag);
 void d1_vr_record(u64 record, u64 packet);
 u32 d1_vr_flip(u64 record);
+int d1_vr_packet_stereo(u64 packet);  // that frame is one of a pair
+int d1_vr_showing(void);              // the view built last was
+// How far that frame's eye is from the middle of the head, as a part of the picture's half width a metre ahead: what a thing
+// drawn flat has to be moved by to stand at a distance (divide by it). To the right for the left eye. 0: not a stereo frame.
+// packet 0: the view built last
+float d1_vr_packet_apart(u64 packet);
 
 // Aim follows the head (d1mouse.c), once a look pass: what to add to the look angles, radians, left and up positive.
 // ref_yaw: as above, the caller's to keep: head is what it moves by. turn: the stick's. 0: no headset, nothing to add.
-typedef struct { float head, turn, pitch; } D1VrLook;
+typedef struct { float head, turn, pitch; } D1VrLook;  // (turn: smooth, or D1_VR_SNAP degrees at once)
 int d1_vr_look(int have_ref, float* ref_yaw, float game_pitch, float dt, float stick_x, D1VrLook* out);
 void d1_vr_set_pitch(float pitch);  // of the latest simulated camera
+float d1_vr_head_pitch(void);       // the head's, as d1_vr_look took it last; up positive
+
+// The gun in the hand (d1vrgun.c), beside the head's view.
+int d1_vr_first_person(void);       // stereo pairs are being drawn: the player sees through the Guardian's eyes
+// Where the gun is held now, for a body turned by base: the muzzle, from the game's own camera, and the way the barrel points,
+// raised by kick (radians). Game axes and units. 0: no controller to aim with.
+typedef struct { float muzzle[3], dir[3]; } D1VrBarrel;
+int d1_vr_barrel(float base, float kick, D1VrBarrel* out);
+float d1_vr_scale(void);            // game units in a metre
+// Once a simulation tick: is the gun in the hand, how far has recoil raised it, and how far along the barrel (metres) is what a shot
+// would hit; 0: the gun isn't what aims now.
+void d1_vr_gun(int in_hand, float kick, float far);
+// The headset's thread's: a mark at that place. aim: where the gun's hand points at the moment shown; head: where it is seen from.
+// size: its edge, metres. 0: none now.
+int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* size);
+void d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3]);  // a part of the first-person model, from the eye, camera axes: for the log
 float d1_vr_game_pitch(void);
 
 static inline int d1_vr_eye(u32 tag) { return (int)(tag & 1u); }       // 0 left, 1 right

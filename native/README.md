@@ -199,7 +199,10 @@ Useful environment variables:
 | `D1_VERBOSE=2` | log every call to every stub, not just the first |
 | `D1_VERBOSE=0` | quieter: no file or thread logging |
 | `SDL_VIDEODRIVER=x11\|wayland` | Linux: the window system SDL uses (`SDL_VIDEO_DRIVER` works too). The Linux launcher's default is native Wayland in a Wayland session, and X11 (XWayland) with the NVIDIA driver |
-| `D1_GPU_CORE=0` | Windows: let the drawing thread share its core. By default, with at least 8 fast cores on one cache, it has one to itself and the rest of the program uses the others (measured in one run, switching every 20 s: about 67 instead of 64 fps) |
+| `D1_GPU_CORE=0` / `1` | Windows: let the drawing thread, and the one that reads the command buffers for it, share their cores (`1`: only the second). By default, with at least 8 fast cores on one cache, each has one to itself and the rest of the program uses the others (the drawing thread's, measured in one run, switching every 20 s: about 67 instead of 64 fps; the other's is not measured yet) |
+| `D1_TEX_KEEP_MB=n` | GPU memory of dropped textures kept for new ones of the same size (default 256; `0`: none). Allocating takes the Windows AMD driver about 0.4 ms each time, and the game moves some 260 textures a second where many players stand |
+| `D1_AB=1` | compare what makes drawing cheaper in one run: `window` (the window's thread sleeps between events), `keep` (the row above), `core` (the reading thread's core), `code` (a shader's code is looked at once between signals to the game, not at every draw) and `same` (no texture lookups for a draw that binds what the one before bound) are each off for 10 s in turn, between 10 s with all on. `[ab]` in the log: frames a second, and each thread's time per frame and per draw |
+| `D1_AB_OFF=window,keep,core,code,same` | leave these out for the whole run |
 | `D1_TIMER_RES=0` | Windows: leave the system timer at 15.6 ms (default raises it to 0.5 ms and opts out of power throttling) |
 | `D1_WAIT_STATS=1` | log blocked time per HLE wait site and thread with the other stats (`[waitsite]`, `[waitthread]`); on Windows `[cpu]` lists per-thread CPU too |
 | `D1_NO_EARLYZ_OPT=1` | pixel shaders that change EXEC and export can discard again, so no early depth test for them (for A/B; not exactly the old behaviour: which shaders change EXEC is still worked out the new way) |
@@ -208,7 +211,7 @@ Useful environment variables:
 | `D1_GEO_CACHE=<MB>` | Windows: how much of the GPU's memory keeps the pages draws read vertices and constants from, instead of fetching them from system memory every draw (default a fifth of it, at most 1024; `0`: off). Index buffers are bound from it too (`D1_GEO_INDEX=0`: from system memory). `[geo]` in the log every 10 s |
 | `D1_GPU_MIRROR=1` / `0` | Keep the game's largest map (the 2 GB the levels stream into) in the GPU's own memory instead of sharing it: the pages draws read are copied there before each batch. By default on Windows PCs with less than 12 GB of RAM and more than 5 GB of GPU memory, where the game's 3.4 GB don't fit in what Windows lets the GPU share. `[mirror]` in the log every 10 s |
 | `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher) |
-| `D1_PROF=1` | (Windows) sample what the recording thread runs (`d1 GPU draws`; `d1 GPU` with `D1_DRAW_SPLIT=0`) and log the busiest places (`[prof]`); `2` also writes every sample to `prof.txt` in the data folder: `python tools/prof_report.py prof.txt d1native.exe` sums them per function, `--lines` per source line, `--last N` for the last N windows of 10 s |
+| `D1_PROF=1` | (Windows) sample what the recording thread runs (`d1 GPU draws`; `d1 GPU` with `D1_DRAW_SPLIT=0`) and log the busiest places (`[prof]`); `2` also writes every sample to `prof.txt` in the data folder: `python tools/prof_report.py prof.txt d1native.exe` sums them per function, `--lines` per source line, `--last N` for the last N windows of 10 s; `3` samples four threads in turn: also the one that reads the command buffers, one of the game's job threads and the headset's, into `prof-reader.txt`, `prof-job.txt` and `prof-headset.txt` |
 | `D1_FRAME_TIMELINE=1` | log a per-frame timeline every 5 s (`[timeline]`): median and p95 of the game's flip calls, GPU-thread busy and idle time, queue submit to GPU done, present, and the stage that limits the frame interval |
 | `D1_DRAW_SPLIT=0` | one thread instead of two between the game's command buffers and Vulkan. By default `d1 GPU` reads the command buffers, tables and shaders, `d1 GPU draws` records, submits and signals, in the same order. That helps when this work limits the frame rate (`[timeline]` names the GPU thread), not the graphics card. `[split]` in the log every 10 s says how often the first had to wait for the second |
 | `D1_DRAW_SPLIT_AB=1` | turn the second thread on and off every 20 s in one run, to compare: `[split]` logs the frame rate of each stretch, and `[timeline]` lines say `split on`, `split off` or `split changed` |
@@ -429,7 +432,7 @@ patrol-earth and tower, `leave`, and turning, walking, jumping and firing in a S
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_gun_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -438,6 +441,12 @@ head tracking and stereo in a real one.
   the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
   panel are on the flat screen. It switches interpolated rendering on, and needs `D1_FPS=0` (or "Max" in F10) and about twice
   the headset's rate to be smooth.
+- `D1_VR=3`: stereo with both eyes from every frame, from one head pose and one instant. The game draws one picture, from the
+  middle of the head and as wide as both eyes need, and the renderer records each of its draws once and lets the graphics
+  card make two pictures of it (Vulkan multiview). Simulation, culling, shadow maps and everything else that doesn't depend on
+  the eye happen once. Needs a graphics card with `multiview` and `multiviewGeometryShader`; without them it says so and the eyes
+  take turns, as with `D1_VR=2`. **Not yet run with the game**: `eyes_vktest` runs the renderer with a made-up frame and headset.
+  Highlights and reflections are the same in both eyes, and so is what a mirror or water reflects.
 
 What to know:
 
@@ -448,11 +457,12 @@ What to know:
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and the gun is aimed with the head, not with the hand.
+- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and one hand holds the gun: no second hand, holsters or reloading by hand yet.
 
 The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
 and no made-up gamepad behind it: what they press goes where the game reads its pad. A real controller, the keyboard and the
-mouse work beside them. **Not yet tried in a headset.**
+mouse work beside them. Tried on a Quest 3 over Virtual Desktop, on patrol: shooting, melee, grenade, the super with both grips, menus
+and the vibration.
 
 | Touch (Quest) | pad | on foot | on a vehicle | in menus |
 |---|---|---|---|---|
@@ -487,18 +497,42 @@ mouse work beside them. **Not yet tried in a headset.**
 - `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
   for Touch's menu button, which only the left controller has.
 
+In stereo the gun is in the hand. **Not yet tried in a headset.**
+
+- The shot lands where the barrel points. The game shoots from the Guardian's eye, so the aim is turned from there to what
+  the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
+  view and says nothing about the gun.
+- The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
+- While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
+- The first-person model lies in the hand as well as a guess can put it there: `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` name the point of
+  it that is held. The log says where its parts are (`[vr] first-person model: ...`).
+
+What these say is read when the game starts: a change takes a restart.
+
 | variable | default | |
 |---|---|---|
 | `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
 | `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
-| `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. Menus have the same shape then |
-| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `eyes`: whichever eye is drawn |
+| `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
+| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
+| `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky |
+| `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |
+| `D1_VR_SNAP` | 0 | 0: smooth turning. 15 to 90: each push of the turning stick turns by so many degrees at once |
+| `D1_VR_AIM` | hand | `hand`: with a controller the gun is aimed by the hand. `head`: always by the head |
+| `D1_VR_SHOT` | eye | where a shot starts: `eye`, as the game has it, or `gun`, at the muzzle. Only for servers on this PC: it changes more than the aim |
+| `D1_VR_AIM_HELP` | 1 | 0: the game doesn't bend the player's shots towards enemies |
+| `D1_VR_DOT` | 1 | 0: no mark where the gun points |
+| `D1_VR_GUN_PITCH` | 0 | the barrel over the controller's own pointing line, degrees (-60 to 60) |
+| `D1_VR_MUZZLE` | 0.3 | from the hand to the barrel's end, metres (0 to 1.5) |
+| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0.32, -0.13, -0.14 | the point of the first-person model that lies in the hand, from the eye, metres (-1 to 1) |
+| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair`: both eyes side by side; `eyes`: whichever eye is drawn |
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
+| `D1_VR_WINDOW` | - | `both`, with `D1_VR=3`: the window shows both eyes' pictures side by side instead of the left one's (screenshots too) |
 | `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
 
 ## Network (Project Tiger This PC servers)
@@ -615,8 +649,12 @@ Not yet tested in the game, or between two PCs.
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
 - `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`), or step by step (`D1_AUTO_LIVE`)
-- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
+- `src/d1hud.c`: the game's interface in a picture that isn't 16:9, its size and distance in stereo
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
+- `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim
+- `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants
+  and makes each eye's
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

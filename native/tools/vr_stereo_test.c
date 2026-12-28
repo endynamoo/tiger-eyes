@@ -104,7 +104,7 @@ static void test_geometry(void) {
             projection(eye[e].fov, m[e]);
             if (cut) {
                 float was = m[e][0];
-                assert(d1_vr_frustum(tag[e], m[e]) && m[e][0] > was && m[e][10] == -1.0001f && m[e][11] == -1 && m[e][14] == -0.1f);
+                assert(d1_vr_frustum(tag[e], m[e], 0) && m[e][0] > was && m[e][10] == -1.0001f && m[e][11] == -1 && m[e][14] == -0.1f);
             }
             d1_vr_projection(tag[e], eye[e].fov, m[e]);
         }
@@ -208,15 +208,15 @@ static void test_pairs(void) {
     float bad[16];
     static const int at[] = {1, 2, 3, 4, 6, 7, 11, 0, 5};
     projection(c.fov, m);
-    assert(v && !d1_vr_frustum(0, m) && !d1_vr_frustum(v + 2, m));
+    assert(v && !d1_vr_frustum(0, m, 0) && !d1_vr_frustum(v + 2, m, 0));
     for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
         memcpy(bad, m, sizeof bad);
         bad[at[i]] = i < 7 ? 0.5f : -1;
         float was[16];
         memcpy(was, bad, sizeof was);
-        assert(!d1_vr_frustum(v, bad) && !memcmp(was, bad, sizeof was));
+        assert(!d1_vr_frustum(v, bad, 0) && !memcmp(was, bad, sizeof was));
     }
-    assert(d1_vr_frustum(v, m) && strstr(g_said, "each eye's picture is 108.0 by 104.0 degrees"));
+    assert(d1_vr_frustum(v, m, 0) && strstr(g_said, "each eye's picture is 108.0 by 104.0 degrees"));
 }
 
 // Every second of real time reaches the game, and none passes between the eyes
@@ -334,6 +334,194 @@ static void test_room(void) {
     }
 }
 
+// Turning in steps: once a push of the stick, all of it in the next picture, and the head stays where it was
+static void test_snap(void) {
+    D1VrLook l;
+    float ref = 0;
+    const float step = 0.52359878f;  // 30 degrees
+    env("D1_VR_SNAP", "30");
+    fresh();
+    head(0.2f, 0, 0, 0.3f, 0, 0.1f, 0);
+    learn();
+    static const struct { float x; int turns; } push[] = {{0, 0}, {0.6f, 0}, {0.75f, -1}, {1, 0}, {0.6f, 0}, {0.9f, 0}, {0.45f, 0}, {1, 0}, {0.3f, 0}, {0.8f, -1}, {-1, 0},
+                                                          {0, 0}, {-0.71f, 1}, {-0.72f, 0}, {0.1f, 0}, {-0.69f, 0}};
+    for (unsigned i = 0; i < sizeof push / sizeof *push; i++) {
+        assert(d1_vr_look(1, &ref, 0, 0.033f, push[i].x, &l));
+        assert(fabsf(l.turn - push[i].turns * step) < 1e-6f);  // (to the right is negative)
+    }
+    assert(d1_vr_look(1, &ref, 0, 0.033f, 0, &l) && d1_vr_look(1, &ref, 0, 0.001f, 1, &l) && fabsf(l.turn + step) < 1e-6f);  // however short the tick
+    // the next pair is turned whole, before the game's camera has followed and after
+    D1VrCam a = camera(0.4f, 0), b = camera(0.4f, 0), c = camera(0.4f - step, 0), aim;
+    float sh[3], lean[3];
+    d1_vr_view(&a, 0, 0, 1, &aim, sh);
+    memcpy(lean, V.pair[V.id % PAIRS].lean, sizeof lean);
+    V.right_next = 0;
+    d1_vr_view(&b, -step, 0, 1, &aim, sh);
+    assert(fabsf(wrap(atan2f(b.fwd[1], b.fwd[0]) - atan2f(a.fwd[1], a.fwd[0])) + step) < 1e-4f);
+    for (int i = 0; i < 3; i++) assert(fabsf(V.pair[V.id % PAIRS].lean[i] - lean[i]) < 1e-5f);  // the room turns about the head
+    V.right_next = 0;
+    d1_vr_view(&c, 0, 0, 1, &aim, sh);
+    for (int i = 0; i < 3; i++) assert(fabsf(c.fwd[i] - b.fwd[i]) < 1e-5f && fabsf(c.pos[i] - b.pos[i]) < 1e-4f);
+    static const struct { const char* set; float turn; int said; } bad[] = {{"", 0, 0}, {"0", 0, 0}, {"15", 15, 0}, {"90", 90, 0}, {"10", 0, 1}, {"120", 0, 1}, {"-30", 0, 1}, {"much", 0, 1}};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {  // anything else is smooth turning, at D1_VR_TURN's speed
+        env("D1_VR_SNAP", bad[i].set);
+        fresh();
+        d1_vr_look(1, &ref, 0, 0.1f, 0, &l);
+        d1_vr_look(1, &ref, 0, 0.1f, 1, &l);
+        assert(fabsf(l.turn + (bad[i].turn > 0 ? bad[i].turn : 12) * k_deg) < 1e-5f && (strstr(g_said, "D1_VR_SNAP") != NULL) == bad[i].said);
+    }
+    env("D1_VR_SNAP", "");
+    d1_vr_look(1, &ref, 0, 0.1f, 0, &l);
+}
+
+// The gun in the hand: the model's grip lies where the hand is and its barrel along the way the hand points, for both eyes
+static D1VrHands g_two;
+static int g_controllers = 1;
+static int two_hands(D1VrHands* out) { *out = g_two; return g_controllers; }
+static void test_gun_in_hand(void) {
+    d1_vr_hand_source(two_hands);
+    for (int n = 0; n < 2000; n++) {
+        fresh();
+        head(0, 0, 0, 0, 0, 0, 0);
+        learn();
+        head(rnd(-3, 3), rnd(-1, 1), rnd(-0.4f, 0.4f), rnd(-0.2f, 0.2f), rnd(-0.2f, 0.2f), rnd(-0.2f, 0.2f), 0);
+        float hy = rnd(-3, 3), hp = rnd(-1.2f, 1.2f), qy[4] = {0, sinf(hy / 2), 0, cosf(hy / 2)}, qp[4] = {sinf(hp / 2), 0, 0, cosf(hp / 2)}, gy = rnd(-3, 3), ref = rnd(-3, 3);
+        g_two = (D1VrHands){.gun = n & 1};
+        D1VrHand* h = &g_two.hand[g_two.gun];
+        h->placed = 1;
+        qmul(qy, qp, h->aim.q);
+        for (int i = 0; i < 3; i++) h->aim.pos[i] = rnd(-0.6f, 0.6f);
+        d1_vr_gun(1, 0, 5);
+        D1VrCam game = camera(gy, 0), eye[2], aim[2];
+        float shift[2][3], at[3], points[3], d[3], base = wrap(gy - ref);
+        for (int e = 0; e < 2; e++) { eye[e] = game; assert(d1_vr_view(&eye[e], 0, ref, 1, &aim[e], shift[e])); }
+        const Pair* p = &V.pair[V.id % PAIRS];
+        D1VrPose mid;
+        middle(&g_head, &mid);
+        static const float ahead[3] = {0, 0, -1};
+        turn(h->aim.q, ahead, d);
+        to_game(d, base, points);
+        for (int i = 0; i < 3; i++) d[i] = h->aim.pos[i] - mid.pos[i];
+        to_game(d, base, at);
+        for (int i = 0; i < 3; i++) at[i] += game.pos[i] + p->lean[i];  // the hand in the game's world
+        for (int e = 0; e < 2; e++) {
+            const float *f = aim[e].fwd, *u = aim[e].up;
+            float left[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]};
+            assert(dot(f, points) > 0.99999f);
+            for (int i = 0; i < 3; i++)  // the game draws the model at the eye, turned by aim, moved by shift
+                assert(fabsf(eye[e].pos[i] + shift[e][i] + f[i] * 0.32f + left[i] * -0.13f + u[i] * -0.14f - at[i]) < 2e-4f);
+        }
+        D1VrBarrel b;
+        assert(d1_vr_barrel(base, 0, &b) && dot(b.dir, points) > 0.99999f);
+        for (int i = 0; i < 3; i++) assert(fabsf(game.pos[i] + b.muzzle[i] - (at[i] + points[i] * 0.3f)) < 2e-4f);
+        assert(d1_vr_barrel(base, 0.1f, &b) && fabsf(dot(b.dir, points) - cosf(0.1f)) < 1e-5f && b.dir[2] > points[2]);  // a kick raises it
+    }
+    // not in the hand: before the face, as ever. The same when the hand isn't seen, or the simulation hasn't said so for a while
+    for (int how = 0; how < 4; how++) {
+        fresh();
+        head(0.3f, 0.1f, 0, 0, 0, 0, 0);
+        learn();
+        g_two.hand[g_two.gun].placed = how != 1;
+        g_controllers = how != 2;
+        d1_vr_gun(how != 0, 0, 5);
+        if (how == 3) V.gun.ns -= 300000000ull;
+        D1VrCam c = camera(0, 0), aim;
+        float sh[3], ahead[3] = {cosf(0.3f) * cosf(0.1f), sinf(0.3f) * cosf(0.1f), sinf(0.1f)};
+        assert(d1_vr_view(&c, 0, 0, 1, &aim, sh) && dot(aim.fwd, ahead) > 0.99999f && sqrtf(dot(sh, sh)) < 0.0325f);
+        D1VrBarrel b;
+        assert(d1_vr_barrel(0, 0, &b) == (how == 0 || how == 3));
+        g_two.hand[g_two.gun].placed = g_controllers = 1;
+    }
+    d1_vr_hand_source(NULL);
+}
+
+// D1_VR=3: the game draws one picture from the middle of the head, and what eyes.h makes of its matrices puts a point
+// where the headset's own eyes see it
+static void test_both(void) {
+    for (int n = 0; n < 3000; n++) {
+        fresh();
+        env("D1_VR", "3");
+        env("D1_VR_FRUSTUM", n & 1 ? "eye" : "");
+        d1_vr_both_eyes(1, "");
+        assert(d1_vr_both() && d1_vr_wanted());
+        head(0, 0, 0, 0, 0, 0, 0);
+        learn();
+        EyeCams cams[3];
+        assert(!d1_vr_cams(cams, 3));
+        head(rnd(-3, 3), rnd(-1.2f, 1.2f), rnd(-0.6f, 0.6f), rnd(-0.2f, 0.2f), rnd(-0.2f, 0.2f), rnd(-0.2f, 0.2f), n & 2 ? 0.09f : 0);
+        float gy = rnd(-3, 3), shift[3], m[16], w[16];
+        D1VrCam game = camera(gy, 0.3f), cam = game, aim;
+        u32 tag = d1_vr_view(&cam, 0, 0, 1, &aim, shift);
+        assert(tag && !d1_vr_eye(tag) && !memcmp(cam.fwd, aim.fwd, 12) && shift[0] == 0 && shift[1] == 0 && shift[2] == 0);
+        assert(d1_vr_clock(0.01f) == 0.01f);  // nothing is held
+        projection(cam.fov, m);
+        memcpy(w, m, sizeof w);
+        assert(d1_vr_frustum(tag, m, 0) && d1_vr_frustum(tag, w, 1) && m[8] == 0 && m[9] == 0);  // one picture for both: straight ahead in its middle
+        d1_vr_projection(tag, cam.fov, m);
+        D1VrPose drawn[2];
+        float seen[2][4];
+        u64 ns;
+        assert(d1_vr_drawn(d1_vr_pair(tag), drawn, seen, &ns) && !memcmp(drawn, g_head.eye, sizeof drawn));
+        assert(d1_vr_cams(cams, 3) == 1 && cams[0].id == d1_vr_pair(tag) && cams[0].depth[0][1] == m[14]);
+        // the view's constants, as the game makes them
+        float r[8][4] = {{0}}, out[2][8][4], right[3];
+        const float *f = cam.fwd, *u = cam.up;
+        right[0] = f[1] * u[2] - f[2] * u[1]; right[1] = f[2] * u[0] - f[0] * u[2]; right[2] = f[0] * u[1] - f[1] * u[0];
+        for (int i = 0; i < 3; i++) { r[4][i] = right[i]; r[5][i] = u[i]; r[6][i] = -f[i]; r[7][i] = cam.pos[i]; }
+        r[7][3] = 1;
+        for (int i = 0; i < 4; i++) {
+            float c[4] = {0, 0, 0, i == 3};  // row i of world to camera
+            for (int k = 0; k < 3; k++) c[k] = i < 3 ? r[4 + k][i] : -dot(cam.pos, r[4 + k]);
+            r[i][0] = c[0] * m[0]; r[i][1] = c[1] * m[5]; r[i][2] = c[2] * m[10] + c[3] * m[14]; r[i][3] = -c[2];
+        }
+        int which;
+        double c, d;
+        assert(eye_scope((const float (*)[4])r, cams, 1, &which, &c, &d) == 1);
+        EyeView v = eye_view_make(&cams[which], c, d);
+        memcpy(out[0], r, sizeof r);
+        memcpy(out[1], r, sizeof r);
+        assert(eye_patch((const float (*)[4])r, 8, &v, 1, 0, 0, out[0], out[1]) == EYE_TO);
+        for (int k = 0; k < 8; k++) {
+            float room[3] = {rnd(-4, 4), rnd(-3, 3), rnd(-4, 4)}, world[3];
+            to_game(room, gy, world);
+            for (int i = 0; i < 3; i++) world[i] += game.pos[i];
+            for (int e = 0; e < 2; e++) {
+                float at[3], inv[4] = {-g_head.eye[e].q[0], -g_head.eye[e].q[1], -g_head.eye[e].q[2], g_head.eye[e].q[3]}, q[3], clip[4];
+                for (int i = 0; i < 3; i++) at[i] = room[i] - g_head.eye[e].pos[i];
+                turn(inv, at, q);
+                if (q[2] > -0.3f) continue;
+                for (int j = 0; j < 4; j++) clip[j] = world[0] * out[e][0][j] + world[1] * out[e][1][j] + world[2] * out[e][2][j] + out[e][3][j];
+                const float* t = seen[e];
+                float hx = 2 * (q[0] / -q[2] - t[0]) / (t[1] - t[0]) - 1, hy = 2 * (q[1] / -q[2] - t[3]) / (t[2] - t[3]) - 1;
+                if (fabsf(hx) > 2 || fabsf(hy) > 2) continue;
+                assert(clip[3] > 0 && fabsf(clip[0] / clip[3] - hx) < 4e-3f && fabsf(clip[1] / clip[3] - hy) < 4e-3f);
+            }
+        }
+    }
+    // the next frame is the next pair; in a menu the renderer is told soon that there is none
+    D1VrCam c = camera(0, 0), aim;
+    float shift[3], m[16];
+    EyeCams cams[2];
+    u32 a = d1_vr_view(&c, 0, 0, 1, &aim, shift);
+    c = camera(0, 0);
+    u32 b = d1_vr_view(&c, 0, 0, 1, &aim, shift);
+    projection(c.fov, m);
+    assert(d1_vr_pair(b) == d1_vr_pair(a) + 1 && d1_vr_frustum(b, m, 0) && d1_vr_cams(cams, 2) > 0);
+    for (int i = 0; i < FLAT_FRAMES; i++) { c = camera(0, 0); assert(!d1_vr_view(&c, 0, 0, 0, &aim, shift)); }
+    assert(!d1_vr_cams(cams, 2));
+    // a graphics card that can't: the eyes take turns
+    fresh();
+    env("D1_VR", "3");
+    d1_vr_both_eyes(0, "a test");
+    head(0, 0, 0, 0, 0, 0, 0);
+    learn();
+    c = camera(0, 0);
+    a = d1_vr_view(&c, 0, 0, 1, &aim, shift);
+    c = camera(0, 0);
+    b = d1_vr_view(&c, 0, 0, 1, &aim, shift);
+    assert(!d1_vr_both() && !d1_vr_eye(a) && b == a + 1 && !d1_vr_cams(cams, 2) && strstr(g_said, "the eyes take turns"));
+}
+
 static void test_off(void) {
     memset(&V, 0, sizeof V);
     atomic_store(&g_ready, 0);
@@ -373,6 +561,9 @@ int main(void) {
     test_flips();
     test_aim();
     test_room();
+    test_snap();
+    test_gun_in_hand();
+    test_both();
     puts("vr_stereo_test: ok");
     return 0;
 }

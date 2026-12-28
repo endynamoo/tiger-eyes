@@ -44,7 +44,14 @@ typedef struct {
     uint32_t col_format;        // PS: SPI_SHADER_COL_FORMAT (4 bits per MRT): how compressed exports pack
     int dual_src;               // PS: dual source blending: MRT1's export is the second colour of MRT0
     int no_min_lod;             // the device lacks shaderResourceMinLod: the _cl (LOD clamp) samples are gaps
+    int eyes;                   // VS, PS: one draw makes a picture for each eye (multiview), see GCN_EYE_PAIR
 } GcnShaderIn;
+
+// GcnShaderIn.eyes: view 1 is the right eye. Every 2D image is bound as an array view and read at the view's own layer (one
+// with a single layer looks the same to both), and a V# with this bit in word 1 (address bit 46, never set in a guest
+// address) names two copies of its buffer, of 16-byte records: the left eye's, and gcn_eye_step bytes on the right eye's.
+#define GCN_EYE_PAIR 0x4000u
+static inline uint32_t gcn_eye_step(uint32_t records) { return (records * 16 + 63) & ~63u; }
 
 // The draw blends MRT0 with the pixel shader's second colour (CB_BLEND0_CONTROL has a SRC1 factor, 15..18), and MRT0
 // is the only colour target (common GPUs allow no more with such a blend). ctx: the context registers.

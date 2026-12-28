@@ -89,30 +89,48 @@ static struct {  // the headset's thread's, and before that the starting thread'
     int buzzing[2];
 } in;
 static atomic_uint g_xrin_rumble;  // large << 8 | small
-static struct { pthread_mutex_t m; PadState pad; D1VrHands hands; u64 at; } now_held = {.m = PTHREAD_MUTEX_INITIALIZER};  // at: ms; 0: nothing to give
+static struct { pthread_mutex_t m; PadState pad; D1VrHands hands[2]; u64 at, at_ns; } now_held = {.m = PTHREAD_MUTEX_INITIALIZER};  // at: ms; 0: nothing to give
 
-static u64 xrin_ms(void) {
+static u64 xrin_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000 + 1;
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
 }
-static void hand_over(const PadState* pad, const D1VrHands* hands, u64 at) {
+static u64 xrin_ms(void) { return xrin_ns() / 1000000 + 1; }
+static void hand_over(const PadState* pad, const D1VrHands hands[2], u64 at) {  // hands: for now, and for a headset frame later
     pthread_mutex_lock(&now_held.m);
     if (pad) now_held.pad = *pad;
-    if (hands) now_held.hands = *hands;
+    if (hands) memcpy(now_held.hands, hands, sizeof now_held.hands);
+    now_held.at_ns = xrin_ns();
     now_held.at = at;
     pthread_mutex_unlock(&now_held.m);
 }
-static int last_held(PadState* pad, D1VrHands* hands) {
+static int last_held(PadState* pad, D1VrHands hands[2], float* t) {
     pthread_mutex_lock(&now_held.m);
     int ok = now_held.at && xrin_ms() - now_held.at < XRIN_STALE_MS;
     if (ok && pad) *pad = now_held.pad;
-    if (ok && hands) *hands = now_held.hands;
+    if (ok && hands) {
+        memcpy(hands, now_held.hands, sizeof now_held.hands);
+        s64 apart = hands[1].time - hands[0].time;
+        *t = apart > 0 ? fminf((float)(xrin_ns() - now_held.at_ns) / (float)apart, 2.0f) : 0;
+    }
     pthread_mutex_unlock(&now_held.m);
     return ok;
 }
-int d1_xrin_get(PadState* out) { return last_held(out, NULL); }
-int d1_xrin_hands(D1VrHands* out) { return last_held(NULL, out); }
+int d1_xrin_get(PadState* out) { return last_held(out, NULL, NULL); }
+int d1_xrin_hands(D1VrHands* out) {
+    D1VrHands h[2];
+    float t;
+    if (!last_held(NULL, h, &t)) return 0;
+    *out = h[0];
+    out->time += (s64)((float)(h[1].time - h[0].time) * t);
+    for (int i = 0; i < 2; i++) {
+        if (!h[0].hand[i].placed || !h[1].hand[i].placed) continue;
+        d1_vr_between(&h[0].hand[i].grip, &h[1].hand[i].grip, t, &out->hand[i].grip);
+        d1_vr_between(&h[0].hand[i].aim, &h[1].hand[i].aim, t, &out->hand[i].aim);
+    }
+    return 1;
+}
 void d1_xrin_rumble(u8 large, u8 small) { atomic_store(&g_xrin_rumble, (u32)large << 8 | small); }
 
 // ---- setting up ----
@@ -309,7 +327,7 @@ static void rumble(XrSession s, u64 now) {
     for (int i = 0; i < 2; i++) buzz(s, i, hand[i], XRIN_BUZZ_MS);
 }
 
-int d1_xrin_frame(XrSession session, XrSpace space, XrTime time) {
+int d1_xrin_frame(XrSession session, XrSpace space, XrTime time, u64 period) {
     if (!in.ok) return 0;
     XrActiveActionSet active = {in.set, XR_NULL_PATH};
     XrActionsSyncInfo si = {.type = XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets = 1, .activeActionSets = &active};
@@ -328,16 +346,22 @@ int d1_xrin_frame(XrSession session, XrSpace space, XrTime time) {
         return 0;
     }
     PadState pad;
-    D1VrHands hands;
+    D1VrHands hands[2];
     int recenter = d1vp_step(&in.pad, &c, now, &pad);
-    find_hands(&c, space, time, &hands);
-    hand_over(&pad, &hands, now);
+    find_hands(&c, space, time, &hands[0]);
+    find_hands(&c, space, time + (XrTime)period, &hands[1]);
+    hand_over(&pad, hands, now);
     rumble(session, now);
     if (recenter) {
         d1_log("[xr] recentred");
         buzz(session, 1, 0.6f, 80);
     }
     return recenter;
+}
+
+int d1_xrin_points(XrSpace space, XrTime time, D1VrPose* aim) {
+    int seen;
+    return in.ok && in.ours && locate(in.space[in.left ? 2 : 3], space, time, aim, &seen);
 }
 
 void d1_xrin_stop(void) {

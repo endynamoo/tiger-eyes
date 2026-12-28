@@ -68,7 +68,8 @@ static void begin(const char* holds) {  // a run up to the moment the player has
 static void fresh(void) { memset(&K, 0, sizeof K); begin(FAKE_TOUCH); }
 static int frame(void) {  // a headset frame, 90 a second
     g_ms += 11;
-    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, 777);
+    K.asked = 0;
+    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, 777, 11000000);
 }
 static PadState pad(void) {
     PadState p = {0};
@@ -462,6 +463,15 @@ static void test_hands(void) {
     for (int i = 0; i < 2; i++) assert(h.hand[i].placed && h.hand[i].seen && h.hand[i].grip.pos[0] == (i ? 0.3f : -0.3f));
     assert(h.hand[1].grip.q[1] == 0.6f && h.hand[1].grip.q[3] == 0.8f && fabsf(h.hand[1].aim.pos[2] + 0.45f) < 1e-6f && h.hand[1].aim.pos[1] == 1.1f);
     assert(h.hand[0].squeeze == 0.3f && h.hand[0].trigger == 0 && h.hand[1].squeeze == 0 && h.hand[1].trigger == 0.7f);
+    // between two headset frames a hand goes on as the headset says it will, for two frames at most
+    K.moves = 0.1f;
+    after(11);
+    assert(d1_xrin_hands(&h) && h.time == 777 && fabsf(h.hand[1].grip.pos[0] - 0.3f) < 1e-6f);
+    g_ms += 11;
+    assert(d1_xrin_hands(&h) && h.time == 777 + 11000000 && fabsf(h.hand[1].grip.pos[0] - 0.4f) < 1e-6f && fabsf(h.hand[1].aim.pos[0] - 0.4f) < 1e-6f);
+    g_ms += 100;
+    assert(d1_xrin_hands(&h) && fabsf(h.hand[1].grip.pos[0] - 0.5f) < 1e-6f);
+    K.moves = 0;
     K.guessed[0] = 1;                   // behind the back
     K.at[1].orientation.w = 0;          // nowhere
     after(11);

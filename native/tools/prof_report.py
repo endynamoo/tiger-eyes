@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Project Tiger contributors
-"""Names the samples of a D1_PROF=2 run (prof.txt in the user folder).
+"""Names the samples of a D1_PROF=2 or 3 run (prof.txt, prof-reader.txt, prof-job.txt, prof-headset.txt in the user folder).
 
-    python prof_report.py prof.txt d1native.exe [--last N] [--lines] [--in FUNCTION]
+    python prof_report.py prof.txt d1native.exe [--last N] [--lines] [--in FUNCTION] [--eboot eboot.bin]
 
 By default the share of each function, with the code inlined into it counted where it was written.
 --lines: by source line; --in: only samples inside that function (also when it is inlined);
---last: only the last N windows of 10 s. Needs addr2line (MinGW-w64) on PATH."""
+--last: only the last N windows of 10 s; --eboot: the game's own code by function (its start, build 56578), not all in
+one line. Needs addr2line (MinGW-w64) on PATH."""
 import argparse
 import collections
 import os
 import subprocess
+import sys
 
 
 def windows(path):
@@ -56,6 +58,7 @@ def main():
     p.add_argument("--lines", action="store_true")
     p.add_argument("--in", dest="inside", default="")
     p.add_argument("--top", type=int, default=40)
+    p.add_argument("--eboot", default="")
     a = p.parse_args()
     rows = [r for w in windows(a.samples)[-a.last:] for r in w]
     known = names(a.exe, {x[4:] for _, at, c in rows for x in (at, c) if x.startswith("exe:")})
@@ -63,13 +66,25 @@ def main():
     def chain(x):
         return known.get(hex(int(x[4:], 16)), []) if x.startswith("exe:") else []
 
+    eboot = None
+    if a.eboot:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+        from d1_eboot_ps4 import Eboot
+        eboot = Eboot(a.eboot)
+
+    def game(at):
+        start = (eboot.func(int(at[6:], 16)) or [None])[0]
+        return f"eboot+{start:#x}" if start is not None else at
+
     total, share = 0, collections.Counter()
     for n, at, caller in rows:
         total += n
         c = chain(at)
         if a.inside and a.inside not in [f for f, _ in c + chain(caller)]:
             continue
-        if c:
+        if eboot and at.startswith("eboot+"):
+            key = game(at)
+        elif c:
             key = c[0][1] + "  " + c[0][0] if a.lines else c[0][0]
         else:
             by = chain(caller)

@@ -11,6 +11,7 @@ static long replay_ms=123;
 static int replay_time(clockid_t id,struct timespec *t) { (void)id; t->tv_sec=1000+replay_ms/1000; t->tv_nsec=replay_ms%1000*1000000; return 0; }
 #define clock_gettime replay_time
 #include "../src/input.c"
+_Atomic u32 d1_ab_off;  // draw.c
 #include "../src/d1mouse.c"
 #include "../src/settings.c"
 #undef clock_gettime
@@ -23,6 +24,8 @@ static int panel;
 static int render_h=1080;
 int d1_render_height(void) { return render_h; }
 int d1_render_width(void) { return d1_render_height() * 16 / 9; }
+int d1_ui_width(void) { return d1_render_width(); }
+int d1_ui_height(void) { return d1_render_height(); }
 static int prompts_pad=-1; // what the prompts were last told was used
 void d1_prompts_input(int pad) { prompts_pad=pad; }
 static int orbit_vis;
