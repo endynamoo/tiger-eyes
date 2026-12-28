@@ -53,7 +53,7 @@ static const struct {
     [RELOAD]     = {"reload", "Reload and use (square)", XR_ACTION_TYPE_BOOLEAN_INPUT, {LH "input/x/click", LH "input/a/click", RH "input/menu/click"}},
     [SWITCH]     = {"switch_weapon", "Switch weapon (triangle)", XR_ACTION_TYPE_BOOLEAN_INPUT, {LH "input/y/click", LH "input/b/click"}},
     [SPRINT]     = {"sprint", "Sprint (L3)", XR_ACTION_TYPE_BOOLEAN_INPUT, {LH "input/thumbstick/click", LH "input/thumbstick/click"}},
-    [HIGHLIGHT]  = {"highlight", "Highlight player (R3); held: recentre, d-pad, Ghost", XR_ACTION_TYPE_BOOLEAN_INPUT, {RH "input/thumbstick/click", RH "input/thumbstick/click"}},
+    [HIGHLIGHT]  = {"highlight", "Melee on foot, else highlight player (R3); held: recentre, d-pad, Ghost", XR_ACTION_TYPE_BOOLEAN_INPUT, {RH "input/thumbstick/click", RH "input/thumbstick/click"}},
     // An Index's own menu buttons are the system's: a firm press on its left trackpad.
     [MENU]       = {"menu", "Menu (options)", XR_ACTION_TYPE_BOOLEAN_INPUT, {LH "input/menu/click", LH "input/trackpad/force", LH "input/menu/click"}},
     [BUZZ_OTHER] = {"buzz_other", "Vibration, other hand", XR_ACTION_TYPE_VIBRATION_OUTPUT, {LH "output/haptic", LH "output/haptic", LH "output/haptic"}},

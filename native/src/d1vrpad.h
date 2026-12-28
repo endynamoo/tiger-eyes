@@ -12,8 +12,10 @@
 // Not on the menu button: a long press of that is Virtual Desktop's own, which takes the button away after 1.2 s.
 //
 // In a Guardian's own eyes, with the gun in the hand, the grips are for holding things (d1carry.c) and press nothing. That is the second
-// layout, `hands`: the other hand's trigger is the grenade, the turning stick pushed down the melee, both at once the super, and
-// the same stick held up aims for as long as the gun isn't raised to the eye. All the rest is the same. d1vrcarry.c says when it is in force;
+// layout, `hands`: the other hand's trigger is the grenade, a click of the turning stick the melee, both at once the
+// super, and the same stick held up aims for as long as the gun isn't raised to the eye. The click counts when it is let go, for
+// until then it may be one of those above; with the grenade's trigger held it counts at once. R3 alone is left to Y, and all the rest
+// is the same. d1vrcarry.c says when it is in force;
 // menus, vehicles and everything seen from outside have the first one. What is held while they change means nothing until it is let go.
 #pragma once
 #include <math.h>
@@ -49,16 +51,18 @@ typedef struct {
     // the second layout
     u8 hands;             // it was in force
     u8 stale;             // held since the first one took over again: 1 the trigger, 2 and 4 the grips
-    u8 lever;             // the turning stick: D1VP_MID, TURN, UP or DOWN
+    u8 lever;             // the turning stick: D1VP_MID, TURN or UP
+    u8 click;             // this stick click: D1VP_OPEN, HIT (the super's half, until it is up) or DEAD (is nothing by itself any more)
     u8 act[2];            // the grenade and the melee: D1VP_NOT, WAIT, ON, BOTH or SPENT
     u64 act_at[2], from[2], until[2], both_until;  // since when; a tap's own press; the super's
 } D1VrPad;
 enum { D1VP_FREE, D1VP_OWN, D1VP_CHORD };
-enum { D1VP_MID, D1VP_TURN, D1VP_LEVER_UP, D1VP_LEVER_DOWN };
+enum { D1VP_MID, D1VP_TURN, D1VP_LEVER_UP };
+enum { D1VP_OPEN, D1VP_HIT, D1VP_DEAD };
 enum { D1VP_NOT, D1VP_WAIT, D1VP_ON, D1VP_BOTH, D1VP_SPENT };
 // The first of grenade and melee waits this long for the other: together they are the super, and neither is thrown away for it. A tap that
 // ends sooner counts when it ends. (Ours, not the game's: what it forgives itself isn't known.)
-enum { D1VP_SUPER_MS = 100 };
+enum { D1VP_SUPER_MS = 150 };
 
 static inline PadState d1vp_rest(void) { return (PadState){0, 0x80, 0x80, 0x80, 0x80, 0, 0}; }
 static inline void d1vp_reset(D1VrPad* p) { memset(p, 0, sizeof *p); p->wait = 1; }
@@ -81,16 +85,16 @@ static inline u8 d1vp_trigger(float v) {
 static inline u8 d1vp_grip(u8 was, float v) { return v >= (was ? 0.4f : 0.6f); }  // more than a hand that just holds it
 static inline u8 d1vp_owner(u8 was, int down, int layer) { return !down ? D1VP_FREE : was ? was : layer ? D1VP_CHORD : D1VP_OWN; }
 
-// The turning stick in the second layout. A push up or down is one that comes from the middle, goes far and stays clear of the sides: a
+// The turning stick in the second layout. A push up is one that comes from the middle, goes far and stays clear of the sides: a
 // turn never becomes one, however the thumb slides, before the stick was back in the middle. While it is one, nothing turns.
 static inline void d1vp_lever(D1VrPad* p, float x, float y, int clicked) {
     if (fabsf(x) < 0.35f && fabsf(y) < 0.35f) p->lever = D1VP_MID;
     else if (p->lever == D1VP_MID && (clicked || fabsf(x) > 0.42f)) p->lever = D1VP_TURN;
-    else if (p->lever == D1VP_MID && fabsf(y) >= 0.75f) p->lever = y > 0 ? D1VP_LEVER_UP : D1VP_LEVER_DOWN;
-    else if ((p->lever == D1VP_LEVER_UP && y < 0.5f) || (p->lever == D1VP_LEVER_DOWN && y > -0.5f)) p->lever = D1VP_TURN;
+    else if (p->lever == D1VP_MID && y >= 0.75f) p->lever = D1VP_LEVER_UP;
+    else if (p->lever == D1VP_LEVER_UP && y < 0.5f) p->lever = D1VP_TURN;
 }
-// Grenade (0) and melee (1), as L1 and R1. Both within SUPER_MS: both are pressed in the same moment. One after the other: never both at
-// once, or the game would take that for the super: the first one's press ends when the second's begins.
+// Grenade (0) and melee (1), as L1 and R1. Both within SUPER_MS: both are pressed in the same moment. Later, with the first still held: both
+// are pressed from there on, as on a pad, and the game takes that for the super. Taps, one after the other: never both at once.
 static inline u32 d1vp_acts(D1VrPad* p, const int on[2], u64 now) {
     for (int i = 0; i < 2; i++) {
         if (on[i]) {
@@ -100,21 +104,17 @@ static inline u32 d1vp_acts(D1VrPad* p, const int on[2], u64 now) {
         if (p->act[i] == D1VP_WAIT) {  // a tap
             p->from[i] = now > p->until[1 - i] ? now : p->until[1 - i];
             p->until[i] = p->from[i] + D1VP_PULSE_MS;
-            if (p->act[1 - i] == D1VP_ON) p->act[1 - i] = D1VP_SPENT;
         }
         if (p->act[i] == D1VP_BOTH) p->act[1 - i] = D1VP_SPENT;
         p->act[i] = D1VP_NOT;
     }
-    if (p->act[0] == D1VP_WAIT && p->act[1] == D1VP_WAIT) {
+    if ((p->act[0] == D1VP_WAIT || p->act[0] == D1VP_ON) && (p->act[1] == D1VP_WAIT || p->act[1] == D1VP_ON)) {
         p->act[0] = p->act[1] = D1VP_BOTH;
         p->both_until = now + D1VP_PULSE_MS;
         p->until[0] = p->until[1] = 0;
     }
     for (int i = 0; i < 2; i++)
-        if (p->act[i] == D1VP_WAIT && now - p->act_at[i] >= D1VP_SUPER_MS && now >= p->until[1 - i]) {
-            p->act[i] = D1VP_ON;
-            if (p->act[1 - i] == D1VP_ON) p->act[1 - i] = D1VP_SPENT;
-        }
+        if (p->act[i] == D1VP_WAIT && now - p->act_at[i] >= D1VP_SUPER_MS && now >= p->until[1 - i]) p->act[i] = D1VP_ON;
     if (p->act[0] == D1VP_BOTH || now < p->both_until) return D1VP_L1 | D1VP_R1;
     u32 out = 0;
     for (int i = 0; i < 2; i++)
@@ -140,16 +140,16 @@ static inline int d1vp_step(D1VrPad* p, const D1VrControls* in, u64 now, PadStat
         if (h.hands) p->act[0] = h.l2 >= 0.3f ? D1VP_SPENT : D1VP_NOT, p->act[1] = D1VP_NOT, p->lever = D1VP_TURN;
         else p->stale = (u8)((h.l2 >= 0.1f) | p->grip[0] << 1 | p->grip[1] << 2);
         p->until[0] = p->until[1] = p->both_until = 0;
+        if (p->r3_at) p->click = D1VP_DEAD;
         p->hands = h.hands;
     }
     u32 acts = 0;
-    int up = 0;
+    int up = 0, tap = 0, on[2] = {0, 0};
     if (h.hands) {
         d1vp_lever(p, h.rx, h.ry, h.r3);
-        int on[2] = {h.l2 >= (p->act[0] ? 0.3f : 0.5f), p->lever == D1VP_LEVER_DOWN};
-        acts = d1vp_acts(p, on, now);
+        on[0] = h.l2 >= (p->act[0] ? 0.3f : 0.5f);
         up = p->lever == D1VP_LEVER_UP;
-        if (p->lever >= D1VP_LEVER_UP) h.rx = 0;
+        if (up) h.rx = 0;
         h.ry = h.l2 = 0;
         p->stale = 0;
     } else if (p->stale) {
@@ -164,6 +164,7 @@ static inline int d1vp_step(D1VrPad* p, const D1VrControls* in, u64 now, PadStat
     if (h.r3 && !p->r3_at) {
         p->r3_at = now;
         p->chorded = p->turned = p->spent = 0;
+        p->click = D1VP_OPEN;
     }
     int layer = h.r3 && !p->spent;
     p->x = d1vp_owner(p->x, h.x, layer);
@@ -182,8 +183,17 @@ static inline int d1vp_step(D1VrPad* p, const D1VrControls* in, u64 now, PadStat
         if (turning > 0.5f) p->turned = 1;
         if (!p->chorded && !p->turned && !p->spent && held >= D1VP_RECENTER_MS) p->spent = 1, recenter = 1;
     } else if (let_go) {
-        if (!p->chorded && !p->spent && held < D1VP_RECENTER_MS) p->r3_until = now + D1VP_PULSE_MS;
+        if (!p->chorded && !p->spent && held < D1VP_RECENTER_MS && p->click == D1VP_OPEN) {
+            if (h.hands) tap = 1;
+            else p->r3_until = now + D1VP_PULSE_MS;
+        }
         p->r3_at = 0;
+    }
+    if (h.hands) {
+        if (h.r3 && on[0] && p->act[0] != D1VP_SPENT && p->click == D1VP_OPEN && !p->chorded && !p->spent) p->click = D1VP_HIT, p->spent = 1;
+        on[1] = tap || (h.r3 && p->click == D1VP_HIT);
+        acts = d1vp_acts(p, on, now);
+        if (tap) on[1] = 0, acts = d1vp_acts(p, on, now);  // a click that is over
     }
 
     // The menu button, when it is let go: a long press is not for the game

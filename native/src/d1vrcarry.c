@@ -187,7 +187,7 @@ static void weapon_now(D1CarryGame* g, int play, u64 now) {
 static void layout_now(u64 now) {
     int foot = !d1_ui_over_world() && !d1_mouse_in_vehicle() && !d1_mouse_in_sword() && C.played_ms && now - C.played_ms < AWAY_AFTER;
     int on = foot && C.hands && C.read_ms && now - C.read_ms < UNREAD_AFTER;
-    if (on && !C.said_hands++) d1_log("[carry] the grips hold things now: grenade on the other hand's trigger, melee on the turning stick pushed down, both together the super");
+    if (on && !C.said_hands++) d1_log("[carry] the grips hold things now: grenade on the other hand's trigger, melee a click of the turning stick, both together the super");
     atomic_store_explicit(&g_layout, on, memory_order_relaxed);
     if (foot) atomic_store_explicit(&g_on_foot, on, memory_order_relaxed);
 }

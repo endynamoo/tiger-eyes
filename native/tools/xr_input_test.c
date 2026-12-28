@@ -816,10 +816,11 @@ static void test_hands_layout(void) {
     char name[D1_XRIN_NAME];
     for (int left = 0; left < 2; left++) {
         const char *grenade = left ? TRIGGER_R : TRIGGER_L, *lever = left ? STICK_L : STICK_R, *fire = left ? TRIGGER_L : TRIGGER_R, *click = left ? CLICK_L : CLICK_R;
-        const char *shows[4] = {left ? "RT" : "LT", left ? "LSv" : "RSv", left ? "LS^" : "RS^", left ? "RG" : "LG"};
+        const char *walk = left ? STICK_R : STICK_L, *own_x = left ? KEY_A : KEY_X, *own_y = left ? KEY_B : KEY_Y;
+        const char *shows[4] = {left ? "RT" : "LT", left ? "LS!" : "RS!", left ? "LS^" : "RS^", left ? "RG" : "LG"};
         play(left);
         assert(d1_vr_carry_layout(0) && said("the grips hold things now"));
-        // what the prompts show: the super is a trigger and a stick pushed down
+        // what the prompts show: the super is a trigger and a stick's click
         assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[0]) && d1_xrin_shows(D1VP_R1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[1]));
         assert(d1_xrin_shows(D1VP_L2, D1_XRIN_TOUCH, name) && !strcmp(name, shows[2]) && d1_xrin_shows(D1VP_L1, D1_XRIN_INDEX, name) && !strcmp(name, shows[0]));
         assert(d1_xrin_shows(D1_XRIN_RSTICK, D1_XRIN_TOUCH, name) && !strcmp(name, left ? "LS" : "RS"));
@@ -832,70 +833,83 @@ static void test_hands_layout(void) {
         // a tap counts at once when it ends, and long enough for the game to see it
         look_out(); press(grenade); for_ms(33); release(grenade); for_ms(400);
         assert(g_all == D1VP_L1 && g_first[0] <= 44 && g_ends[0] - g_first[0] >= 80 && g_ends[0] < 160);
-        look_out(); fake_push(lever, 0.1f, -1); for_ms(33); fake_push(lever, 0, 0); for_ms(400);
-        assert(g_all == D1VP_R1 && g_first[1] <= 44 && g_ends[1] - g_first[1] >= 80 && !g_turned);
-        // the super, whichever is first: both in one moment, neither before; and nothing is left of it when one is let go first
-        for (int melee_first = 0; melee_first < 2; melee_first++)
-            for (int apart = 0; apart <= 88; apart += 22) {
-                look_out();
-                if (melee_first) fake_push(lever, 0, -1); else press(grenade);
-                for_ms(apart);
-                if (melee_first) press(grenade); else fake_push(lever, 0, -1);
-                for_ms(200);
-                assert(g_super >= 0 && g_super == g_first[0] && g_super == g_first[1] && g_super <= apart + 11);
-                if (apart & 2) release(grenade); else fake_push(lever, 0, 0);
-                for_ms(22);
-                look_out(); for_ms(200);
-                assert(!g_all);
-                release(grenade); fake_push(lever, 0, 0); for_ms(200);
-                look_out(); press(grenade); for_ms(200); release(grenade); for_ms(200);
-                assert(g_all == D1VP_L1);  // and the next one is a grenade again
-            }
-        // one after the other is one after the other: never both at once
-        for (int melee_first = 0; melee_first < 2; melee_first++)
-            for (int hold = 22; hold < 400; hold += 33) {
-                look_out();
-                if (melee_first) fake_push(lever, 0, -1); else press(grenade);
-                for_ms(hold);
-                if (hold < D1VP_SUPER_MS) { fake_push(lever, 0, 0); release(grenade); for_ms(11); }  // (a tap; else still held)
-                if (melee_first) press(grenade); else fake_push(lever, 0, -1);
-                for_ms(300);
-                assert(g_all == (D1VP_L1 | D1VP_R1) && g_super < 0 && g_first[melee_first] < g_first[!melee_first] && g_ends[melee_first] - g_first[melee_first] >= 80);
-                fake_push(lever, 0, 0); release(grenade); for_ms(300);
-            }
-        // two taps, the first one held on: the same
-        look_out(); press(grenade); for_ms(300); fake_push(lever, 0, -1); for_ms(33); fake_push(lever, 0, 0); for_ms(300); release(grenade); for_ms(200);
-        assert(g_super < 0 && g_all == (D1VP_L1 | D1VP_R1));
-        // taps as fast as they come: each is seen, one after the other
+        // the melee: a click, when it is let go; never R3 as well
+        for (int hold = 22; hold < 700; hold += 99) {
+            look_out(); press(click); for_ms(hold); assert(!g_all);
+            release(click); for_ms(400);
+            assert(g_all == D1VP_R1 && g_first[1] <= hold + 11 && g_ends[1] - g_first[1] >= 80 && g_ends[1] - g_first[1] < 130);
+        }
+        look_out();  // walking, and with a thumb that turns as it clicks
+        fake_push(walk, 0, 1); for_ms(55); press(click); fake_push(lever, 0.7f, 0); for_ms(300); release(click); for_ms(200); fake_push(lever, 0, 0); fake_push(walk, 0, 0); for_ms(100);
+        assert(g_all == D1VP_R1 && g_turned);
+        // the super with the grenade first: both in one moment, neither before
+        for (int apart = 0; apart <= 600; apart += 22) {
+            look_out(); press(grenade); for_ms(apart);
+            press(click); for_ms(200);
+            assert(g_super >= 0 && g_super == g_first[1] && g_super <= apart + 11 && g_all == (D1VP_L1 | D1VP_R1));
+            if (apart < D1VP_SUPER_MS - 11) assert(g_first[0] == g_super);
+            else if (apart > D1VP_SUPER_MS + 11) assert(g_first[0] <= D1VP_SUPER_MS + 11);  // the grenade is out, and both are held: as on a pad
+            assert(pad().buttons == (D1VP_L1 | D1VP_R1));
+            if (apart & 2) release(grenade); else release(click);  // nothing is left of it when one is let go first
+            for_ms(22); look_out(); for_ms(200); assert(!g_all);
+            release(grenade); release(click); for_ms(300); assert(!g_all);
+        }
+        // and with the click first: however long that lasts already
+        for (int apart = 11; apart <= 600; apart += 33) {
+            look_out(); press(click); for_ms(apart); assert(!g_all);
+            press(grenade); for_ms(33);
+            assert(g_super >= 0 && g_super == g_first[0] && g_super == g_first[1] && g_super <= apart + 11);
+            release(click); release(grenade); for_ms(300);
+            assert(g_all == (D1VP_L1 | D1VP_R1) && g_ends[0] == g_ends[1] && g_ends[0] - g_super >= 80);  // short, but the game sees it
+            look_out(); press(grenade); for_ms(200); release(grenade); for_ms(200);
+            assert(g_all == D1VP_L1);  // and the next one is a grenade again
+        }
+        // taps as fast as they come: each is seen, one after the other, and no super
         look_out();
-        press(grenade); for_ms(22); release(grenade); for_ms(11); fake_push(lever, 0, -1); for_ms(22); fake_push(lever, 0, 0); for_ms(11);
+        press(grenade); for_ms(22); release(grenade); for_ms(11); press(click); for_ms(22); release(click); for_ms(11);
         press(grenade); for_ms(300); release(grenade); for_ms(200);
         assert(g_super < 0 && g_all == (D1VP_L1 | D1VP_R1) && g_first[1] > g_first[0] + 80 && g_ends[1] - g_first[1] >= 80 && g_ends[0] > 300);
+        // what is under the click stays there, and is no melee: Ghost, R3, an emote, the recentre
+        look_out(); press(click); for_ms(100); press(own_x); for_ms(100); assert(pad().buttons == D1VP_TOUCHPAD); release(click); for_ms(50); release(own_x); for_ms(300);
+        assert(g_all == D1VP_TOUCHPAD);
+        look_out(); press(click); for_ms(100); press(own_y); for_ms(100); assert(pad().buttons == D1VP_R3); release(own_y); release(click); for_ms(300);
+        assert(g_all == D1VP_R3);
+        look_out(); press(click); for_ms(50); fake_push(walk, 0, 1); for_ms(300); fake_push(walk, 0, 0); for_ms(100); release(click); for_ms(300);
+        assert(g_all == D1VP_UP);
+        // a chord that has begun makes no super of the grenade; and after a super the click still held is neither chord nor recentre
+        look_out(); press(click); for_ms(100); press(own_x); for_ms(100); press(grenade); for_ms(300);
+        assert(g_super < 0 && pad().buttons == (D1VP_TOUCHPAD | D1VP_L1)); release(grenade); release(own_x); release(click); for_ms(300); assert(!(g_all & D1VP_R1));
+        look_out(); press(click); press(grenade); for_ms(300); release(grenade); for_ms(200); press(own_x); for_ms(1000);
+        assert(g_super >= 0 && !(g_all & D1VP_TOUCHPAD) && pad().buttons == D1VP_SQUARE); release(own_x); release(click); for_ms(300);
+        look_out(); press(click);
+        int came = 0;
+        for (int t = 0; t < 1200; t += 11) came += frame(), g_all |= pad().buttons;
+        release(click); for_ms(300); assert(came == 1 && !g_all);
         // the gun raised to the eye aims, and throws nothing
         XrPosef rest = K.at[!left];
         look_out(); K.at[!left].position = (XrVector3f){0, -0.09f, -0.3f}; for_ms(500);
         assert(g_all == D1VP_L2 && pad().l2 == 255);
         press(grenade); for_ms(200); assert(pad().buttons == (D1VP_L2 | D1VP_L1)); release(grenade);
         K.at[!left] = rest; for_ms(500); assert(!pad().buttons);
-        // the stick: a turn that slides down is a turn; a slanted push is a turn; from a turn there is no punch without the middle
-        look_out();
-        fake_push(lever, 1, 0); for_ms(55); fake_push(lever, 0.6f, -0.8f); for_ms(55); fake_push(lever, 0, -1); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
-        fake_push(lever, 0.6f, -0.8f); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
-        fake_push(lever, -0.5f, -0.86f); for_ms(200); fake_push(lever, 0, -0.9f); for_ms(100); fake_push(lever, 0, 0); for_ms(200);
-        fake_push(lever, 0, -0.6f); for_ms(300); fake_push(lever, 0, 0); for_ms(200);  // not far enough
+        // the stick pulled down does nothing, straight or slanted; and a turn that slides up doesn't aim
+        look_out(); fake_push(lever, 0, -1); for_ms(300); fake_push(lever, 0, 0); for_ms(100); assert(!g_all && !g_turned);
+        fake_push(lever, 0.6f, -0.8f); for_ms(100); fake_push(lever, 1, 0); for_ms(55); fake_push(lever, 0.6f, 0.8f); for_ms(55); fake_push(lever, 0, 1); for_ms(200);
+        fake_push(lever, 0, 0); for_ms(100); fake_push(lever, 0, 0.6f); for_ms(200); fake_push(lever, 0, 0); for_ms(100);  // (not far enough)
         assert(!g_all && g_turned);
-        look_out(); fake_push(lever, 0.4f, -0.9f); for_ms(200); fake_push(lever, 0.8f, -0.6f); for_ms(100);
-        assert(g_all == D1VP_R1 && !g_turned);  // a push down that slides doesn't turn while it is one
-        fake_push(lever, 0.9f, 0); for_ms(33); assert(g_turned); fake_push(lever, 0, 0); for_ms(200);
         // held up it aims, all the way, and lets go
         look_out(); fake_push(lever, 0, 0.9f); for_ms(100);
         assert(g_all == D1VP_L2 && pad().l2 == 255);
         press(fire); for_ms(33); assert(pad().r2 == 255 && pad().l2 == 255); release(fire);
         fake_push(lever, 0, 0.3f); for_ms(33); assert(!pad().l2 && !pad().buttons); fake_push(lever, 0, 0); for_ms(100);
-        // a click while the thumb pushes: only the click
-        look_out(); press(click); for_ms(55); fake_push(lever, 0, -1); for_ms(100); release(click); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
-        assert(!(g_all & D1VP_R1));
+        // a click while the thumb pushes up: only the click
+        look_out(); press(click); for_ms(55); fake_push(lever, 0, 1); for_ms(100); release(click); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
+        assert(g_all == D1VP_R1);
         // The first layout takes over in a menu: what is down stays without meaning until it is let go
+        for (int to_menu = 1; to_menu >= 0; to_menu--) {  // a click across the change is neither's
+            g_ui = to_menu ? D1_UI_MODE_NONE : D1_UI_MODE_CURSOR; after(33); press(click); after(55);
+            g_ui = to_menu ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; after(55); release(click);
+            for (int i = 0; i < 30; i++) assert(!after(11).buttons);
+        }
         look_out(); press(grenade); press(GRIP_L); press(GRIP_R); for_ms(300);
         assert(pad().buttons == D1VP_L1);
         g_ui = D1_UI_MODE_CURSOR;

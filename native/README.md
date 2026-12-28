@@ -503,15 +503,17 @@ Guardian's own eyes, the grips are for holding things, and these change (`D1_VR_
 |---|---|---|
 | grips | nothing | hold the gun with the second hand, draw a weapon, take a magazine (see below) |
 | left trigger | L1 | grenade |
-| right stick, pushed down | R1 | melee |
-| both of those within 0.1 s | L1 + R1 | super |
+| right stick click, short | R1 | melee, when it is let go |
+| both of those, in any order | L1 + R1 | super |
+| right stick click held + Y | R3 | highlight a player |
 | the gun raised to an eye, or the right stick held up | L2 | aim |
 | right stick, left and right | right stick | turn |
 
-- The first of grenade and melee waits a tenth of a second for the other, so that neither is thrown away for a super. A short tap
-  counts as soon as it ends. One after the other they are a grenade and a punch, never a super.
-- A push down or up starts in the middle of the stick and goes nearly straight. A turn doesn't become a punch, however the thumb slides,
-  before the stick was back in the middle.
+- A held grenade waits 0.15 s for the melee, so that it isn't thrown away for a super; a short pull counts as soon as it ends. When the click
+  comes later and the trigger is still held, it is the super all the same, as on a pad.
+- The stick click counts when it is let go, because until then it may be Ghost, an emote or the recentre, as in the first table. With the
+  grenade's trigger held it counts at once.
+- A push up starts in the middle of the stick and goes nearly straight, so a turn doesn't aim. Pulled down the stick does nothing.
 - What is held while the layout changes (a menu opens, you mount a Sparrow) does nothing until it is let go.
 - The first table counts everywhere with `D1_VR_LAYOUT=buttons`, with `D1_VR_AIM=head` or `D1_VR_CARRY=0`, and while the weapon can't be read
   from the game.

@@ -183,16 +183,16 @@ static void test_strings(void) {
     layout_screen = 1;  // the page with the pad's drawing: its labels name what the player really has
     assert(says("@P@0", "<A>") && says("@D", "<RS_+LS^>"));
     layout_screen = 0;
-    // the grips hold things: the grenade is the trigger, the melee the stick pushed down, the super both of them; in a menu as before
+    // the grips hold things: the grenade is the trigger, the melee the stick's click, the super both of them; in a menu as before
     hands = hands_on_foot = 1;
-    assert(says("@8 + @9", "<LT> + <RSv>") && says("Hold @7 to aim, @6 to fire", "Hold <RS^> to aim, <RT> to fire") && says("@B @@ @A @C @P@2 @Q@5", "<LS> <RS> <RS!> <LS!> <X> <RS_+X>"));
+    assert(says("@8 + @9", "<LT> + <RS!>") && says("Hold @7 to aim, @6 to fire", "Hold <RS^> to aim, <RT> to fire") && says("@B @@ @A @C @P@2 @Q@5", "<LS> <RS> <RS_+Y> <LS!> <X> <RS_+X>"));
     g_set.vr_icons = 2;
-    assert(says("@8 + @9", "<LT> + <RSv>"));
+    assert(says("@8 + @9", "<LT> + <RS!>"));
     g_set.vr_icons = hands = 0;
     menu_open = 1;
     assert(says("@8 @9 @7", "<LG> <RG> <LT>"));
     layout_screen = 1;  // but the page with the drawing tells what they are on foot
-    assert(says("@8 @9 @7", "<LT> <RSv> <RS^>"));
+    assert(says("@8 @9 @7", "<LT> <RS!> <RS^>"));
     menu_open = layout_screen = hands_on_foot = 0;
     assert(says("@8 + @9", "<LG> + <RG>"));
     g_set.vr_icons = 2;
