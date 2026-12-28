@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The headset's controllers as the game's pad (src/d1xrinput.c, src/d1vrpad.h), against a made-up OpenXR runtime: no headset,
+// controller or game needed. tools/xr_screen_test.c has the session around it.
+// What it can't show: how the layout feels, and what a real runtime does with a held menu button.
+#include <time.h>
+static long g_ms = 5000;  // the test's own clock
+static int test_clock(clockid_t id, struct timespec* t) { (void)id; t->tv_sec = g_ms / 1000; t->tv_nsec = g_ms % 1000 * 1000000; return 0; }
+#undef clock_gettime
+#define clock_gettime test_clock
+#include "../src/d1xrinput.c"
+#include "../src/d1vr.c"
+#undef clock_gettime
+#include <stdarg.h>
+
+#ifndef OPENXR_H_
+void d1_log(const char* fmt, ...) { (void)fmt; }
+int main(void) {
+    puts("xr_input_test: SKIPPED, no OpenXR headers (openxr/openxr.h) for this build");
+    return 0;
+}
+#else
+#include "xr_actions_fake.h"
+
+static char g_said[16384];
+void d1_log(const char* fmt, ...) {
+    size_t n = strlen(g_said);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_said + n, sizeof g_said - n, fmt, ap);
+    va_end(ap);
+}
+static int said(const char* s) { return strstr(g_said, s) != NULL; }
+static void env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+#define STICK_L FAKE_L "input/thumbstick"
+#define STICK_R FAKE_R "input/thumbstick"
+#define CLICK_L FAKE_L "input/thumbstick/click"
+#define CLICK_R FAKE_R "input/thumbstick/click"
+#define TRIGGER_L FAKE_L "input/trigger/value"
+#define TRIGGER_R FAKE_R "input/trigger/value"
+#define GRIP_L FAKE_L "input/squeeze/value"
+#define GRIP_R FAKE_R "input/squeeze/value"
+#define KEY_A FAKE_R "input/a/click"
+#define KEY_B FAKE_R "input/b/click"
+#define KEY_X FAKE_L "input/x/click"
+#define KEY_Y FAKE_L "input/y/click"
+#define KEY_MENU FAKE_L "input/menu/click"
+
+static const XrSession k_session = (XrSession)(uintptr_t)2;
+static u32 g_ever;  // every button of the pad seen so far
+static void begin(const char* holds) {  // a run up to the moment the player has the controllers in the hands
+    g_said[0] = 0;
+    memset(&in, 0, sizeof in);
+    hand_over(NULL, NULL, 0);
+    atomic_store(&g_xrin_rumble, 0);
+    const char* ext = NULL;
+    u32 n = d1_xrin_extensions(fake_actions, &ext);
+    assert(n == (u32)K.has_plus && (!n || !strcmp(ext, "XR_META_touch_controller_plus")));
+    d1_xrin_attach((XrInstance)(uintptr_t)1, k_session);
+    K.holds = holds;
+}
+static void fresh(void) { memset(&K, 0, sizeof K); begin(FAKE_TOUCH); }
+static int frame(void) {  // a headset frame, 90 a second
+    g_ms += 11;
+    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, 777);
+}
+static PadState pad(void) {
+    PadState p = {0};
+    int got = d1_xrin_get(&p);
+    assert(got);
+    g_ever |= p.buttons;
+    return p;
+}
+static PadState after(int ms) {  // as the game sees it then
+    for (int t = 0; t < ms; t += 11) assert(!frame());
+    return pad();
+}
+static int rests(PadState p) { return !p.buttons && p.lx == 128 && p.ly == 128 && p.rx == 128 && p.ry == 128 && !p.l2 && !p.r2; }
+static void press(const char* path) { fake_push(path, 1, 0); }
+static void release(const char* path) { fake_push(path, 0, 0); }
+
+static void test_buttons(void) {
+    static const struct { const char* part; u32 bit; } same[] = {
+        {KEY_A, D1VP_CROSS}, {KEY_B, D1VP_CIRCLE}, {KEY_X, D1VP_SQUARE}, {KEY_Y, D1VP_TRIANGLE}, {GRIP_L, D1VP_L1}, {GRIP_R, D1VP_R1}, {CLICK_L, D1VP_L3},
+        {TRIGGER_L, D1VP_L2}, {TRIGGER_R, D1VP_R2}};
+    fresh();
+    assert(said("controls ready: Oculus Touch, Valve Index, simple controller") && in.ok && !said("refused"));
+    assert(!frame() && rests(pad()) && said("the controllers are the game's") && said("right controller: " FAKE_TOUCH));
+    for (unsigned i = 0; i < sizeof same / sizeof *same; i++) {
+        press(same[i].part);
+        for (int n = 0; n < 200; n++) {  // for as long as it is held, and nothing else
+            PadState p = after(11);
+            assert(p.buttons == same[i].bit && p.lx == 128 && p.rx == 128 && p.l2 == (same[i].bit == D1VP_L2 ? 255 : 0) && p.r2 == (same[i].bit == D1VP_R2 ? 255 : 0));
+        }
+        release(same[i].part);
+        assert(rests(after(11)));
+    }
+    press(GRIP_L); press(GRIP_R);  // the super
+    assert(after(11).buttons == (D1VP_L1 | D1VP_R1));
+    release(GRIP_L); release(GRIP_R); after(11);
+    // a hand that holds the controller isn't squeezing it, and a tiring one hasn't let go
+    fake_push(GRIP_R, 0.5f, 0); assert(rests(after(11)));
+    fake_push(GRIP_R, 0.65f, 0); assert(after(11).buttons == D1VP_R1);
+    fake_push(GRIP_R, 0.5f, 0); assert(after(11).buttons == D1VP_R1);
+    fake_push(GRIP_R, 0.3f, 0); assert(rests(after(11)));
+    fake_push(TRIGGER_R, 0.03f, 0); assert(rests(after(11)));
+    fake_push(TRIGGER_R, 0.4f, 0);
+    PadState p = after(11);
+    assert(p.r2 > 60 && p.r2 < 128 && !p.buttons);
+}
+
+static void test_sticks(void) {
+    fresh();
+    static const struct { float x, y; int lx, ly; } way[] = {{0, 1, 128, 0}, {0, -1, 128, 255}, {1, 0, 255, 128}, {-1, 0, 0, 128}, {0.05f, -0.08f, 128, 128}, {0, 0.96f, 128, 0}};
+    for (unsigned i = 0; i < sizeof way / sizeof *way; i++)
+        for (int right = 0; right < 2; right++) {
+            fake_push(right ? STICK_R : STICK_L, way[i].x, way[i].y);
+            PadState p = after(11);
+            assert((right ? p.rx : p.lx) == way[i].lx && (right ? p.ry : p.ly) == way[i].ly && (right ? p.lx : p.rx) == 128 && (right ? p.ly : p.ry) == 128 && !p.buttons);
+            fake_push(right ? STICK_R : STICK_L, 0, 0);
+        }
+    int last = 128;
+    for (float x = 0; x <= 1; x += 0.02f) {  // no jump at the dead zone's edge, and never backwards
+        fake_push(STICK_L, x, 0);
+        int v = after(11).lx;
+        assert(v >= last && v - last < 8);
+        last = v;
+    }
+    assert(last == 255);
+    fake_push(STICK_L, NAN, 0);
+    assert(rests(after(11)));
+}
+
+static void test_stick_click(void) {
+    fresh();
+    after(11);
+    // short: R3, once it is known to be that
+    press(CLICK_R);
+    assert(rests(after(110)));
+    release(CLICK_R);
+    int seen = 0;
+    for (int n = 0; n < 30; n++) seen += after(11).buttons == D1VP_R3;
+    assert(seen * 11 >= 99 && seen * 11 <= 121 && rests(pad()));  // three of the game's looks
+    // held: the view, once, and no R3 before or after
+    int asked = 0;
+    press(CLICK_R);
+    for (int n = 0; n < 200; n++) {
+        int r = frame();
+        assert(rests(pad()) && (!r || n * 11 >= D1VP_RECENTER_MS - 11));
+        asked += r;
+    }
+    assert(asked == 1 && said("recentred") && K.buzz[1].given == 1);
+    release(CLICK_R);
+    assert(rests(after(11)) && rests(after(200)));
+    // a thumb that turns hard may press the stick in for long: no recentre, and a short one is R3 as on any pad
+    press(CLICK_R);
+    fake_push(STICK_R, 1, 0);
+    PadState p = after(2000);
+    assert(p.rx == 255 && !p.buttons);
+    release(CLICK_R);
+    assert(!after(11).buttons);
+    press(CLICK_R); after(100); release(CLICK_R);
+    p = after(11);
+    assert(p.buttons == D1VP_R3 && p.rx == 255);
+}
+
+static void test_chords(void) {
+    fresh();
+    after(11);
+    static const struct { float x, y; u32 bit; } way[] = {{0, 1, D1VP_UP}, {0, -1, D1VP_DOWN}, {-1, 0, D1VP_LEFT}, {1, 0, D1VP_RIGHT}, {0.75f, 0.6f, D1VP_RIGHT}};
+    for (unsigned i = 0; i < sizeof way / sizeof *way; i++)
+        for (int click_first_up = 0; click_first_up < 2; click_first_up++) {
+            press(CLICK_R);
+            after(250);
+            fake_push(STICK_L, way[i].x, way[i].y);
+            for (int n = 0; n < 150; n++) {  // held for longer than a recentre takes: only the d-pad
+                PadState p = after(11);
+                assert(p.buttons == way[i].bit && p.lx == 128 && p.ly == 128);
+            }
+            if (click_first_up) {
+                release(CLICK_R);
+                PadState p = after(300);
+                assert(p.buttons == way[i].bit && p.lx == 128 && p.ly == 128);  // doesn't start to walk
+                fake_push(STICK_L, 0, 0);
+            } else {
+                fake_push(STICK_L, 0, 0);
+                assert(rests(after(11)));
+                release(CLICK_R);
+            }
+            assert(rests(after(11)) && rests(after(300)));
+            fake_push(STICK_L, way[i].x, way[i].y);
+            PadState p = after(11);
+            assert(!p.buttons && (p.lx != 128 || p.ly != 128));  // and now it walks again
+            fake_push(STICK_L, 0, 0);
+            after(11);
+        }
+    // a flick is long enough for the game to see
+    press(CLICK_R); after(220);
+    fake_push(STICK_L, 0, 1); after(22);
+    fake_push(STICK_L, 0, 0);
+    int seen = 0;
+    for (int n = 0; n < 30; n++) seen += after(11).buttons == D1VP_UP;
+    assert(seen * 11 >= 66 && seen * 11 <= 110);
+    release(CLICK_R); after(300);
+
+    static const struct { const char* key; u32 own, chord; } with[] = {{KEY_X, D1VP_SQUARE, D1VP_TOUCHPAD}, {KEY_Y, D1VP_TRIANGLE, D1VP_R3}};
+    for (int i = 0; i < 2; i++) {
+        press(CLICK_R); after(33);
+        press(with[i].key);
+        for (int n = 0; n < 150; n++) assert(after(11).buttons == with[i].chord);
+        release(CLICK_R);  // first: the button still isn't the other one
+        assert(after(300).buttons == with[i].chord);
+        release(with[i].key);
+        assert(rests(after(11)) && rests(after(300)));
+        // the button was there first: it stays what it was
+        press(with[i].key); after(33);
+        press(CLICK_R);
+        assert(after(100).buttons == with[i].own);
+        release(CLICK_R);
+        assert(after(11).buttons == (with[i].own | D1VP_R3));
+        release(with[i].key);
+        after(300);
+    }
+    // quick ones, let go before the stick click could have meant a recentre: still no R3 afterwards
+    static const struct { const char* part; u32 bit; } quick[] = {{STICK_L, D1VP_RIGHT}, {KEY_X, D1VP_TOUCHPAD}};
+    for (int i = 0; i < 2; i++) {
+        press(CLICK_R); after(220);
+        press(quick[i].part);
+        assert(after(110).buttons == quick[i].bit);
+        release(quick[i].part); after(11);
+        release(CLICK_R);
+        for (int n = 0; n < 30; n++) assert(rests(after(11)));
+    }
+    // the rest of the controllers works on meanwhile
+    press(CLICK_R); press(TRIGGER_R); press(GRIP_L); press(KEY_A); press(CLICK_L);
+    assert(after(100).buttons == (D1VP_R2 | D1VP_L1 | D1VP_CROSS | D1VP_L3));
+    fake_all_up();
+    after(300);
+}
+
+// The turning thumb presses its stick in for a moment, just as the walking one strafes from left to right
+static void test_accident(void) {
+    fresh();
+    fake_push(STICK_L, -1, 0);
+    assert(after(200).lx == 0);
+    press(CLICK_R);
+    assert(after(33).lx == 0);  // walking on
+    fake_push(STICK_L, 0, 0); after(11);
+    fake_push(STICK_L, 1, 0);
+    assert(!after(33).buttons);
+    release(CLICK_R);
+    PadState p = after(11);
+    assert(p.lx == 255 && p.buttons == D1VP_R3);  // and at once again; no emote
+    p = after(500);
+    assert(p.lx == 255 && !p.buttons);
+}
+
+static void test_menu(void) {
+    fresh();
+    after(11);
+    press(KEY_MENU);
+    assert(rests(after(150)));
+    release(KEY_MENU);
+    int seen = 0;
+    for (int n = 0; n < 30; n++) seen += after(11).buttons == D1VP_OPTIONS;
+    assert(seen * 11 >= 99 && seen * 11 <= 121);
+    press(KEY_MENU);  // Virtual Desktop's own press: it lets go for the player after 1.2 s
+    assert(rests(after(1220)));
+    release(KEY_MENU);
+    assert(rests(after(11)) && rests(after(300)));
+}
+
+static void test_everything_reachable(void) {  // by the tests above, which count
+    assert(g_ever == (D1VP_L3 | D1VP_R3 | D1VP_OPTIONS | D1VP_UP | D1VP_RIGHT | D1VP_DOWN | D1VP_LEFT | D1VP_L2 | D1VP_R2 | D1VP_L1 | D1VP_R1 | D1VP_TRIANGLE |
+                      D1VP_CIRCLE | D1VP_CROSS | D1VP_SQUARE | D1VP_TOUCHPAD));
+}
+
+static unsigned g_seed;
+static int rnd(int n) { g_seed = g_seed * 1103515245u + 12345u; return (int)(g_seed >> 16) % n; }
+// Two hands that press anything at any time. Whatever they do, one press never is two buttons, and nothing stays down.
+static void test_any_order(void) {
+    static const char* const key[] = {KEY_X, KEY_Y, KEY_A, KEY_B, KEY_MENU, CLICK_L, CLICK_R};
+    g_seed = 99;
+    int chords = 0, own = 0;
+    for (int run = 0; run < 400; run++) {
+        fresh();
+        after(11);
+        int down[7] = {0};
+        u32 x = 0, y = 0, was = 0;
+        for (int n = 0; n < 200; n++) {
+            int k = rnd(12);
+            if (k < 7) { down[k] = !down[k]; fake_push(key[k], (float)down[k], 0); }
+            else if (k == 7) fake_push(STICK_L, 0, 0);
+            else if (k < 10) fake_push(STICK_L, (float)(rnd(3) - 1), (float)(rnd(3) - 1));
+            int look = 1 + rnd(12);
+            for (int i = 0; i < look; i++) {
+                frame();
+                PadState p = pad();
+                u32 dir = p.buttons & (D1VP_UP | D1VP_DOWN | D1VP_LEFT | D1VP_RIGHT);
+                assert(!(dir & (dir - 1)));
+                if (p.lx != 128 || p.ly != 128) assert(!dir || dir == was);  // the last of a flick, at most
+                was = dir;
+                x = down[0] ? x | (p.buttons & (D1VP_SQUARE | D1VP_TOUCHPAD)) : 0;
+                y = down[1] ? y | (p.buttons & D1VP_TRIANGLE) : 0;
+                assert(x != (D1VP_SQUARE | D1VP_TOUCHPAD) && (down[0] || !(p.buttons & (D1VP_SQUARE | D1VP_TOUCHPAD))) && (down[1] || !(p.buttons & D1VP_TRIANGLE)));
+                chords += x == D1VP_TOUCHPAD || dir;
+                own += x == D1VP_SQUARE;
+                assert(!(p.buttons & D1VP_CROSS) == !down[2] && !(p.buttons & D1VP_CIRCLE) == !down[3] && !(p.buttons & D1VP_L3) == !down[5]);
+            }
+        }
+        fake_all_up();
+        frame();
+        for (int i = 0; i < 12; i++) frame();
+        assert(rests(pad()));
+    }
+    assert(chords > 1000 && own > 1000);
+}
+
+static void test_focus(void) {
+    fresh();
+    after(11);
+    press(TRIGGER_R); press(KEY_A); fake_push(STICK_L, 0, 1);
+    PadState p = after(11);
+    assert(p.r2 == 255 && p.buttons == (D1VP_R2 | D1VP_CROSS) && p.ly == 0);
+    K.sync = XR_SESSION_NOT_FOCUSED;  // the headset's own menu
+    int syncs = K.syncs;
+    assert(!frame() && K.syncs == syncs + 1 && !d1_xrin_get(&p) && said("the headset's menu has them"));
+    K.sync = XR_SUCCESS;  // closed with the trigger, which is still down: no shot
+    p = after(300);
+    assert(!p.buttons && !p.r2 && p.ly == 0);
+    release(KEY_A);
+    assert(!after(100).r2);
+    release(TRIGGER_R); after(11);
+    press(TRIGGER_R);
+    assert(after(11).r2 == 255);
+    // a menu press the headset's menu cut off is not one
+    release(TRIGGER_R); fake_push(STICK_L, 0, 0); after(11);
+    press(KEY_MENU); press(CLICK_R); after(100);
+    K.sync = XR_SESSION_NOT_FOCUSED; frame();
+    fake_all_up();
+    K.sync = XR_SUCCESS;
+    assert(rests(after(11)) && rests(after(900)));
+    K.sync = XR_ERROR_RUNTIME_FAILURE;
+    frame(); frame();
+    assert(!d1_xrin_get(&p) && said("xrSyncActions failed"));
+    K.sync = XR_SUCCESS;
+    // the headset's thread is stuck: nothing stays down
+    after(11);
+    press(TRIGGER_R);
+    assert(after(11).r2 == 255);
+    g_ms += 400; assert(d1_xrin_get(&p));
+    g_ms += 200; assert(!d1_xrin_get(&p));
+    assert(!frame() && d1_xrin_get(&p));
+    d1_xrin_stop();
+    assert(!d1_xrin_get(&p) && !frame() && !d1_xrin_get(&p));
+}
+
+static void test_beside_a_pad(void) {
+    PadState s = {D1VP_CROSS, 128, 40, 140, 128, 200, 0}, v = {D1VP_L1, 255, 100, 90, 128, 90, 255};
+    d1vp_mix(&s, &v);
+    assert(s.buttons == (D1VP_CROSS | D1VP_L1) && s.lx == 255 && s.ly == 40 && s.rx == 90 && s.ry == 128 && s.l2 == 200 && s.r2 == 255);
+    PadState before = s, rest = d1vp_rest();
+    d1vp_mix(&s, &rest);
+    assert(!memcmp(&s, &before, sizeof s));  // controllers on the table change nothing
+    assert(!d1vp_held(&rest) && d1vp_held(&s));
+    PadState a_little = rest;
+    a_little.lx = 170;
+    assert(!d1vp_held(&a_little));
+}
+
+static void test_rumble(void) {
+    fresh();
+    after(500);
+    assert(!K.buzz[0].given && !K.buzz[1].given && !K.buzz[0].stopped && !K.buzz[1].stopped);
+    d1_xrin_rumble(255, 0);
+    after(11);
+    assert(K.buzz[1].given == 1 && K.buzz[1].strength == 1 && K.buzz[0].given == 1 && K.buzz[0].strength == 0.5f && said("first vibration"));
+    after(990);  // goes on without a gap, and without a call at every frame
+    assert(K.buzz[1].given >= 990 / 120 && K.buzz[1].given <= 990 / 60 + 1 && K.buzz[1].lasts > 60 * 1000000 && K.buzz[1].lasts <= 200 * 1000000);
+    d1_xrin_rumble(0, 0);
+    after(11);
+    assert(K.buzz[0].stopped == 1 && K.buzz[1].stopped == 1);
+    int n = K.buzz[1].given;
+    after(500);
+    assert(K.buzz[1].given == n && K.buzz[1].stopped == 1);
+    d1_xrin_rumble(0, 255);  // the small motor: the gun's hand only
+    after(11);
+    assert(K.buzz[1].strength > 0.5f && K.buzz[1].strength < 0.7f && !K.buzz[0].strength);
+    d1_xrin_rumble(3, 3);
+    after(11);
+    assert(!K.buzz[1].strength);
+    d1_xrin_rumble(255, 255);
+    K.sync = XR_SESSION_NOT_FOCUSED;
+    n = K.buzz[1].given;
+    frame(); frame();
+    assert(K.buzz[1].given == n);
+    env("D1_VR_RUMBLE", "0");
+    fresh();
+    d1_xrin_rumble(255, 255);
+    after(200);
+    assert(!K.buzz[0].given && !K.buzz[1].given);
+    env("D1_VR_RUMBLE", "");
+}
+
+static void test_kinds(void) {
+    memset(&K, 0, sizeof K);
+    K.has_plus = 1;
+    begin(FAKE_PLUS);
+    assert(said("Oculus Touch, Touch Plus, Valve Index, simple controller"));
+    after(11);
+    press(KEY_X); assert(after(11).buttons == D1VP_SQUARE);
+
+    memset(&K, 0, sizeof K);
+    begin(FAKE_INDEX);
+    after(11);
+    static const struct { const char* part; u32 bit; } index[] = {{FAKE_L "input/a/click", D1VP_SQUARE}, {FAKE_L "input/b/click", D1VP_TRIANGLE}, {FAKE_R "input/a/click", D1VP_CROSS},
+        {FAKE_R "input/b/click", D1VP_CIRCLE}, {FAKE_L "input/squeeze/force", D1VP_L1}, {FAKE_R "input/squeeze/force", D1VP_R1}, {FAKE_L "input/squeeze/value", 0}};
+    for (unsigned i = 0; i < sizeof index / sizeof *index; i++) {
+        press(index[i].part);
+        assert(after(11).buttons == index[i].bit);
+        release(index[i].part);
+    }
+    press(FAKE_L "input/trackpad/force"); after(100); release(FAKE_L "input/trackpad/force");
+    assert(after(11).buttons == D1VP_OPTIONS);
+
+    memset(&K, 0, sizeof K);
+    begin(FAKE_SIMPLE);
+    after(11);
+    press(FAKE_R "input/select/click"); assert(after(11).buttons == D1VP_CROSS); release(FAKE_R "input/select/click");
+    press(FAKE_L "input/select/click"); assert(after(11).buttons == D1VP_CIRCLE); release(FAKE_L "input/select/click");
+    press(FAKE_R "input/menu/click"); assert(after(11).buttons == D1VP_SQUARE); release(FAKE_R "input/menu/click");
+
+    // one controller asleep: the other works; both: as if there were none
+    PadState p;
+    fresh();
+    K.off[0] = 1;
+    press(KEY_A); press(KEY_X); after(11); release(KEY_A); after(11); press(KEY_A);
+    assert(after(11).buttons == D1VP_CROSS && said("left controller: none") == 0);
+    K.off[1] = 1;
+    frame();
+    assert(!d1_xrin_get(&p));
+    K.off[0] = 0;
+    frame();
+    assert(d1_xrin_get(&p));
+}
+
+static void test_hands(void) {
+    D1VrHands h;
+    fresh();
+    assert(!d1_xrin_hands(&h));
+    K.at[0] = (XrPosef){{0, 0, 0, 1}, {-0.3f, 1, -0.2f}};
+    K.at[1] = (XrPosef){{0, 0.6f, 0, 0.8f}, {0.3f, 1.1f, -0.4f}};
+    fake_push(GRIP_L, 0.3f, 0); fake_push(TRIGGER_R, 0.7f, 0);
+    after(11);
+    assert(d1_xrin_hands(&h) && h.gun == 1 && h.time == 777 && K.located_in == (XrSpace)(uintptr_t)3);
+    for (int i = 0; i < 2; i++) assert(h.hand[i].placed && h.hand[i].seen && h.hand[i].grip.pos[0] == (i ? 0.3f : -0.3f));
+    assert(h.hand[1].grip.q[1] == 0.6f && h.hand[1].grip.q[3] == 0.8f && fabsf(h.hand[1].aim.pos[2] + 0.45f) < 1e-6f && h.hand[1].aim.pos[1] == 1.1f);
+    assert(h.hand[0].squeeze == 0.3f && h.hand[0].trigger == 0 && h.hand[1].squeeze == 0 && h.hand[1].trigger == 0.7f);
+    K.guessed[0] = 1;                   // behind the back
+    K.at[1].orientation.w = 0;          // nowhere
+    after(11);
+    assert(d1_xrin_hands(&h) && h.hand[0].placed && !h.hand[0].seen && !h.hand[1].placed && !h.hand[1].seen && h.hand[1].trigger == 0.7f);
+    K.sync = XR_SESSION_NOT_FOCUSED;
+    frame();
+    assert(!d1_xrin_hands(&h));
+    memset(&K, 0, sizeof K);
+    K.no_spaces = 1;
+    begin(FAKE_TOUCH);
+    after(11);
+    press(KEY_A);
+    assert(after(11).buttons == D1VP_CROSS && d1_xrin_hands(&h) && !h.hand[0].placed && !h.hand[1].placed);
+}
+
+// Everything the other way round: what a left-handed player does with a part is what a right-handed one does with the other hand's
+static void test_left_handed(void) {
+    static const struct { const char* part; u32 bit; } touch[] = {{KEY_X, D1VP_CROSS}, {KEY_Y, D1VP_CIRCLE}, {KEY_A, D1VP_SQUARE}, {KEY_B, D1VP_TRIANGLE}, {GRIP_R, D1VP_L1},
+        {GRIP_L, D1VP_R1}, {CLICK_R, D1VP_L3}, {TRIGGER_R, D1VP_L2}, {TRIGGER_L, D1VP_R2}};
+    env("D1_VR_HAND", "left");
+    fresh();
+    assert(said("Oculus Touch, Valve Index, simple controller; the gun is in the left hand"));
+    after(11);
+    for (unsigned i = 0; i < sizeof touch / sizeof *touch; i++) {
+        press(touch[i].part);
+        assert(after(11).buttons == touch[i].bit);
+        release(touch[i].part);
+        assert(rests(after(11)));
+    }
+    fake_push(STICK_R, 0, 1); assert(after(11).ly == 0); fake_push(STICK_R, 0, 0);
+    fake_push(STICK_L, 1, 0); assert(after(11).rx == 255); fake_push(STICK_L, 0, 0);
+    press(CLICK_L); after(250); fake_push(STICK_R, 0, 1);
+    assert(after(11).buttons == D1VP_UP);
+    fake_all_up(); after(300);
+    press(KEY_MENU); after(100); release(KEY_MENU);  // Touch has it on the left only
+    assert(after(11).buttons == D1VP_OPTIONS);
+    d1_xrin_rumble(255, 0);
+    after(11);
+    assert(K.buzz[0].strength == 1 && K.buzz[1].strength == 0.5f);
+    K.at[0] = (XrPosef){{0, 0, 0, 1}, {-0.3f, 1, -0.2f}};
+    fake_push(TRIGGER_L, 0.7f, 0);
+    after(11);
+    D1VrHands h;
+    assert(d1_xrin_hands(&h) && h.gun == 0 && h.hand[0].placed && h.hand[0].grip.pos[0] == -0.3f && h.hand[0].trigger == 0.7f && !h.hand[1].trigger);
+    memset(&K, 0, sizeof K);
+    begin(FAKE_INDEX);
+    after(11);
+    press(FAKE_L "input/a/click"); assert(after(11).buttons == D1VP_CROSS); release(FAKE_L "input/a/click");
+    press(FAKE_R "input/trackpad/force"); after(100); release(FAKE_R "input/trackpad/force");
+    assert(after(11).buttons == D1VP_OPTIONS);
+    memset(&K, 0, sizeof K);
+    begin(FAKE_SIMPLE);
+    after(11);
+    press(FAKE_L "input/select/click"); assert(after(11).buttons == D1VP_CROSS); release(FAKE_L "input/select/click");
+    env("D1_VR_HAND", "both");
+    fresh();
+    assert(said("neither left nor right") && !in.left);
+    env("D1_VR_HAND", "");
+}
+
+static void test_without(void) {
+    PadState p;
+    memset(&K, 0, sizeof K);
+    K.no_actions = 1;
+    begin(FAKE_TOUCH);
+    assert(!in.ok && said("the runtime has no xrStringToPath") && !frame() && !d1_xrin_get(&p));
+    memset(&K, 0, sizeof K);
+    K.refuse_all = 1;
+    begin(FAKE_TOUCH);
+    assert(!in.ok && said("took none of the layouts") && !K.attached && !frame() && !d1_xrin_get(&p));
+    memset(&K, 0, sizeof K);
+    K.refuse = FAKE_INDEX;
+    begin(FAKE_TOUCH);
+    assert(in.ok && said("refused Valve Index") && said("controls ready: Oculus Touch, simple controller"));
+    memset(&K, 0, sizeof K);
+    env("D1_VR_INPUT", "0");
+    begin(FAKE_TOUCH);
+    assert(!in.ok && !K.set && !K.attached && said("D1_VR_INPUT=0") && !frame() && !K.syncs && !d1_xrin_get(&p));
+    env("D1_VR_INPUT", "");
+    d1_xrin_rumble(255, 255);  // the game's own, with nobody to feel it
+    d1_xrin_stop();
+}
+
+int main(void) {
+    test_buttons();
+    test_sticks();
+    test_stick_click();
+    test_chords();
+    test_accident();
+    test_menu();
+    test_everything_reachable();
+    test_any_order();
+    test_focus();
+    test_beside_a_pad();
+    test_rumble();
+    test_kinds();
+    test_hands();
+    test_left_handed();
+    test_without();
+    puts("xr_input_test: ok");
+    return 0;
+}
+#endif

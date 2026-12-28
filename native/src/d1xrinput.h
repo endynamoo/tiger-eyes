@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: the headset's two controllers, for D1_VR=1 and 2 (d1xrinput.c). They play the game's own pad (d1vrpad.h has the
+// layout), beside a real one, the keyboard and the mouse. Every call is safe with VR off and in a build without the OpenXR
+// headers.
+#pragma once
+#include "d1.h"
+#include "d1vr.h"
+
+// Any thread; the last headset frame's. 1: a controller is on, and they are ours.
+int d1_xrin_get(PadState* out);              // what they press, as the game's pad
+int d1_xrin_hands(D1VrHands* out);           // where the hands are: for everything that is done by a motion
+void d1_xrin_rumble(u8 large, u8 small);     // the game's vibration, until the next call
+
+#if defined(__has_include)
+#if __has_include(<openxr/openxr.h>)
+#ifndef XR_NO_PROTOTYPES
+#define XR_NO_PROTOTYPES
+#endif
+#include <openxr/openxr.h>
+// For d1xr.c, the session's owner.
+// Before xrCreateInstance: puts the extensions the controllers want and the runtime has into ext, and returns how many (0 or 1).
+u32 d1_xrin_extensions(PFN_xrGetInstanceProcAddr get, const char** ext);
+void d1_xrin_attach(XrInstance inst, XrSession session);  // once, before the first headset frame, without d1vk_lock()
+// Each headset frame, on its thread; space and time: what the hands are to be located in, and for. 1: the player asks for a recentre.
+int d1_xrin_frame(XrSession session, XrSpace space, XrTime time);
+void d1_xrin_stop(void);                                  // before the session goes
+#endif
+#endif

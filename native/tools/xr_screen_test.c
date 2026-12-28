@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The headset's side of VR (src/d1xr.c, with src/d1vr.c for stereo) against a made-up OpenXR runtime and Vulkan: no headset,
-// GPU or game needed.
+// GPU or game needed. The controllers have tools/xr_input_test.c; here is only how the session uses them.
 // What it can't show: how a real runtime behaves, or what the picture looks like.
 #define dlopen test_dlopen  // Windows: src/win32.c has the real ones
 #define dlsym test_dlsym
 #include "../src/d1xr.c"
+#include "../src/d1xrinput.c"
 #include "../src/d1vr.c"
 #include <stdarg.h>
 #include <stdio.h>
@@ -41,6 +42,8 @@ static int holds_lock(void) {
     pthread_mutex_unlock(&g_lock);
     return 0;
 }
+#define FAKE_CALL() assert(!holds_lock())  // the runtime has locks of its own: whoever has ours doesn't call it
+#include "xr_actions_fake.h"
 static PFN_vkQueueSubmit g_submit;  // the runtime's, when it asked for one (F.asks)
 static int g_submits;
 static VkResult VKAPI_CALL f_submit(VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) {
@@ -130,17 +133,20 @@ static struct {
     XrSwapchainCreateInfo chain;
     XrSessionState events[8];
     int nev, begun, ended, frames, layers;
+    int space_moved;    // the player recentred in the headset's own menu
     XrCompositionLayerQuad quad;
     XrCompositionLayerProjectionView view[2];
     int stereo;         // the last frame's layer was a pair
     XrTime asked;       // of xrLocateViews
     int untracked;
     float head;         // the head's x
+    float yaw;          // and where it faces, to the left
 } F;
 static int released(void) { return F.released[0] + F.released[1] + F.released[2] + F.released[3]; }
 static int acquired(void) { return F.acquired[0] + F.acquired[1] + F.acquired[2] + F.acquired[3]; }
 static XrResult XRAPI_CALL f_CreateInstance(const XrInstanceCreateInfo* ci, XrInstance* out) {
-    assert(ci->enabledExtensionCount == 1 && !strcmp(ci->enabledExtensionNames[0], "XR_KHR_vulkan_enable2"));
+    assert(ci->enabledExtensionCount == 1 + (u32)K.has_plus && !strcmp(ci->enabledExtensionNames[0], "XR_KHR_vulkan_enable2"));
+    assert(!K.has_plus || !strcmp(ci->enabledExtensionNames[1], "XR_META_touch_controller_plus"));
     if (F.no_runtime) return XR_ERROR_RUNTIME_UNAVAILABLE;
     *out = H(XrInstance, 1);
     return XR_SUCCESS;
@@ -162,6 +168,11 @@ static XrResult XRAPI_CALL f_DestroyInstance(XrInstance i) { (void)i; return XR_
 static XrResult XRAPI_CALL f_ResultToString(XrInstance i, XrResult r, char* b) { (void)i; snprintf(b, XR_MAX_RESULT_STRING_SIZE, "R%d", (int)r); return XR_SUCCESS; }
 static XrResult XRAPI_CALL f_PollEvent(XrInstance i, XrEventDataBuffer* b) {
     (void)i;
+    if (F.space_moved) {
+        F.space_moved = 0;
+        b->type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING;
+        return XR_SUCCESS;
+    }
     if (!F.nev) return XR_EVENT_UNAVAILABLE;
     XrEventDataSessionStateChanged e = {.type = XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, .state = F.events[0]};
     memmove(F.events, F.events + 1, sizeof F.events - sizeof *F.events);
@@ -266,7 +277,8 @@ static XrResult XRAPI_CALL f_LocateViews(XrSession s, const XrViewLocateInfo* li
     st->viewStateFlags = F.untracked ? XR_VIEW_STATE_ORIENTATION_VALID_BIT : XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     *n = 2;
     for (int e = 0; e < 2; e++) {
-        v[e].pose = (XrPosef){{0, 0, 0, 1}, {F.head + (e ? 0.03f : -0.03f), 0, 0}};
+        float side = e ? 0.03f : -0.03f;
+        v[e].pose = (XrPosef){{0, sinf(F.yaw / 2), 0, cosf(F.yaw / 2)}, {F.head + side * cosf(F.yaw), 0, -side * sinf(F.yaw)}};
         v[e].fov = (XrFovf){-0.9f, 0.8f, 0.7f, -0.8f};
     }
     return XR_SUCCESS;
@@ -329,7 +341,7 @@ static XrResult XRAPI_CALL f_GetInstanceProcAddr(XrInstance i, const char* name,
     XR_FUNCS(X)
 #undef X
     if (!strcmp(name, "xrCreateInstance")) *out = (PFN_xrVoidFunction)f_CreateInstance;
-    return *out ? XR_SUCCESS : XR_ERROR_FUNCTION_UNSUPPORTED;
+    return *out ? XR_SUCCESS : fake_actions(i, name, out);
 }
 void* dlopen(const char* name, int flags) { (void)flags; assert(strstr(name, "openxr_loader")); return F.no_loader ? NULL : &F; }
 void* dlsym(void* h, const char* sym) { assert(h == &F && !strcmp(sym, "xrGetInstanceProcAddr")); return (void*)f_GetInstanceProcAddr; }
@@ -345,6 +357,9 @@ static void fresh(void) {
     memset(&xr, 0, sizeof xr);
     memset(&F, 0, sizeof F);
     memset(&V, 0, sizeof V);
+    memset(&K, 0, sizeof K);
+    memset(&in, 0, sizeof in);
+    hand_over(NULL, NULL, 0);
     memset(&own, 0, sizeof own);
     g_submit = NULL;
     g_submits = 0;
@@ -374,6 +389,7 @@ static void session(void) {
     int locked = queue_enter();
     assert(session_make(H(VkInstance, 0xA), H(VkPhysicalDevice, 0xB), dev, 3));
     queue_leave(locked);
+    d1_xrin_attach(xr.inst, xr.session);
     pose.session = xr.session;
 }
 static void event(XrSessionState s) { F.events[F.nev++] = s; }
@@ -548,6 +564,65 @@ static void test_stereo(void) {
     env("D1_VR", "1");
 }
 
+static void hold_stick_click(void) {
+    int before = K.buzz[1].given;
+    fake_push(FAKE_R "input/thumbstick/click", 1, 0);
+    assert(headset_frame());
+    in.pad.r3_at -= D1VP_RECENTER_MS;  // the while it takes
+    assert(headset_frame() && K.buzz[1].given == before + 1);
+    fake_all_up();
+    assert(headset_frame());
+}
+
+static void test_controllers(void) {
+    fresh();
+    K.has_plus = 1;
+    session();
+    PadState p;
+    assert(K.attached && said("controls ready: Oculus Touch, Touch Plus") && !d1_xrin_get(&p));
+    K.holds = FAKE_PLUS;
+    event(XR_SESSION_STATE_READY);
+    assert(pump_events() && !K.syncs && headset_frame() && K.syncs == 1 && d1_xrin_get(&p) && !p.buttons);
+    fake_push(FAKE_R "input/a/click", 1, 0);
+    assert(headset_frame() && K.syncs == 2 && d1_xrin_get(&p) && p.buttons == D1VP_CROSS);  // once a headset frame
+    fake_all_up();
+    // the hands, in the room the head is in and for the moment the head is taken for
+    D1VrHands two;
+    K.at[1] = (XrPosef){{0, 0, 0, 1}, {0.2f, -0.3f, -0.4f}};
+    pose.lag_ns = 30000000;
+    assert(headset_frame() && d1_xrin_hands(&two) && two.gun == 1 && two.hand[1].placed && two.hand[1].grip.pos[1] == -0.3f && !two.hand[0].placed);
+    assert(two.time == 1234 + 30000000 && K.located_in == H(XrSpace, 3));
+    pose.lag_ns = 0;
+    assert(!present(1920, 1080) && headset_frame() && present(1920, 1080) && headset_frame() && F.quad.pose.position.z == -2.5f && F.quad.pose.orientation.w == 1);
+
+    // recentred: the screen is as far ahead of where the player is and faces now, upright
+    F.head = 1;
+    F.yaw = 1.5707963f;  // to the left: -x
+    hold_stick_click();
+    const XrPosef* q = &F.quad.pose;
+    assert(fabsf(q->position.x - (1 - 2.5f)) < 1e-4f && fabsf(q->position.z) < 1e-4f && fabsf(q->position.y) < 1e-6f);
+    assert(fabsf(q->orientation.y - 0.70710678f) < 1e-4f && fabsf(q->orientation.w - 0.70710678f) < 1e-4f && !q->orientation.x && !q->orientation.z);
+    F.untracked = 1;
+    F.head = 5;
+    hold_stick_click();  // the headset doesn't know where it is: the screen stays
+    assert(headset_frame() && fabsf(q->position.x - (1 - 2.5f)) < 1e-4f);
+    F.untracked = 0;
+    // the headset's own recentre moves the room itself
+    F.space_moved = 1;
+    assert(pump_events() && headset_frame() && q->position.x == 0 && q->position.z == -2.5f && q->orientation.w == 1);
+
+    // a runtime without actions: the game is in the headset all the same
+    d1_xrin_stop();
+    assert(headset_frame() && !d1_xrin_get(&p));
+    screen_free(&xr.flat);
+    fresh();
+    K.no_actions = 1;
+    session();
+    event(XR_SESSION_STATE_READY);
+    assert(said("no controllers") && pump_events() && headset_frame() && !present(1920, 1080) && headset_frame() && present(1920, 1080) && headset_frame() && F.layers == 1 && !d1_xrin_get(&p));
+    screen_free(&xr.flat);
+}
+
 static void test_choices(void) {
     fresh();
     F.rgba_only = 1;
@@ -575,6 +650,7 @@ int main(void) {
     test_picture(0);
     test_picture(1);  // a runtime that uses the queue functions we give it
     test_stereo();
+    test_controllers();
     test_choices();
     puts("xr_screen_test: ok");
     return 0;
