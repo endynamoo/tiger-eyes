@@ -365,6 +365,12 @@ Two things of the game itself reach a mod through `src/d1abilities.c`: your own 
 only) and the colour of your own grenade and melee boxes, which is the game's again when the mod is off. Nothing on
 disk or in the game's code changes. The log has a `[mods]` line when the element changes.
 
+A mod can also take the player from a social space to an activity, through `src/d1travel.c` (the Tower travel mod). The game has no
+launch from there, but it does go from a mission to the next one by itself: the activity to come stands in a record, the fireteam's goal
+becomes orbit, and orbit launches what the record names at once. The same is done with the player's pick, with the game's own functions and only
+after its own checks. No code of the game is changed; if one of those functions isn't the expected one, the log says
+`[travel] unexpected code` and nothing is launched. `[travel]` lines say where it goes, or why not.
+
 Chat needs a shadNet sign-in (below) to a server that passes messages on. It stays shut on the title and
 loading screens. The game log has `[mods]` lines for what runs and where the player is.
 

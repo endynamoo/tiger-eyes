@@ -40,6 +40,7 @@ static char scratch[512], state[600];
 static double now;
 static char where[16] = "orbit";
 static const char* element = "";
+static int social, shut_activity, travelled = 1;
 
 static void note(const char* fmt, ...) {
     va_list ap;
@@ -84,7 +85,13 @@ static int join(void* u, const char* session, const char* invitation) {
 static void ability_colour(void* u, int rgb) {
     note("abilities %d\n", rgb);
 }
-static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour};
+static int travel(void* u, int ask, int activity) {
+    if (ask == D1MOD_TRAVEL_HERE) return social;
+    if (ask == D1MOD_TRAVEL_GO) note("travel to %d\n", activity);
+    if (ask == D1MOD_TRAVEL_GO) return travelled;
+    return activity == 7 ? -1 : activity != shut_activity;
+}
+static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour, travel};
 
 static void clear(void) {
     out_n = 0;
@@ -208,7 +215,8 @@ enum { ENTER = 40, ESC = 41, BACKSPACE = 42, TAB = 43, HOME = 74, PAGE_UP = 75, 
 static void limits(void) {
     const char* r = folder("limits");
     mod(r, "loop", "mod.on('draw', () => { for (;;) {} });");
-    mod(r, "promises", "mod.on('draw', () => { const f = () => Promise.resolve().then(f); f(); });");
+    /* f gives nothing back: a chain of answers would fill the memory first on a fast PC, and end without a word */
+    mod(r, "promises", "mod.on('draw', () => { const f = () => { Promise.resolve().then(f); }; f(); });");
     mod(r, "forever", "for (;;) {}");
     mod(r, "bomb", "mod.on('draw', () => { 'x'.repeat(1 << 26); });");
     mod(r, "deep", "mod.on('draw', () => { const f = () => f() + 1; f(); });");
@@ -548,6 +556,118 @@ static void ability_colours(void) {
     CHECK(d1mod_set_on("ability-colours", 0));
     CHECK(count("abilities -1") == 1 && count("abilities ") == 1);
     element = "";
+}
+
+/* a mod asks for a destination: every answer of the game's reaches it, and nothing that isn't an activity gets out */
+static void travels(void) {
+    const char* r = folder("travels");
+    mod(r, "guide", "mod.every(1, () => mod.log([mod.travel.here(), mod.travel.may(5), mod.travel.may(6), mod.travel.may(7), mod.travel.go(5)].join()));");
+    mod(r, "lost", "mod.every(1, () => mod.travel.go('5'));");
+    social = 1, shut_activity = 6, travelled = 1;
+    CHECK(start(r, NULL, "test", "guide lost") == 2);
+    frame(1.1);
+    SAW("travel to 5\nlog guide: asks for activity 5\nlog guide: true,true,false,,true\n");
+    SAW("travel.go needs an activity");
+    CHECK(count("travel to ") == 1 && !info("lost").running && info("guide").running);
+    clear();
+    social = 0, travelled = 0;
+    frame(1.1);
+    SAW("log guide: false,true,false,,false\n");
+    NOT_SAW("asks for activity");
+
+    /* a game that has no answer: nowhere to go */
+    D1ModHost without = host;
+    without.travel = NULL;
+    d1mod_stop();
+    clear();
+    CHECK(d1mod_start(&without, r, NULL, state, "test") >= 1);
+    frame(1.1);
+    SAW("log guide: false,,,,false\n");
+    NOT_SAW("travel to");
+    travelled = 1;
+}
+
+/* the Tower travel mod, as it comes with the release */
+static void tower_travel(void) {
+    enum { M = 16, DOWN = 81, RIGHT = 79 };
+    social = 1, shut_activity = 94, travelled = 1;
+    start(mods_dir, NULL, "this-pc", "");
+    snprintf(where, sizeof where, "world");
+    CHECK(info("tower-travel").name[0] && !info("tower-travel").on); /* off until switched on */
+    frame(0.1);
+    CHECK(!press(M) && !count("capture"));
+    CHECK(start(mods_dir, NULL, "this-pc", "tower-travel") == 1);
+    frame(0.1);
+    CHECK(!press(M)); /* in orbit the Director is there */
+    snprintf(where, sizeof where, "world");
+    social = 0;
+    clear();
+    frame(0.1);
+    CHECK(!press(M) && !count("text ") && !count("capture")); /* on patrol the key is the game's */
+
+    social = 1;
+    frame(0.1);
+    SAW("M: pick a destination|");
+    CHECK(press(M));
+    SAW("capture 1");
+    clear();
+    frame(0.1);
+    SAW("text ffffffff");
+    SAW("Patrol the Cosmodrome|");
+    SAW("Raids|");
+    NOT_SAW("Vault of Glass|");
+    press(DOWN), press(DOWN), press(DOWN), press(DOWN); /* the Dreadnaught, which is shut */
+    press(ENTER);
+    NOT_SAW("travel to");
+    clear();
+    frame(0.1);
+    SAW("You can't go there yet.|");
+    SAW("Where to?|"); /* and the list stays */
+    press(UP);
+    press(ENTER);
+    SAW("travel to 95");
+    SAW("capture 0");
+    clear();
+    frame(0.1);
+    SAW("On the way: Patrol Mars|");
+    NOT_SAW("Where to?|");
+    CHECK(!press(M)); /* not twice */
+    clear();
+    frame(7); /* the game did nothing */
+    SAW("The game stayed here.");
+    CHECK(press(M)); /* it is asked again, and leaves */
+    press(ENTER);
+    SAW("travel to 95");
+    snprintf(where, sizeof where, "loading");
+    clear();
+    frame(0.1);
+    CHECK(!count("text "));
+    snprintf(where, sizeof where, "world");
+    social = 0;
+    frame(7);
+    CHECK(!count("text ")); /* there: nothing left over */
+
+    /* the whole of a long list can be reached; a menu, or being left behind by the leader, closes it */
+    social = 1;
+    frame(0.1);
+    CHECK(press(M));
+    press(RIGHT);
+    for (int i = 0; i < 80; i++) press(DOWN);
+    clear();
+    frame(0.1);
+    SAW("Bad Blood|");
+    NOT_SAW("A Guardian Rises|");
+    press(ENTER);
+    SAW("travel to 457");
+    frame(7);
+    CHECK(press(M));
+    clear();
+    social = 0;
+    frame(0.1);
+    SAW("capture 0");
+    d1mod_stop();
+    snprintf(where, sizeof where, "orbit");
+    travelled = 1;
 }
 
 /* the example in the documents for mod authors runs, and does what it says */
@@ -1036,6 +1156,8 @@ int main(int argc, char** argv) {
     documented();
     abilities();
     ability_colours();
+    travels();
+    tower_travel();
     chat();
     reviewed();
     d1mod_stop();

@@ -37,7 +37,13 @@ typedef struct {
     /* the player's own ability boxes on the game's HUD: 0xRRGGBB, or -1 for the game's own colour,
      * which the runtime also asks for once the mod that set one is off */
     void (*ability_colour)(void*, int rgb);
+    /* from a social space straight to a destination (an activity's index): what is asked is one of D1MOD_TRAVEL_* */
+    int (*travel)(void*, int ask, int activity);
 } D1ModHost;
+
+/* HERE: 1 while a destination can be taken. MAY: 1 when the game would let the player in, 0 when not, -1 when that
+ * isn't known yet. GO: 1 when it was passed on */
+enum { D1MOD_TRAVEL_HERE, D1MOD_TRAVEL_MAY, D1MOD_TRAVEL_GO };
 
 typedef struct {
     const char* where; /* "title|select|orbit|loading|world" ("loading" includes films) */
