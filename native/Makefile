@@ -271,8 +271,12 @@ ifeq ($(CHECK_PLATFORM),linux)
 check: $(if $(filter fsr_test,$(CHECK_NAMES)),build/check/fsr_test) check-interp check-settings
 endif
 check: $(CHECK_RUNS)
-$(filter-out run-offline-xlate_vktest run-offline-settings_path_test,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
+$(filter-out run-offline-xlate_vktest run-offline-settings_path_test run-offline-eyes_vktest,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
 	./$<
+
+run-offline-eyes_vktest: build/check/eyes_vktest$(CHECK_SUFFIX)
+	./$<
+	./$< one
 
 run-offline-xlate_vktest: xlate_vktest
 	./$<
@@ -316,7 +320,7 @@ ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
 build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
-build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
+build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h src/eyes.h src/d1vr.h
 # Same-translation-unit tests retain only the offline functions they exercise.
 build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
 build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: CHECK_LIBS := -pthread
@@ -350,7 +354,18 @@ build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
 VR_TESTS := build/check/xr_screen_test$(CHECK_SUFFIX) build/check/vr_stereo_test$(CHECK_SUFFIX)
-$(VR_TESTS): src/d1xr.c src/d1xr.h src/d1vr.c src/d1vr.h src/vk_int.h src/d1.h
+$(VR_TESTS): src/d1xr.c src/d1xr.h src/d1vr.c src/d1vr.h src/eyes.h src/vk_int.h src/d1.h
+build/check/eyes_test$(CHECK_SUFFIX): src/eyes.h
+# The renderer with a device of its own: it says SKIP where there is none that can draw two views at once.
+EYES_VK := build/check/eyes_vktest$(CHECK_SUFFIX)
+$(EYES_VK): src/draw.c src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
+$(EYES_VK): CHECK_SOURCES := src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE)
+$(EYES_VK): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables -Wno-unused-function -Wno-address
+$(EYES_VK): CHECK_LIBS := -pthread -ldl
+ifeq ($(CHECK_PLATFORM),windows)
+$(EYES_VK): CHECK_SOURCES += src/win32.c
+$(EYES_VK): CHECK_LIBS := -pthread
+endif
 $(VR_TESTS): CHECK_LIBS := -pthread
 ifeq ($(CHECK_PLATFORM),windows)
 $(VR_TESTS): CHECK_SOURCES := src/win32.c

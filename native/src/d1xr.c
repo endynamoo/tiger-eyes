@@ -426,6 +426,7 @@ static void to_mid(VkCommandBuffer cb, Screen* s, const D1XrPicture* p, u32 part
     if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     s32 w = (s32)(s->w / across), x = w * (s32)part;
     VkImageBlit bl = {k_layer, {{p->x, p->y, 0}, {p->x + (s32)p->w, p->y + (s32)p->h, 1}}, k_layer, {{x, 0, 0}, {x + w, (s32)s->h, 1}}};
+    if (p->eyes) bl.srcSubresource.baseArrayLayer = part;
     vkCmdBlitImage(cb, p->pic, win ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : p->layout, s->mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
     if (win) image_barrier(cb, p->win, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
@@ -453,6 +454,15 @@ static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
 static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
     u32 pair = d1_vr_pair(p->tag);
     Screen* s = &xr.eyes;
+    if (p->eyes) {  // one frame has both
+        xr.left = 0;
+        if (!p->w || !p->h || !screen_ready(s, p->w, p->h) || !d1_vr_drawn(pair, xr.next.eye, xr.next.tan, &xr.next.ns)) return 0;
+        image_barrier(cb, s->mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        to_mid(cb, s, p, 0, 2);
+        to_mid(cb, s, p, 1, 2);
+        to_headset(cb, s);
+        return 1;
+    }
     if (!d1_vr_eye(p->tag)) {
         xr.left = 0;
         if (!p->w || !p->h || !screen_ready(s, p->w, p->h)) return 0;
@@ -472,7 +482,8 @@ static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
 int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) {
     xr.pending = NULL;
     if (!xr.on || !atomic_load(&xr.running) || !p->win_size.width || !p->win_size.height) return 0;
-    if (p->tag) { xr.flat_run = 0; return record_eye(cb, p); }
+    // (a frame meant for both eyes that has one picture after all is shown flat, like a menu)
+    if (p->tag && (p->eyes || !d1_vr_both())) { xr.flat_run = 0; return record_eye(cb, p); }
     // one or two pictures without a label between pairs are not a menu: the last pair stays
     if (xr.stereo && ++xr.flat_run < 3) return 0;
     xr.stereo = 0;

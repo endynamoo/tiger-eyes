@@ -5,6 +5,7 @@
 // OpenXR's axes: x right, y up, -z ahead, metres. The game's: z up, right-handed, x ahead at yaw 0.
 #pragma once
 #include "d1.h"
+#include "eyes.h"
 
 typedef struct { float pos[3], q[4]; } D1VrPose;                    // OpenXR's axes; q is xyzw
 typedef struct { D1VrPose eye[2]; float tan[2][4]; } D1VrHead;       // left, right; tan: left, right, up, down (left and down negative)
@@ -14,7 +15,14 @@ typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov; } D1VrCam;  // the ga
 typedef int (*D1VrSource)(D1VrHead* out);
 void d1_vr_source(D1VrSource head);
 
-int d1_vr_wanted(void);        // D1_VR=2
+int d1_vr_wanted(void);        // D1_VR=2 or 3
+// D1_VR=3: both eyes from each frame. The game draws from the middle of the head and the renderer makes the two pictures
+// (eyes.h, draw.c). The renderer says once, before the first frame, whether it can; if not, the eyes take turns as with D1_VR=2.
+int d1_vr_both_wanted(void);
+void d1_vr_both_eyes(int can, const char* why);
+int d1_vr_both(void);
+// The newest frames' cameras for the renderer, newest first: how many. Only with d1_vr_both().
+int d1_vr_cams(EyeCams* out, int max);
 int d1_vr_eye_size(u32* w, u32* h);  // D1_VR_EYE: the size of an eye's picture, for the game to draw at. 0: none asked for
 void d1_vr_ready(int clock);   // the hooks are in; clock: time can be held between the eyes
 int d1_vr_on(void);            // wanted, and the hooks are in
@@ -30,7 +38,8 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
 void d1_vr_projection(u32 tag, float fov, const float m[16]);
 // A stereo view's projection matrix, once the game has built it and before anything reads it: gives it the edges the
 // headset needs instead of the game's 16:9 shape, so that less is drawn that no eye sees. 0: left as it is.
-int d1_vr_frustum(u32 tag, float m[16]);
+// weapon: it is the weapon's own.
+int d1_vr_frustum(u32 tag, float m[16], int weapon);
 void d1_vr_recenter(void);     // the player recentred in the headset's own menu
 
 // The frame's elapsed seconds (d1rate.c): held still between the eyes of a pair, and given back after it.

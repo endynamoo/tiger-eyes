@@ -27,6 +27,7 @@
 #include "target_pick.h"
 #include "tex_stage.h"
 #include "gcn_tile.h"
+#include "d1vr.h"
 #include <stdatomic.h>
 
 #define MAX_TARGETS 512
@@ -70,6 +71,8 @@ typedef struct {
     // layered targets (the game renders a 3D colour-grading table one slice per draw)
     u32 layers;
     VkImageView lview[64];  // attachment view of each layer
+    u32 eyes;               // D1_VR=3: 2: a picture for each eye, as two layers (never together with the game's own layers)
+    VkImageView dview;      // ... its first layer alone, for showing it in the window
     VkImage vol_img;        // the same layers as a 3D image, for 3D texture reads
     VkDeviceMemory vol_mem;
     VkImageView vol_view;
@@ -140,6 +143,8 @@ static struct {
     VkFence fence;
     int recording, rendering;
     int fb;  // D1_FEEDBACK_LOOP
+    int eyes;  // D1_VR=3: 2D images are bound as arrays, and draws of the player's view make both eyes' pictures
+    u64 eye_draws, eye_passes, eye_made, eye_not;
     VkDescriptorSetLayout cs_dsl;  // D1_COMPUTE: made at the first dispatch
     VkPipelineLayout cs_pl;
     VkDescriptorSet cs_set;
@@ -1384,7 +1389,7 @@ static int env_on(const char* name) {
 int d1_draw_direct_vsharp(void) {
     static int on = -1;
     // (not with the split check: it compares blocks as the reader left them)
-    if (on < 0) on = env_on("D1_DIRECT_VSHARP") && !env_on("D1_DRAW_SPLIT_CHECK");
+    if (on < 0) on = env_on("D1_DIRECT_VSHARP") && !env_on("D1_DRAW_SPLIT_CHECK") && !D.eyes;
     return on;
 }
 // Put the device address of the V#'s memory in place of its guest address, marked by address bit 47 (never set in a
@@ -1405,6 +1410,105 @@ static int encode_direct(u32* v) {
     D.vsharp_direct++;
     return 1;
 }
+// D1_VR=3. Constants that lead to the player's picture or back from it are copied once for each eye (eyes.h), and the V#
+// says that there are two (GCN_EYE_PAIR). Only the thread that reads the command stream uses this.
+static struct {
+    EyeView view[4];  // the player's projections seen in the newest frames
+    int nview, next;
+    EyeCams cams[4];
+    int ncams;
+    int s, k;         // the stage whose buffers are looked at, and which of its buffers
+    const ShaderEnt* e;
+    // Looking through every draw's constants takes time, and most hold no such matrix, whatever the draw: a shader's
+    // buffer that had none in its first EYE_LOOKS looks is looked at only now and then. One that ever had any always is.
+    struct { u64 id; u16 looks, now; } quiet[8192];
+    u32 got[2];       // per stage, EYE_*: what they held
+    double w, h;      // the picture being drawn
+    float reach;      // how far an eye's picture is from the other's at half a metre, in parts of its width
+    struct { u64 base, batch, gen, pair; u32 bytes, got; } seen[4096];
+    u64 pairs, views, others, full;
+} E;
+enum { EYE_LOOKS = 256, EYE_LOUD = 0xffff, EYE_AGAIN = 32, EYE_SCOPED = 127 };
+static typeof(E.quiet[0])* eye_quiet(int k) {
+    const ShaderEnt* e = E.e;  // known by its code: the same shader turns up at many addresses
+    u64 id = (((u64)e->chk[3] << 32 | e->chk[9]) ^ ((u64)e->chk[14] << 17) ^ (u64)e->dwords << 8 ^ (u64)k << 1 ^ (u64)E.s) * 0x9E3779B97F4A7C15ull | 1;
+    typeof(E.quiet[0])* q = &E.quiet[id >> 51];
+    if (q->id != id) *q = (typeof(*q)){.id = id};
+    return q;
+}
+static void eye_learn(const EyeCams* cam, double c, double d) {
+    int k = 0;
+    while (k < E.nview && !(fabs(E.view[k].c - c) <= 1e-6 && fabs(E.view[k].d - d) <= 1e-6)) k++;
+    if (k < E.nview && E.view[k].id == cam->id) return;
+    if (k == E.nview) {
+        if (E.nview < 4) E.nview++;
+        else k = E.next++ & 3;
+        d1_log("[eyes] a view of the player's: near %.4g, %.1f by %.1f degrees; the eyes are %.1f mm apart", fabs(d / (fabs(c) > 0.5 ? c : 1 + c)),
+               2 * atan(cam->edge[1]) * 57.29578, 2 * atan(cam->edge[2]) * 57.29578, 1000 * (cam->off[1][0] - cam->off[0][0]));
+    }
+    E.view[k] = eye_view_make(cam, c, d);
+    E.reach = (float)(E.view[k].mid.sx * fmaxf(fabsf(cam->off[0][0]), fabsf(cam->off[1][0])));
+}
+// The V# at v names n records of 16 bytes at base. 1: it now names each eye's copy of them.
+static int eye_buffer(u32* v, u64 base, u32 n, u64 gen) {
+    u32 bytes = n * 16, h = (u32)((base * 0x9E3779B97F4A7C15ull) >> 52);
+    typeof(E.quiet[0])* q = E.e ? eye_quiet(E.k) : NULL;
+    if (q && q->looks == EYE_LOOKS && ++q->now % EYE_AGAIN) return 0;
+    typeof(E.seen[0])* s = &E.seen[h];
+    if (s->base != base || s->batch != P.batch || s->gen != gen || s->bytes != bytes) {
+        static _Alignas(32) float r[256][4], out[2][256][4];
+        *s = (typeof(*s)){.base = base, .batch = P.batch, .gen = gen, .bytes = bytes};
+        if (!d1_mem_valid(base, bytes) || (d1_split ? d1_draw_dma_overlap(base, bytes) : D.ndma && dma_dst_overlap(base, bytes))) return 0;
+        memcpy(r, (const void*)(uintptr_t)base, bytes);
+        if (n >= 8 && r[7][3] == 1 && r[4][3] == 0 && r[5][3] == 0 && r[6][3] == 0) {
+            int which = 0;
+            double c, d;
+            E.ncams = d1_vr_cams(E.cams, 4);
+            if (!E.ncams) E.nview = 0;  // no frame for both eyes lately
+            int kind = eye_scope(r, E.cams, E.ncams, &which, &c, &d);
+            if (kind == 1) { eye_learn(&E.cams[which], c, d); E.views++; }
+            if (kind == 2) { s->got |= EYE_OTHER; E.others++; }
+        }
+        if (E.nview && !(s->got & EYE_OTHER)) {
+            memcpy(out[0], r, bytes);
+            memcpy(out[1], r, bytes);
+            u32 found = eye_patch(r, (int)n, E.view, E.nview, E.w, E.h, out[0], out[1]), step = gcn_eye_step(n);
+            if (found && (u64)P.off + 2 * step > P.end) { E.full++; found = 0; }
+            if (found) {
+                memcpy(D.sh_map + P.off, out[0], bytes);
+                memcpy(D.sh_map + P.off + step, out[1], bytes);
+                s->pair = SHADOW_VA + P.off;
+                P.off += 2 * step;
+                E.pairs++;
+            }
+            s->got |= found;
+        }
+        // (a vertex shader that knows no view keeps being looked at: its one matrix can be a shadow map's many times
+        // before it is the player's)
+        if (q && E.nview && q->looks < EYE_LOOKS && (E.s || eye_quiet(EYE_SCOPED)->looks)) q->looks++;
+    }
+    if (s->got && q) {
+        q->looks = EYE_LOUD;
+        if (s->got & (EYE_OTHER | EYE_TO) && n >= 8) eye_quiet(EYE_SCOPED)->looks = 1;
+    }
+    E.got[E.s] |= s->got;
+    if (!s->pair) return 0;
+    if (gen) P.dump_snaps++;
+    v[0] = (u32)s->pair;
+    v[1] = (v[1] & 0xffff0000u) | (u32)(s->pair >> 32) | GCN_EYE_PAIR;
+    P.cb_snaps++;
+    return 1;
+}
+// What a draw's constants say about it, for the recorder: EYE_VIEW: its shape is placed in the player's picture;
+// EYE_OTHER: in another view's; EYE_FROM: its pixels go back from the picture. Above that, by how many pixels the eyes'
+// pictures can lie apart.
+static u32 eye_draw(void) {
+    u32 r = E.got[0] & EYE_TO ? EYE_VIEW : E.got[0] & EYE_OTHER;
+    if (E.got[1] & (EYE_FROM | EYE_TO)) r |= EYE_FROM;
+    if (r & (EYE_VIEW | EYE_FROM)) r |= (u32)fmin(E.reach * E.w, 4095) << 16;
+    return r;
+}
+
 // A buffer descriptor (V#) at v whose memory is inside a command stream: copy that memory into
 // the shadow ring now and point the descriptor at the copy. proven: a shader is known to use v
 // as a V#, so memory that isn't copied may be read directly (encode_direct). Needs D.m held.
@@ -1412,7 +1516,7 @@ static int snap_vsharp(u32* v, int proven) {
     // a buffer descriptor: type bits 0, a destination swizzle, a sane record count (pointer
     // pairs in user data can otherwise look like one)
     if ((v[3] >> 30) || !(v[3] & 7) || v[2] > 0x1000000) return 0;
-    if (v[1] & 0x8000u) return 0;  // already a device address
+    if (v[1] & (0x8000u | GCN_EYE_PAIR)) return 0;  // already a device address, or each eye's copy
     u64 base = v[0] | (u64)(v[1] & 0xffff) << 32;
     if (!base || (base & 3)) return 0;
     P.n_snap++;
@@ -1422,6 +1526,7 @@ static int snap_vsharp(u32* v, int proven) {
         gen = in_dump(base, &end);
         if (gen) room = end - base;  // at least what the dump wrote; more if the memory after it is valid
     }
+    if (D.eyes && proven && ((v[1] >> 16) & 0x3fff) == 16 && v[2] >= 4 && v[2] <= 256 && eye_buffer(v, base, v[2], gen)) return 1;
     // (split: the recorder does this, direct_record; this thread is ahead of it, and of any remap)
     if (!room) return proven && !d1_split && d1_draw_direct_vsharp() && encode_direct(v);
     if (d1_split ? d1_draw_dma_overlap(base, 16) : D.ndma && dma_dst_overlap(base, 16)) return 0;  // a DMA copy into it is still to run
@@ -1538,9 +1643,11 @@ static u64 in_dump(u64 a, u64* end) {
 }
 // proven: ShaderEnt.user_vsharp_mask
 static void snap_user_vsharps(u32* u, u16 proven) {
-    if (!D.sh_ok || (!g_nstreams && !g_ndumps && !(proven && d1_draw_direct_vsharp()))) return;
-    for (int i = 0; i + 3 < 16; i++)
+    if (!D.sh_ok || (!g_nstreams && !g_ndumps && !(proven && (D.eyes || d1_draw_direct_vsharp())))) return;
+    for (int i = 0; i + 3 < 16; i++) {
+        E.k = i;
         if (snap_vsharp(&u[i], proven >> i & 1)) i += 3;
+    }
 }
 
 // User data with 64-bit pointers into a dumped table: point them at the draw's own copy.
@@ -1960,6 +2067,7 @@ typedef struct {
     u32 sh_to;                    // copies made so far, up to this draw's
     u32 buf_at, nbuf;             // DrawBufs, at data + buf_at
     u32 ndirect;                  // DrawDirects, after them
+    u32 eye;                      // D1_VR=3: eye_draw
     _Alignas(16) u32 data[];      // per stage: 8 words for each image, then 4 for each sampler
 } DrawMsg;
 static DrawBuf g_buf[2 * GCN_MAX_FLAT_VSHARP + 8];
@@ -2007,6 +2115,8 @@ static void retire_image(VkImage img, VkDeviceMemory mem, VkImageView view) {
 
 // Where images are created, for the count in the stats: one made every frame costs time on every GPU.
 enum { IMG_TARGET, IMG_SUB, IMG_ROW, IMG_VOL, IMG_S8, IMG_TEX };
+#define VIEW_2D (D.eyes ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D)  // how shaders are translated to see one
+static inline u32 eye_layers(const Target* t) { return t->eyes == 2 && t->layers <= 1 ? 2 : 1; }
 static VkResult image_memory(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size);
 static int make_image(Target* t) {
     VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -2016,15 +2126,15 @@ static int make_image(Target* t) {
 #ifdef VK_EXT_attachment_feedback_loop_layout
     if (D.fb) use |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
 #endif
-    VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, t->fmt, {t->w, t->h, 1}, 1, t->layers,
+    VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, t->fmt, {t->w, t->h, 1}, 1, t->layers * eye_layers(t),
                             VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, use, VK_SHARING_MODE_EXCLUSIVE};
     CK(vkCreateImage(D.dev, &ii, NULL, &t->img));
     D.img_made[IMG_TARGET]++;
     VkResult alloc = image_memory(t->img, &t->mem, NULL);
     if (alloc) { vkDestroyImage(D.dev, t->img, NULL); t->img = VK_NULL_HANDLE; }  // tried again at every draw
     CK(alloc);
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->img, VK_IMAGE_VIEW_TYPE_2D, t->fmt, {0},
-                                {t->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->img, VIEW_2D, t->fmt, {0},
+                                {t->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, eye_layers(t)}};
     CK(vkCreateImageView(D.dev, &vi, NULL, &t->view));
     if (t->depth && t->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -2175,6 +2285,7 @@ static int image_make(int site, const VkImageCreateInfo* ii, VkImageViewCreateIn
 // buffers). Each shape keeps its own image, so they aren't reallocated every frame.
 static void begin_batch(void);
 static void flush_locked(void);
+static void promote_eyes(Target* t);
 static u32 fmt_bytes(VkFormat f) {
     switch (f) {
     case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8_SRGB: return 1;
@@ -2199,17 +2310,20 @@ static void carry_alias(Target* from, Target* to) {
     // differently sized colour targets sharing memory are the game reusing it: nothing to carry
     if (from->depth == to->depth && (from->w != to->w || from->h != to->h)) return;
     u32 mw = from->w < to->w ? from->w : to->w, mh = from->h < to->h ? from->h : to->h;
+    if (eye_layers(from) > eye_layers(to)) promote_eyes(to);
+    u32 fe = eye_layers(from), te = eye_layers(to);  // one picture goes to both eyes
     end_rendering();
     if (to->fresh) { image_barrier(to->img, to->depth); to->fresh = 0; }
     VkImageAspectFlags fa = from->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageAspectFlags ta = to->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     if (from->depth == to->depth || (d1vk_depth_copy() && (from->depth ? to : from)->fmt == VK_FORMAT_R32_SFLOAT)) {
-        VkImageCopy rg = {{fa, 0, 0, 1}, {0, 0, 0}, {ta, 0, 0, 1}, {0, 0, 0}, {mw, mh, 1}};
+        VkImageCopy rg[2];
+        for (u32 e = 0; e < te; e++) rg[e] = (VkImageCopy){{fa, 0, e < fe ? e : 0, 1}, {0, 0, 0}, {ta, 0, e, 1}, {0, 0, 0}, {mw, mh, 1}};
         gp_copy(3);
-        vkCmdCopyImage(D.cb, from->img, VK_IMAGE_LAYOUT_GENERAL, to->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+        vkCmdCopyImage(D.cb, from->img, VK_IMAGE_LAYOUT_GENERAL, to->img, VK_IMAGE_LAYOUT_GENERAL, te, rg);
         gp_mark(0);
     } else {  // colour <-> depth goes through a buffer
-        VkDeviceSize need = (VkDeviceSize)mw * mh * bpp;
+        VkDeviceSize each = (VkDeviceSize)mw * mh * bpp, need = each * fe;
         if (need > D.alias_size) {
             if (D.alias_buf) { flush_locked(); vkDestroyBuffer(D.dev, D.alias_buf, NULL); vkFreeMemory(D.dev, D.alias_mem, NULL); D.alias_buf = VK_NULL_HANDLE; D.alias_size = 0; begin_batch(); }
             VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
@@ -2221,14 +2335,14 @@ static void carry_alias(Target* from, Target* to) {
             vkBindBufferMemory(D.dev, D.alias_buf, D.alias_mem, 0);
             D.alias_size = need;
         }
-        VkBufferImageCopy c1 = {0, 0, 0, {fa, 0, 0, 1}, {0, 0, 0}, {mw, mh, 1}};
+        VkBufferImageCopy c1 = {0, 0, 0, {fa, 0, 0, fe}, {0, 0, 0}, {mw, mh, 1}}, c2[2];
         gp_copy(3);
         vkCmdCopyImageToBuffer(D.cb, from->img, VK_IMAGE_LAYOUT_GENERAL, D.alias_buf, 1, &c1);
         gp_mark(0);
         memory_barrier();
-        VkBufferImageCopy c2 = {0, 0, 0, {ta, 0, 0, 1}, {0, 0, 0}, {mw, mh, 1}};
+        for (u32 e = 0; e < te; e++) c2[e] = (VkBufferImageCopy){e < fe ? each * e : 0, 0, 0, {ta, 0, e, 1}, {0, 0, 0}, {mw, mh, 1}};
         gp_copy(3);
-        vkCmdCopyBufferToImage(D.cb, D.alias_buf, to->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c2);
+        vkCmdCopyBufferToImage(D.cb, D.alias_buf, to->img, VK_IMAGE_LAYOUT_GENERAL, te, c2);
         gp_mark(0);
     }
     memory_barrier();
@@ -2249,6 +2363,8 @@ static void keep_old(Target* t, Target* old) {
 static void promote_layers(Target* t, u32 need) {
     u32 nl = need <= 32 ? 32 : 64;
     Target old = *t;
+    t->eyes = 0;
+    t->dview = VK_NULL_HANDLE;
     t->img = VK_NULL_HANDLE; t->view = VK_NULL_HANDLE; t->aview = t->sview = VK_NULL_HANDLE;
     memset(t->lview, 0, sizeof t->lview);
     t->layers = nl;
@@ -2269,9 +2385,44 @@ static void promote_layers(Target* t, u32 need) {
     retire_view(old.aview);
     retire_view(old.sview);
     retire_image(old.vol_img, old.vol_mem, old.vol_view);
+    retire_view(old.dview);
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
     retire_swz(t);
     t->gen++;
+}
+
+// D1_VR=3: the target gets a picture for each eye. What it holds so far goes to both.
+static void promote_eyes(Target* t) {
+    if (t->eyes == 2 || t->layers > 1) return;
+    Target old = *t;
+    t->eyes = 2;
+    t->img = VK_NULL_HANDLE; t->view = VK_NULL_HANDLE; t->aview = t->sview = t->dview = VK_NULL_HANDLE;
+    if (make_image(t)) { keep_old(t, &old); D.eye_not++; return; }
+    if (!old.fresh) {
+        end_rendering();
+        image_barrier(t->img, t->depth);
+        t->fresh = 0;
+        VkImageAspectFlags a = t->depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | (t->aview ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)) : VK_IMAGE_ASPECT_COLOR_BIT;
+        VkImageCopy rg[2] = {{{a, 0, 0, 1}, {0, 0, 0}, {a, 0, 0, 1}, {0, 0, 0}, {t->w, t->h, 1}}, {{a, 0, 0, 1}, {0, 0, 0}, {a, 0, 1, 1}, {0, 0, 0}, {t->w, t->h, 1}}};
+        gp_copy(4);
+        vkCmdCopyImage(D.cb, old.img, VK_IMAGE_LAYOUT_GENERAL, t->img, VK_IMAGE_LAYOUT_GENERAL, 2, rg);
+        gp_mark(0);
+        memory_barrier();
+    }
+    retire_image(old.img, old.mem, old.view);
+    retire_view(old.aview);
+    retire_view(old.sview);
+    retire_view(old.dview);
+    retire_swz(t);
+    // copies made of it have one picture
+    retire_image(t->sub_img, t->sub_mem, t->sub_view);
+    t->sub_img = VK_NULL_HANDLE; t->sub_mem = VK_NULL_HANDLE; t->sub_view = VK_NULL_HANDLE;
+    retire_image(t->s8_img, t->s8_mem, t->s8_view);
+    t->s8_img = VK_NULL_HANDLE; t->s8_mem = VK_NULL_HANDLE; t->s8_view = VK_NULL_HANDLE;
+    t->gen++;
+    D.eye_made++;
+    if (D.eye_made <= 60)
+        d1_log("[eyes] a picture for each eye: %s 0x%010lx, %ux%u, format %d", t->depth ? "depth" : "colour", t->addr, t->w, t->h, (int)t->fmt);
 }
 
 // The image is sized to what the game draws (the screen scissor, e.g. 1920x1080) rather than
@@ -2281,7 +2432,7 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
     Target old = *t;
     t->w = ew > t->w ? ew : t->w;
     t->h = eh > t->h ? eh : t->h;
-    t->img = VK_NULL_HANDLE; t->view = VK_NULL_HANDLE; t->aview = t->sview = VK_NULL_HANDLE;
+    t->img = VK_NULL_HANDLE; t->view = VK_NULL_HANDLE; t->aview = t->sview = t->dview = VK_NULL_HANDLE;
     memset(t->lview, 0, sizeof t->lview);
     if (make_image(t)) { keep_old(t, &old); return; }
     if (!old.fresh) {
@@ -2289,7 +2440,8 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
         image_barrier(t->img, t->depth);
         t->fresh = 0;
         VkImageAspectFlags a = t->depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | (t->aview ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)) : VK_IMAGE_ASPECT_COLOR_BIT;
-        VkImageCopy rg = {{a, 0, 0, t->layers}, {0, 0, 0}, {a, 0, 0, t->layers}, {0, 0, 0}, {old.w, old.h, 1}};
+        u32 nl = t->layers * eye_layers(t);
+        VkImageCopy rg = {{a, 0, 0, nl}, {0, 0, 0}, {a, 0, 0, nl}, {0, 0, 0}, {old.w, old.h, 1}};
         gp_copy(5);
         vkCmdCopyImage(D.cb, old.img, VK_IMAGE_LAYOUT_GENERAL, t->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         gp_mark(0);
@@ -2298,6 +2450,7 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
     retire_image(old.img, old.mem, old.view);
     retire_view(old.aview);
     retire_view(old.sview);
+    retire_view(old.dview);
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
     retire_swz(t);
     retire_image(t->vol_img, t->vol_mem, t->vol_view);
@@ -2333,6 +2486,7 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
         retire_image(t->img, t->mem, t->view);
         retire_view(t->aview);
         retire_view(t->sview);
+        retire_view(t->dview);
         retire_image(t->sub_img, t->sub_mem, t->sub_view);
         retire_image(t->vol_img, t->vol_mem, t->vol_view);
         retire_image(t->row_img, t->row_mem, t->row_view);
@@ -2386,19 +2540,20 @@ static VkImageView target_region_view(Target* tg, u32 tw, u32 th) {
     }
     if (tw > tg->w) tw = tg->w;
     if (th > tg->h) th = tg->h;
+    u32 ne = eye_layers(tg);
     if (!tg->sub_img || tg->sub_w != tw || tg->sub_h != th) {
-        spare_put((Spare){.tg = tg, .kind = IMG_SUB, .w = tg->sub_w, .h = tg->sub_h, .d = 1, .fmt = tg->fmt, .fresh = tg->sub_fresh,
+        spare_put((Spare){.tg = tg, .kind = IMG_SUB, .w = tg->sub_w, .h = tg->sub_h, .d = ne, .fmt = tg->fmt, .fresh = tg->sub_fresh,
                           .gen = tg->sub_gen}, &tg->sub_img, &tg->sub_mem, &tg->sub_view);
-        Spare c = {.tg = tg, .kind = IMG_SUB, .w = tw, .h = th, .d = 1, .fmt = tg->fmt};
+        Spare c = {.tg = tg, .kind = IMG_SUB, .w = tw, .h = th, .d = ne, .fmt = tg->fmt};
         if (spare_take(&c)) {
             tg->sub_img = c.img; tg->sub_mem = c.mem; tg->sub_view = c.view;
             tg->sub_fresh = c.fresh; tg->sub_gen = c.gen;
         } else {
-            VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, tg->fmt, {tw, th, 1}, 1, 1,
+            VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, tg->fmt, {tw, th, 1}, 1, ne,
                                     VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
                                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
-            VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, VK_NULL_HANDLE, VK_IMAGE_VIEW_TYPE_2D, tg->fmt, {0},
-                                        {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, VK_NULL_HANDLE, VIEW_2D, tg->fmt, {0},
+                                        {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, ne}};
             if (image_make(IMG_SUB, &ii, vi, &tg->sub_img, &tg->sub_mem, &tg->sub_view)) return tg->view;
             tg->sub_fresh = 1;
             tg->sub_gen = ~0ull;
@@ -2412,7 +2567,7 @@ static VkImageView target_region_view(Target* tg, u32 tw, u32 th) {
         if (tg->fresh) { image_barrier(tg->img, tg->depth); tg->fresh = 0; }
         if (tg->sub_fresh) { image_barrier(tg->sub_img, tg->depth); tg->sub_fresh = 0; }
         VkImageAspectFlags asp = tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-        VkImageCopy rg = {{asp, 0, 0, 1}, {0, 0, 0}, {asp, 0, 0, 1}, {0, 0, 0}, {tw, th, 1}};
+        VkImageCopy rg = {{asp, 0, 0, ne}, {0, 0, 0}, {asp, 0, 0, ne}, {0, 0, 0}, {tw, th, 1}};
         gp_copy(6);
         vkCmdCopyImage(D.cb, tg->img, VK_IMAGE_LAYOUT_GENERAL, tg->sub_img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         gp_mark(0);
@@ -2474,9 +2629,12 @@ int d1_draw_copy_rect(const u32 src[8], const u32 dst[8], u32 sx, u32 sy, u32 dx
             end_rendering();
             if (st->fresh) { image_barrier(st->img, 0); st->fresh = 0; }
             if (dt->fresh) { image_barrier(dt->img, 0); dt->fresh = 0; }
+            if (eye_layers(st) == 2 && dt->w == st->w && dt->h == st->h) promote_eyes(dt);
+            if (dt->fresh) { image_barrier(dt->img, 0); dt->fresh = 0; }
+            u32 ne = eye_layers(dt) == 2 ? eye_layers(st) : 1;
             memory_barrier();
-            VkImageCopy rg = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {(int32_t)sx, (int32_t)sy, 0},
-                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {(int32_t)dx, (int32_t)dy, 0}, {w, h, 1}};
+            VkImageCopy rg = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, ne}, {(int32_t)sx, (int32_t)sy, 0},
+                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, ne}, {(int32_t)dx, (int32_t)dy, 0}, {w, h, 1}};
             gp_copy(7);
             vkCmdCopyImage(D.cb, st->img, VK_IMAGE_LAYOUT_GENERAL, dt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
             gp_mark(0);
@@ -2501,8 +2659,17 @@ int d1_draw_display_image(u64 addr, VkImage* img, VkImageView* view, u32* w, u32
     if (!D.ok) return -1;
     if (D.ts.spill_free) tex_stage_reap(&D.ts, now_ns(), STAGE_SPILL_IDLE_NS);
     Target* t = find_target(addr);
-    if (t && !t->depth && !t->fresh) { *img = t->img; *view = t->layers > 1 ? VK_NULL_HANDLE : t->view; *w = t->w; *h = t->h; return 0; }
+    if (t && D.eyes && !t->depth && !t->fresh && t->layers <= 1 && !t->dview) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->img, VK_IMAGE_VIEW_TYPE_2D, t->fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(D.dev, &vi, NULL, &t->dview)) t->dview = VK_NULL_HANDLE;
+    }
+    if (t && !t->depth && !t->fresh) { *img = t->img; *view = t->layers > 1 ? VK_NULL_HANDLE : D.eyes ? t->dview : t->view; *w = t->w; *h = t->h; return 0; }
     return -1;
+}
+// call with the draw lock held. 1: that image has a picture for each eye, as its layers 0 and 1
+int d1_draw_display_eyes(u64 addr) {
+    const Target* t = D.ok && D.eyes ? find_target(addr) : NULL;
+    return t && !t->depth && !t->fresh && eye_layers(t) == 2;
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2659,6 +2826,7 @@ static const VkBlendOp BLEND_OP[5] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_
 #define PIPE_DUAL_SRC (1u << 31)  // in PipeKey.color_control: the pixel shader was translated with a second colour
 #define PIPE_FB_COLOR (1u << 30)  // D1_FEEDBACK_LOOP: a draw samples a colour target it writes
 #define PIPE_FB_DEPTH (1u << 29)  // or the depth/stencil buffer it writes
+#define PIPE_EYES (1u << 28)      // D1_VR=3: into targets with a picture for each eye
 // Without one, the SRC1 factors (15..18) read the first colour.
 static VkBlendFactor bf(u32 v, int dual) {
     if (v >= 21) return VK_BLEND_FACTOR_ONE;
@@ -2748,7 +2916,7 @@ static VkResult create_pipeline(const PipeKey* k, VkPipelineCreateFlags flags, V
     // the last two only where the depth bounds test is available
     VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0,
                                             sizeof dyn / sizeof *dyn - (d1vk_depth_bounds() ? 0 : 2), dyn};
-    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, ncolor, k->color, k->depth,
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, k->color_control & PIPE_EYES ? 3 : 0, ncolor, k->color, k->depth,
                                         k->depth == VK_FORMAT_D32_SFLOAT_S8_UINT ? k->depth : VK_FORMAT_UNDEFINED};
 #ifdef VK_EXT_attachment_feedback_loop_layout
     // the layout stays GENERAL, which a feedback loop may use: no transition, no barrier, no pass end
@@ -3495,7 +3663,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         u32 ba = (type == 13 || type == 12) ? t[5] & 0x1fff : 0;
         if (ba >= L->slices) ba = 0;
         VkImageViewType vt = type == 10 ? VK_IMAGE_VIEW_TYPE_3D : type == 11 ? VK_IMAGE_VIEW_TYPE_CUBE : type == 13 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
-                           : type == 8 ? VK_IMAGE_VIEW_TYPE_1D : type == 12 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+                           : type == 8 ? VK_IMAGE_VIEW_TYPE_1D : type == 12 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VIEW_2D;
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, x->img, vt, L->fmt,
                                     {tex_sel(t[3]), tex_sel(t[3] >> 3), tex_sel(t[3] >> 6), tex_sel(t[3] >> 9)},
                                     {VK_IMAGE_ASPECT_COLOR_BIT, base, L->levels - base, type == 11 ? 0 : ba, type == 11 ? 6 : L->slices - ba}};
@@ -3745,24 +3913,25 @@ static VkBuffer g_s8_buf;
 static VkDeviceMemory g_s8_mem;
 static VkDeviceSize g_s8_size;
 static VkImageView stencil_copy_view(Target* tg) {
-    VkDeviceSize need = (VkDeviceSize)tg->w * tg->h;
+    u32 ne = eye_layers(tg);
+    VkDeviceSize need = (VkDeviceSize)tg->w * tg->h * ne, most = (16u << 20) * (D.eyes ? 2 : 1);
     if (tg->s8_img && (tg->s8_w != tg->w || tg->s8_h != tg->h)) {
         retire_image(tg->s8_img, tg->s8_mem, tg->s8_view);
         tg->s8_img = VK_NULL_HANDLE; tg->s8_view = VK_NULL_HANDLE; tg->s8_mem = VK_NULL_HANDLE;
     }
     if (!tg->s8_img) {
-        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8_UINT, {tg->w, tg->h, 1}, 1, 1,
+        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8_UINT, {tg->w, tg->h, 1}, 1, ne,
                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, VK_NULL_HANDLE, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8_UINT, {0},
-                                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, VK_NULL_HANDLE, VIEW_2D, VK_FORMAT_R8_UINT, {0},
+                                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, ne}};
         if (image_make(IMG_S8, &ii, vi, &tg->s8_img, &tg->s8_mem, &tg->s8_view)) return VK_NULL_HANDLE;
         tg->s8_w = tg->w; tg->s8_h = tg->h; tg->s8_fresh = 1; tg->s8_gen = ~0ull;
     }
     // Stencil written since the copy, but not flushed by the game: the shader can't be after the new bits.
     if (tg->s8_gen != tg->gen && (tg->s8_gen == ~0ull || tg->s8_sync != g_sync || !game_sync())) {
-        if (need > (16u << 20)) return VK_NULL_HANDLE;
+        if (need > most) return VK_NULL_HANDLE;
         if (!g_s8_buf) {  // one staging buffer, big enough for any depth target we make
-            need = 16u << 20;
+            need = most;
             VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
             g_s8_buf = VK_NULL_HANDLE; g_s8_size = 0;
             if (vkCreateBuffer(D.dev, &bi, NULL, &g_s8_buf)) { g_s8_buf = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
@@ -3777,7 +3946,7 @@ static VkImageView stencil_copy_view(Target* tg) {
         if (tg->fresh) { image_barrier(tg->img, 1); tg->fresh = 0; }
         if (tg->s8_fresh) { image_barrier(tg->s8_img, 0); tg->s8_fresh = 0; }
         memory_barrier();
-        VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1}, {0, 0, 0}, {tg->w, tg->h, 1}};
+        VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, ne}, {0, 0, 0}, {tg->w, tg->h, 1}};
         gp_copy(11);
         vkCmdCopyImageToBuffer(D.cb, tg->img, VK_IMAGE_LAYOUT_GENERAL, g_s8_buf, 1, &c);
         gp_mark(0);
@@ -3825,9 +3994,9 @@ static VkImageView target_swizzled(Target* tg, VkImageView base, u32 d3) {
     int i = (int)(tg->swz_next++ & 3);
     retire_view(tg->swz_view[i]);
     tg->swz_view[i] = tg->swz_base[i] = VK_NULL_HANDLE;
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, img, VK_IMAGE_VIEW_TYPE_2D, tg->fmt,
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, img, VIEW_2D, tg->fmt,
                                 {tex_sel(d3), tex_sel(d3 >> 3), tex_sel(d3 >> 6), tex_sel(d3 >> 9)},
-                                {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, eye_layers(tg)}};
     if (vkCreateImageView(D.dev, &vi, NULL, &tg->swz_view[i])) { tg->swz_view[i] = VK_NULL_HANDLE; return base; }
     tg->swz_base[i] = base;
     tg->swz_key[i] = key;
@@ -3988,6 +4157,15 @@ static int pass_matches(Target* const* col, const u32* slice, const Target* dep)
     return w == D.pass_extent.width && h == D.pass_extent.height;
 }
 
+// D1_VR=3: the views a pass into these targets has: both eyes when each of them has a picture for both
+static u32 pass_views(Target* const* col, const Target* dep) {
+    if (!D.eyes || (dep && eye_layers(dep) != 2)) return 0;
+    int any = dep != NULL;
+    for (int i = 0; i < 8; i++)
+        if (col[i]) { any = 1; if (eye_layers(col[i]) != 2) return 0; }
+    return any ? 3 : 0;
+}
+
 static void ensure_pass(Target* const* col, const u32* slice, Target* dep, VkClearAttachment* load_clear, VkPipeline pipe) {
     if (pass_matches(col, slice, dep)) return;
     end_pass();
@@ -4054,7 +4232,9 @@ static void ensure_pass(Target* const* col, const u32* slice, Target* dep, VkCle
     // A restart can have the same first pipeline. Leave its hint for the
     // next occurrence of the original pass, not the tail we just split off.
     plan_pass_start(out, texture_restart ? VK_NULL_HANDLE : pipe, load_clear != NULL);
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {rw, rh}}, 1, 0, nca, ca, dep ? &da : NULL, dep && dep->aview ? &sa : NULL};
+    u32 views = pass_views(col, dep);
+    D.eye_passes += views != 0;
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {rw, rh}}, 1, views, nca, ca, dep ? &da : NULL, dep && dep->aview ? &sa : NULL};
     if (g_gp.mode) {
         GpKey q = {.w = rw, .h = rh, .ncol = (int)nca, .dfmt = dep ? dep->fmt : 0};
         for (u32 i = nca; i-- > 0;) if (col[i]) { q.id[0] = col[i]->addr; q.fmt = col[i]->fmt; }
@@ -4101,11 +4281,12 @@ static u32 stencil_ref(u32 ops, u32 refmask) {
 
 // Shaders' table loads read a per-draw copy (GcnFlat) whenever the shadow buffer is there.
 int d1_draw_flatten(void) { return D.sh_ok; }
+int d1_draw_eyes(void) { return D.eyes; }
 // The per-draw block of a stage's flattened loads (GcnFlat): read now, as the command processor
 // sees memory at this point. Returns its guest address (0 if the shader has none).
 // The last block made for a shader in this batch: when the next draw's loads read the same
 // values, it reuses that block (and the buffer copies already made for it).
-static struct { const ShaderEnt* e; u64 batch, ga, dgen, mgen; u32* raw; u32 cap; } g_fc[4096];  // mgen: the maps its device addresses are of
+static struct { const ShaderEnt* e; u64 batch, ga, dgen, mgen; u32* raw; u32 cap, eye; } g_fc[4096];  // mgen: the maps its device addresses are of
 static u32 g_flat_tmp[4096];
 // the dynamic state last set in the command buffer being recorded (GPU thread only)
 typedef struct {
@@ -4275,6 +4456,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     if (!queued && g_fc[h].e == e && g_fc[h].batch == P.batch && g_fc[h].raw && (!g_fc[h].dgen || g_fc[h].dgen == g_dump_gen) && g_fc[h].mgen == mgen &&
         !memcmp(g_fc[h].raw, blk, e->flat_dwords * 4u)) {
         P.flat_reuse++;
+        E.got[E.s] |= g_fc[h].eye;
         return g_fc[h].ga;
     }
     if ((u64)P.off + need > P.end) { P.flat_bad++; return 0; }
@@ -4299,10 +4481,15 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     g_fc[h].ga = ga;
     g_fc[h].dgen = 0;
     g_fc[h].mgen = mgen;
-    if (g_nstreams || g_ndumps || d1_draw_direct_vsharp()) {
+    if (g_nstreams || g_ndumps || D.eyes || d1_draw_direct_vsharp()) {
         u64 before = P.dump_snaps;
-        for (int i = 0; i < e->nvsh; i++) snap_vsharp(blk + e->vsh[i], 1);
+        u32 got = E.got[E.s];
+        E.got[E.s] = 0;
+        E.e = e;
+        for (int i = 0; i < e->nvsh; i++) { E.k = 16 + i; snap_vsharp(blk + e->vsh[i], 1); }
         if (P.dump_snaps != before) g_fc[h].dgen = g_dump_gen;
+        g_fc[h].eye = E.got[E.s];
+        E.got[E.s] |= got;
     }
     memcpy(D.sh_map + at, blk, e->flat_dwords * 4u);
     for (int i = 0; queued && i < e->nvsh; i++) {
@@ -4357,11 +4544,13 @@ static u32 draw_prepare(DrawMsg* h, const u32* sh, const u32* uc, ShaderEnt* vs,
     h->stream_index = di->index_addr && in_stream(di->index_addr);
     g_nbuf = g_ndirect = 0;
     for (int i = 0; i < 16; i += 4) { msg_buf(&h->user[0][i], 0); msg_buf(&h->user[1][i], 0); }
-    snap_user_vsharps(h->user[0], vs ? vs->user_vsharp_mask : 0);
-    snap_user_vsharps(h->user[1], ps ? ps->user_vsharp_mask : 0);
+    E.got[0] = E.got[1] = 0;
+    E.s = 0; E.e = vs; snap_user_vsharps(h->user[0], vs ? vs->user_vsharp_mask : 0);
+    E.s = 1; E.e = ps; snap_user_vsharps(h->user[1], ps ? ps->user_vsharp_mask : 0);
     redirect_user_dumps(h->user[0]); redirect_user_dumps(h->user[1]);
-    h->flat[0] = flat_fill(vs, h->raw[0]);
-    h->flat[1] = flat_fill(ps, h->raw[1]);
+    E.s = 0; h->flat[0] = flat_fill(vs, h->raw[0]);
+    E.s = 1; h->flat[1] = flat_fill(ps, h->raw[1]);
+    h->eye = D.eyes ? eye_draw() : 0;
     h->nbuf = g_nbuf;
     h->ndirect = g_ndirect;
     h->sh_to = P.off;
@@ -4433,6 +4622,7 @@ static void draw_compare(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt
 static void draw_send(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di, const DrawImages* img) {
     if ((u64)P.off + (vs->flat_dwords + (ps ? ps->flat_dwords : 0)) * 4ull + (4u << 20) > P.end) region_next();
     DrawMsg h = {0};
+    if (D.eyes) { E.w = 2 * fabsf(f32(ctx[0x10F])); E.h = 2 * fabsf(f32(ctx[0x111])); }
     u32 n = draw_prepare(&h, sh, uc, vs, ps, di);
     draw_fill(dq_put(d1_split, DM_DRAW, n), &h, img);
     if (split_check()) draw_compare(ctx, sh, uc, vs, ps, di, n);
@@ -4469,6 +4659,40 @@ static u32 feedback_bits(const u32* ctx, Target* const* col, const Target* dep, 
     int writes_depth = (dctl & 6) == 6 || ((dctl & 1) && (ctx[0x10C] & 0xff0000));
     if (dep && writes_depth && (dep->addr == base || (dep->saddr && dep->saddr == base))) bits |= PIPE_FB_DEPTH;
     return bits;
+}
+
+// D1_VR=3: does a draw into these targets make a picture for each eye? Then they all get one. Yes when one of them has
+// already, when the draw's shape is placed in the player's picture, or when it fills a picture out of others that have
+// one for each eye. Not for another view's shapes (shadow maps, mirrors), and not for the few pixels a whole picture is
+// summed up in (exposure, the shadow maps' reach): both eyes go by the left one's.
+static int draw_eyes(Target* const* col, Target* dep, const DrawMsg* m) {
+    Target* all[9];
+    int n = 0, any = 0;
+    for (int i = 0; i < 8; i++) if (col[i]) all[n++] = col[i];
+    if (dep) all[n++] = dep;
+    for (int i = 0; i < n; i++) {
+        if (all[i]->layers > 1 || all[i]->w * 24 < (u32)d1_render_width() || all[i]->h * 24 < (u32)d1_render_height()) return 0;
+        any |= all[i]->eyes == 2;
+    }
+    if (!any && !(m->eye & EYE_VIEW)) {
+        if (m->eye & EYE_OTHER) return 0;
+        const u32* in = m->data;
+        const ShaderEnt* stages[2] = {m->vs, m->ps};
+        for (int s = 0; s < 2 && !any; s++) {
+            int ni = stage_images(stages[s]);
+            for (int i = 0; i < ni && !any; i++) {
+                const u32* t = in + i * 8;
+                if (stages[s]->images[i].type != 9) continue;
+                const Target* from = sampled_target(((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8, t);
+                any = from && !from->fresh && eye_layers(from) == 2;
+            }
+            in += ni * 8 + stage_samplers(stages[s]) * 4;
+        }
+        if (!any) return 0;
+    }
+    for (int i = 0; i < n; i++) promote_eyes(all[i]);
+    D.eye_draws++;
+    return 1;
 }
 
 // Records a draw. m: it came through the queue; else the registers sh and uc and the images img are read here.
@@ -4547,6 +4771,7 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     // shaders never write memory). Without it the pass is the rasteriser's alone.
     static int keep_ps = -1;
     if (keep_ps < 0) { const char* e = getenv("D1_DROP_IDLE_PS"); keep_ps = e && !strcmp(e, "0"); }
+    if (D.eyes && m) draw_eyes(col, dep, m);  // (with the pixel shader still there: m has its images)
     if (!keep_ps && !any_color && ps && ps->status == ST_OK && !ps->kills && !ps->writes_depth) ps = NULL;
 
     if (!D.merge_passes) ensure_pass(col, slice, dep, NULL, VK_NULL_HANDLE);  // D1_NO_PASS_MERGE: opened before the bindings
@@ -4618,6 +4843,7 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     k.color_control = ctx[0x202] & 0x70;
     if (pm && d1vk_dual_src_blend() && gcn_blend_second(ctx, ps->outputs)) k.color_control |= PIPE_DUAL_SRC;  // as render.c translated it
     k.topo_class = topo_class;
+    if (pass_views(col, dep)) k.color_control |= PIPE_EYES;
     if (D.fb) {  // before the pipeline is asked for, so that none is built that no draw uses
         const u32* in = m ? m->data : NULL;
         ShaderEnt* stages[2] = {vs, ps};
@@ -4870,6 +5096,11 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     if (sx1 > (s32)D.pass_extent.width || !sx1) sx1 = (s32)D.pass_extent.width;
     if (sy1 > (s32)D.pass_extent.height || !sy1) sy1 = (s32)D.pass_extent.height;
     if (sx0 >= sx1 || sy0 >= sy1) { skip("empty scissor"); goto out; }
+    if (m && (m->eye >> 16) && pass_views(col, dep)) {  // a light's rectangle is where the middle of the head sees it
+        s32 far = (s32)(m->eye >> 16) + 1;
+        sx0 = sx0 > far ? sx0 - far : 0;
+        sx1 = sx1 + far < (s32)D.pass_extent.width ? sx1 + far : (s32)D.pass_extent.width;
+    }
     u32 inst = di->instances ? di->instances : 1;
     if ((u64)count * inst > (64ull << 20)) {  // garbage counts would keep the GPU busy until the driver resets it
         static int warned;
@@ -5048,7 +5279,7 @@ static int make_placeholders(void) {
         CK(vkBindImageMemory(D.dev, D.ph_img[i], D.ph_mem[i], 0));
     }
     struct { int img; VkImageViewType t; u32 layers; } v[6] = {
-        {2, VK_IMAGE_VIEW_TYPE_1D, 1}, {0, VK_IMAGE_VIEW_TYPE_2D, 1}, {1, VK_IMAGE_VIEW_TYPE_3D, 1},
+        {2, VK_IMAGE_VIEW_TYPE_1D, 1}, {0, VIEW_2D, 1}, {1, VK_IMAGE_VIEW_TYPE_3D, 1},
         {0, VK_IMAGE_VIEW_TYPE_CUBE, 6}, {2, VK_IMAGE_VIEW_TYPE_1D_ARRAY, 1}, {0, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1}};
     for (int i = 0; i < 6; i++) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, D.ph_img[v[i].img], v[i].t, VK_FORMAT_R8G8B8A8_UNORM,
@@ -5065,7 +5296,7 @@ static int make_placeholders(void) {
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
         CK(vkAllocateMemory(D.dev, &ai, NULL, &D.ph_umem));
         CK(vkBindImageMemory(D.dev, D.ph_uimg, D.ph_umem, 0));
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, D.ph_uimg, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UINT,
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, D.ph_uimg, VIEW_2D, VK_FORMAT_R8G8B8A8_UINT,
                                     {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         CK(vkCreateImageView(D.dev, &vi, NULL, &D.ph_uview));
     }
@@ -5168,6 +5399,8 @@ static void pcache_save(void) {
 int d1_draw_init(void) {
     D.dev = d1vk_device();
     D.fb = d1vk_feedback_loop();
+    const char* split = getenv("D1_DRAW_SPLIT");
+    D.eyes = d1_vr_both_wanted() && d1vk_multiview();
     D.merge_passes = !env_on("D1_NO_PASS_MERGE");
     for (int i = 0; i < NSLOT; i++) {
         Slot* sl = &D.slot[i];
@@ -5320,6 +5553,9 @@ int d1_draw_init(void) {
     u32 sdefault[4] = {0x92, 0, 0x500000, 0};  // clamp, linear
     get_sampler(sdefault);
     d1vk_geo_init(D.tl != VK_NULL_HANDLE);
+    if (d1_vr_both_wanted())
+        d1_vr_both_eyes(D.eyes && D.sh_ok && D.tl && (!split || strcmp(split, "0")) && !env_on("D1_DRAW_SPLIT_AB"),
+                        !D.eyes ? "the graphics card can't draw two views at once" : !D.sh_ok || !D.tl ? "no memory both can read" : "it needs both drawing threads");
     D.ok = 1;
     d1_log("[draw] draw execution ready (textures %s)", D.tex_on ? "read from game memory" : "off: grey stand-ins");
     return 0;
@@ -5349,6 +5585,14 @@ void d1_draw_stats(void) {
     d1_log("[draw] pipeline, descriptor set and index buffer binds left out: %lu", g_binds_skipped);
     d1_log("[draw] pass reuse: %lu splits avoided (%lu render-area pixels), %lu prefixes queued (%lu draws), %lu pre-batch texture uploads (%lu re-uploads); unused depth: %lu detached, %lu kept in open pass",
            D.pass_merges, D.pass_merge_pixels, D.pass_prefixes, D.pass_prefix_draws, D.tex_pre_uploads, D.tex_pre_reuploads, D.dep_detached, D.dep_preserved);
+    if (D.eyes) {
+        static u64 was[7];
+        u64 now[7] = {D.draws, D.eye_draws, D.eye_passes, E.pairs, E.views, E.others, E.full};
+        d1_log("[eyes] of %lu draws %lu made both eyes' pictures, in %lu passes; %lu buffers copied for each eye (%lu not: no room); views: %lu the player's, %lu others; "
+               "%lu targets have two pictures, %lu could not", now[0] - was[0], now[1] - was[1], now[2] - was[2], now[3] - was[3], now[6] - was[6], now[4] - was[4],
+               now[5] - was[5], D.eye_made, D.eye_not);
+        memcpy(was, now, sizeof was);
+    }
     d1_log("[draw] stream buffers reused %lu times, %lu not copied (no room); %lu table copies without room",
            P.snap_reuse, P.snap_fail, P.ce_fail);
     if (d1_draw_flatten())
@@ -5488,6 +5732,7 @@ static const char* cs_storage_usage(Target* tg) {
     return "no storage image";
 }
 const char* d1_draw_dispatch_compute(ShaderEnt* e, const u32* user, u32 gx, u32 gy, u32 gz) {
+    if (D.eyes) return "not together with D1_VR=3";  // targets are bound as arrays there
     if (!D.ok) return "no GPU";
     const char* why = NULL;
     DescCtx dc = {user};
