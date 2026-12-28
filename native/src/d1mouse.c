@@ -803,7 +803,8 @@ int d1_mouse_modal_hover_rect(float* x0, float* y0, float* x1, float* y1, float*
 // Language-independent detection of Settings -> Button Layout controller diagram:
 // only the controller diagram displays R3 (0xE011), L3 (0xE013), and all four D-pad arrows
 // (0xE014..0xE017) together on the same screen, regardless of game language (and none of these
-// six codepoints are rewritten by d1prompts.c).
+// six codepoints are rewritten by d1prompts.c for the keyboard; a headset's controllers have their
+// pictures on that screen too).
 static const u32 k_ctrl_layout_icon_mask = (1u << 0x11) | (1u << 0x13) | (0xFu << 0x14);
 
 typedef struct {

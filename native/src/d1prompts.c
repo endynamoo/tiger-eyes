@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// d1native: the keyboard's keys and the mouse's buttons in place of the controller's button icons in
-// the game's prompts ("Hold (E) to ..."), from the keys set in F10 > Controls.
+// d1native: what the player really presses in place of the DualShock 4's button icons in the game's prompts
+// ("Hold (E) to ..."): the keyboard's keys and the mouse's buttons, from the keys set in F10 > Controls, or the
+// buttons of the headset's controllers (D1_VR), from their layout (d1xrinput.c; the pictures: d1vrart.h).
 //
 // Build 56578's text (layout and icon codes from Project Tiger's findings, d1_kbm_prompts.cpp in its
 // shadPS4 fork; the code is our own): a string is a record {s64 offset of its parts, u32 count}, a part
@@ -24,6 +25,11 @@
 //    picture's character a glyph number of our own, and the bitmap lookup (eboot+0x8D7920) then returns
 //    our bitmap for it, drawn at the text's size. An icon that got this far by another way is replaced
 //    here too, in the colour it has.
+//
+// The icons are the glyphs of the game's own symbol font, whose glyph names say which button each is (56578):
+// E000 cross, E001 circle, E002 square, E003 triangle, E004 and E005 touchpad, E006 R2, E007 L2, E008 L1, E009 R1,
+// E010 right stick, E011 R3, E012 left stick, E013 L3, E014 to E017 d-pad up, right, down, left, E018 and E019
+// options. E020 and E021 are the discs drawn behind a face button and behind the touchpad.
 #define _GNU_SOURCE
 #include <math.h>
 #include <pthread.h>
@@ -34,6 +40,9 @@
 #include <string.h>
 #include <time.h>
 
+#include "d1vrart.h"
+#include "d1vrpad.h"
+#include "d1xrinput.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -59,7 +68,7 @@ static u32 g_next;
 static struct { u64 rec; u32 at; } g_seen[NSEEN];  // the copy last made for a record
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_debug, g_on, g_pics, g_font;  // our glyphs can be shown; there is a font to name keys with
-static atomic_int g_pad_last;  // the controller was used last (input.c)
+static int g_vr_always;  // D1_PROMPTS_DEBUG=vr: the headset's controllers' pictures, without one
 static atomic_ullong g_square_prompt_ms; // last frame a hold-Square world/Ghost prompt texture was drawn
 static atomic_ullong g_orbit_prompt_ms;  // last frame Ghost Nav Mode's hold-Triangle Go to Orbit texture was drawn
 
@@ -79,23 +88,58 @@ int d1_prompts_orbit_visible(void) {
     return t && (prompts_ms() - t) < 200;
 }
 
-enum { IC_CROSS, IC_CIRCLE, IC_SQUARE, IC_TRIANGLE, IC_R2 = 6, IC_L2, IC_L1, IC_R1, IC_RSTICK = 0x10, IC_LSTICK = 0x12, IC_OPTIONS = 0x18 };
+enum { IC_CROSS, IC_CIRCLE, IC_SQUARE, IC_TRIANGLE, IC_TOUCHPAD2, IC_TOUCHPAD, IC_R2, IC_L2, IC_L1, IC_R1, IC_RSTICK = 0x10, IC_R3, IC_LSTICK, IC_L3,
+       IC_UP, IC_RIGHT, IC_DOWN, IC_LEFT, IC_OPTIONS, IC_OPTIONS2, IC_DISC = 0x20, IC_DISC_TOUCHPAD,
+       IC_DPAD = 0x30, IC_UP_DOWN };  // these two are textures only
 // actions in settings.c
 enum { A_FWD = D1_KEY_FWD, A_BACK = D1_KEY_BACK, A_LEFT = D1_KEY_LEFT, A_RIGHT = D1_KEY_RIGHT,
        A_JUMP = D1_KEY_JUMP, A_CROUCH = D1_KEY_CROUCH, A_RELOAD = D1_KEY_RELOAD, A_USE = D1_KEY_INTERACT,
        A_ORBIT = D1_KEY_ORBIT, A_MELEE = D1_KEY_MELEE, A_GRENADE = D1_KEY_GRENADE,
        A_FIRE = D1_KEY_FIRE, A_AIM = D1_KEY_AIM, A_MENU = D1_KEY_MENU };
 
-void d1_prompts_input(int pad) { atomic_store_explicit(&g_pad_last, pad, memory_order_relaxed); }
+// ---- whose buttons ----
+enum { BY_KEYS, BY_PAD, BY_VR };
+enum { PAD_WAIT_MS = 120 };
+static atomic_int g_last = -1, g_controller = -1;  // the device used last, and the controller used last; -1: none yet
+static atomic_ullong g_pad_at;                     // since when a gamepad waits to take over from the headset's controllers
+static void last_used(u64 now, int* last, int* controller) {
+    u64 at = atomic_load(&g_pad_at);
+    int in = at && now - at >= PAD_WAIT_MS;
+    *last = in ? BY_PAD : atomic_load(&g_last);
+    *controller = in ? BY_PAD : atomic_load(&g_controller);
+}
+// From the window's thread. A gamepad takes over from the headset's controllers a moment later than anything else does, and not if they
+// are used in that moment: programs such as Virtual Desktop can make a gamepad out of them, and then each press comes both ways.
+void d1_prompts_input(int device) {
+    u64 now = prompts_ms();
+    int last, controller;
+    last_used(now, &last, &controller);
+    PadState s;
+    if (device == BY_PAD && (controller == BY_VR || (controller < 0 && d1_xrin_get(&s)))) {
+        if (!atomic_load(&g_pad_at)) atomic_store(&g_pad_at, now);
+        return;
+    }
+    atomic_store(&g_controller, device == BY_KEYS ? controller : device);
+    atomic_store(&g_last, device);
+    atomic_store(&g_pad_at, 0);
+}
 
-__attribute__((weak)) int d1_mouse_controller_layout_active(void) { return 0; }
+__attribute__((weak)) int d1_mouse_controller_layout_active(void);
 __attribute__((weak)) int d1_mouse_vehicle_ctx(void);
 __attribute__((weak)) int d1_mouse_in_vehicle(void);
 __attribute__((weak)) int d1_mouse_in_sword(void);
 
-static int keys_wanted(void) {
-    if (d1_mouse_controller_layout_active()) return 0;
-    return g_debug || g_set.prompts == 1 || (g_set.prompts == 0 && !atomic_load_explicit(&g_pad_last, memory_order_relaxed));
+static int shown_by(void) {
+    if (g_vr_always) return BY_VR;
+    int last, controller;
+    last_used(prompts_ms(), &last, &controller);
+    if (controller < 0) {  // nobody has pressed anything: in a headset they are about to
+        PadState s;
+        controller = d1_xrin_get(&s) ? BY_VR : BY_PAD;
+        if (last < 0) last = controller == BY_VR ? BY_VR : BY_KEYS;
+    }
+    if (g_debug || g_set.prompts == 1 || (g_set.prompts == 0 && last == BY_KEYS)) return d1_mouse_controller_layout_active && d1_mouse_controller_layout_active() ? BY_PAD : BY_KEYS;
+    return controller == BY_VR && g_set.vr_icons == D1_VR_ICONS_GAME ? BY_PAD : controller;
 }
 
 // a key's name, short enough for a prompt; "" when unbound (or not plain ASCII)
@@ -190,6 +234,24 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
     }
 }
 
+// The same for the headset's controllers: '\1' and the picture's name (d1vrart.h).
+static void vr_label(u32 ic, char* out, size_t n) {
+    static const u32 pad[64] = {
+        [IC_CROSS] = D1VP_CROSS, [IC_CIRCLE] = D1VP_CIRCLE, [IC_SQUARE] = D1VP_SQUARE, [IC_TRIANGLE] = D1VP_TRIANGLE,
+        [IC_TOUCHPAD2] = D1VP_TOUCHPAD, [IC_TOUCHPAD] = D1VP_TOUCHPAD, [IC_R2] = D1VP_R2, [IC_L2] = D1VP_L2, [IC_L1] = D1VP_L1, [IC_R1] = D1VP_R1,
+        [IC_RSTICK] = D1_XRIN_RSTICK, [IC_R3] = D1VP_R3, [IC_LSTICK] = D1_XRIN_LSTICK, [IC_L3] = D1VP_L3, [IC_UP] = D1VP_UP, [IC_RIGHT] = D1VP_RIGHT,
+        [IC_DOWN] = D1VP_DOWN, [IC_LEFT] = D1VP_LEFT, [IC_OPTIONS] = D1VP_OPTIONS, [IC_OPTIONS2] = D1VP_OPTIONS,
+        [IC_DPAD] = D1VP_UP | D1VP_RIGHT | D1VP_DOWN | D1VP_LEFT, [IC_UP_DOWN] = D1VP_UP | D1VP_DOWN};
+    char name[D1_XRIN_NAME];
+    out[0] = 0;
+    if (ic < 64 && pad[ic] && d1_xrin_shows(pad[ic], g_set.vr_icons, name)) snprintf(out, n, "\1%s", name);
+}
+static int is_vr(const char* l) { return l[0] == 1; }
+static void label_by(int by, u32 ic, int lone, char* out, size_t n) {
+    if (by == BY_VR) vr_label(ic, out, n);
+    else icon_label(ic, lone, out, n);
+}
+
 // ---- pictures ----
 #define PIC_CHAR 0xEC00   // the character that stands for picture 0
 #define PIC_GLYPH 0xF800  // and its glyph number (past any glyph of the game's fonts)
@@ -202,7 +264,7 @@ static pthread_mutex_t g_pic_m = PTHREAD_MUTEX_INITIALIZER;
 static int is_mouse(const char* l) { return !strcmp(l, "LMB") || !strcmp(l, "RMB") || !strcmp(l, "Mouse"); }
 // the picture for a label, or -1 (no font to draw a key with, or too many)
 static int pic_of(const char* label) {
-    if (!is_mouse(label) && !g_font) return -1;
+    if (!is_mouse(label) && !is_vr(label) && !g_font) return -1;
     int n = atomic_load(&g_npic);
     for (int i = 1; i < n; i++) if (!strcmp(g_pic[i], label)) return i;
     pthread_mutex_lock(&g_pic_m);
@@ -259,7 +321,8 @@ static float mouse_cover(const char* l, float px, float py, float W, float H, fl
 }
 
 // Draws picture `pic` for text of `size` pixels. In one colour, as all text here: a key is a solid
-// cap with its name cut out, the mouse an outline with the button to press filled.
+// cap with its name cut out, the mouse an outline with the button to press filled. A headset's controller's
+// button is as high as the game's own icons, and no wider than its touchpad.
 static BitmapGlyph* pic_draw(int pic, int size) {
     BitmapGlyph* g = calloc(1, sizeof *g);
     if (!g) return NULL;
@@ -269,9 +332,12 @@ static BitmapGlyph* pic_draw(int pic, int size) {
     if (!pic || size < 4) return g;
     const char* l = g_pic[pic];
     float S = (float)size, H = roundf(S * 0.94f), W, em = 0;
-    int mouse = is_mouse(l);
+    int mouse = is_mouse(l), vr = is_vr(l);
     if (mouse) W = roundf(S * 0.68f);
-    else {
+    else if (vr) {
+        H = S;
+        W = (float)d1_vrart_width(l + 1, size);
+    } else {
         em = S * (strlen(l) > 1 ? 0.62f : 0.74f);
         W = roundf(d1_ui_label_width(l, em) + S * 0.44f);
         if (W < H) W = H;
@@ -279,7 +345,8 @@ static BitmapGlyph* pic_draw(int pic, int size) {
     int w = (int)W, h = (int)H;
     g->buffer = calloc((size_t)w * h, 1);
     if (!g->buffer) return g;
-    if (mouse) {
+    if (vr) d1_vrart_text(l + 1, w, h, g->buffer);
+    else if (mouse) {
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) g->buffer[y * w + x] = (u8)(mouse_cover(l, x + 0.5f - W / 2, y + 0.5f - H / 2, W, H, NULL) * 255 + 0.5f);
     } else {
@@ -293,7 +360,7 @@ static BitmapGlyph* pic_draw(int pic, int size) {
         free(text);
     }
     g->rows = h; g->width = g->pitch = w;
-    int side = (int)(S * 0.07f + 0.5f);
+    int side = (int)(S * (vr ? 0.06f : 0.07f) + 0.5f);
     g->left = side;
     g->top = (int)roundf(S * 0.36f + H / 2);  // centred on the capitals
     g->advance_x = (s64)(w + 2 * side) << 16;
@@ -324,22 +391,27 @@ static int icon_of(const Part* p) {
     c = (c + p->shift) & 0xFFFF;
     return c >= 0xE000 && c < 0xE040 ? (int)(c - 0xE000) : -1;
 }
-static int face_named(void) {  // all four face buttons have a key: their discs can go
-    for (u32 i = IC_CROSS; i <= IC_TRIANGLE; i++) { char l[LABEL - 2]; icon_label(i, 0, l, sizeof l); if (!l[0]) return 0; }
+static int disc_goes(int by, int disc) {  // every button drawn on it has something to show instead
+    for (u32 i = disc == IC_DISC ? IC_CROSS : IC_TOUCHPAD; i <= (disc == IC_DISC ? IC_TRIANGLE : IC_TOUCHPAD); i++) {
+        char l[LABEL - 2];
+        label_by(by, i, 0, l, sizeof l);
+        if (!l[0]) return 0;
+    }
     return 1;
 }
-static int is_disc(int ic) { return ic == 0x20 || ic == 0x21; }  // the coloured disc drawn behind a face button
+static int is_disc(int ic) { return ic == IC_DISC || ic == IC_DISC_TOUCHPAD; }  // the coloured disc drawn behind a button
 
 static void note_unmapped(int ic) {
     static u64 told;
     if (is_disc(ic) || told >> ic & 1) return;
     told |= 1ull << ic;
-    d1_log("[prompts] button icon U+%04X has no key to show: left as the controller's", 0xE000 + ic);
+    d1_log("[prompts] button icon U+%04X has nothing to show in its place: left as the game's", 0xE000 + ic);
 }
 
 // The record to show for rec: itself, or our copy with names for its icons.
 static u64 swap(u64 rec) {
-    if (!rec || !keys_wanted()) return rec;
+    int by = rec ? shown_by() : BY_PAD;
+    if (by == BY_PAD) return rec;
     const Rec* r = (const Rec*)rec;
     u32 n = r->count;
     if (!n || n > MAX_PARTS || !r->parts) return rec;
@@ -359,9 +431,9 @@ static u64 swap(u64 rec) {
             if (is_disc(ic) && !g_debug && i + 1 < n) {  // goes with its button's icon
                 int nx = icon_of(&p[i + 1]);
                 char nn[LABEL - 2] = "";
-                if (nx >= 0 && !is_disc(nx)) icon_label((u32)nx, 0, nn, sizeof nn);
+                if (nx >= 0 && !is_disc(nx)) label_by(by, (u32)nx, 0, nn, sizeof nn);
                 if (nn[0]) continue;
-            } else icon_label((u32)ic, n == 1, name, sizeof name);
+            } else label_by(by, (u32)ic, n == 1, name, sizeof name);
             if (!name[0]) note_unmapped(ic);
         }
         Part* q = &b.p[out];
@@ -376,7 +448,7 @@ static u64 swap(u64 rec) {
                 u32 c = PIC_CHAR + (u32)pic;
                 l = snprintf(b.label[out], LABEL, "%c%c%c", 0xE0 | c >> 12, 0x80 | (c >> 6 & 0x3F), 0x80 | (c & 0x3F));
                 q->chars = 1;
-            } else q->chars = (u16)(l = snprintf(b.label[out], LABEL, bare ? "%s" : "[%s]", name));
+            } else q->chars = (u16)(l = snprintf(b.label[out], LABEL, bare ? "%s" : "[%s]", name + is_vr(name)));
             q->bytes = (u16)l;
             q->shift = 0;
             q->flags |= 4;
@@ -422,14 +494,15 @@ static void on_r12(u64* r, float* x) { (void)x; r[4] = swap(r[4]); }
 // ---- glyphs ----
 // The picture for an icon that isn't from a swapped string; 0 is the blank one, -1 leaves the icon.
 static int loose_icon(u32 ch, const char* where) {
-    if (ch < 0xE000 || ch >= 0xE040 || g_debug || !keys_wanted()) return -1;
-    int ic = (int)(ch - 0xE000);
-    if (is_disc(ic)) return face_named() ? 0 : -1;
+    if (ch < 0xE000 || ch >= 0xE040 || g_debug) return -1;
+    int ic = (int)(ch - 0xE000), by = shown_by();
+    if (by == BY_PAD) return -1;
+    if (is_disc(ic)) return disc_goes(by, ic) ? 0 : -1;
     char name[LABEL - 2];
-    icon_label((u32)ic, 0, name, sizeof name);
+    label_by(by, (u32)ic, 0, name, sizeof name);
     if (!name[0]) { note_unmapped(ic); return -1; }
     static atomic_ullong told;
-    if (!(atomic_fetch_or(&told, 1ull << ic) >> ic & 1)) d1_log("[prompts] button icon U+%04X in %s: shown as %s", ch, where, name);
+    if (!(atomic_fetch_or(&told, 1ull << ic) >> ic & 1)) d1_log("[prompts] button icon U+%04X in %s: shown as %s", ch, where, name + is_vr(name));
     return pic_of(name);
 }
 
@@ -513,6 +586,9 @@ static void on_runs_b(u64* r, float* x) { (void)x; fix_runs(*(u64*)(r[11] - 0x85
 // with the shape on it in the button's colour. Which button an RGBA8 picture of n*n shows: IC_CROSS
 // to IC_TRIANGLE, or -1. Told by its shape and colour: an outline in the middle, with nothing coloured
 // around it (a grey disc or empty).
+// Square and triangle have two more pictures, the shape cut out of a white disc (PRESSED) and of a grey one (OFF: it does
+// nothing now); and Nav Mode shows the d-pad, white, with the ways that count filled.
+enum { TEX_PRESSED = 0x40, TEX_OFF = 0x80, TEX_ICON = 0x3F };
 static int spread(const u8* p) {  // how coloured a pixel is
     int hi = p[0] > p[1] ? p[0] : p[1], lo = p[0] < p[1] ? p[0] : p[1];
     return (p[2] > hi ? p[2] : hi) - (p[2] < lo ? p[2] : lo);
@@ -527,10 +603,68 @@ static int hue_of(int r, int g, int b) {
     int h = hi == r ? 60 * (g - b) / d : hi == g ? 120 + 60 * (b - r) / d : 240 + 60 * (r - g) / d;
     return h < 0 ? h + 360 : h;
 }
+// Each picture is logged once, up to a point: the game loads the same ones again and again (one thread at a time gets here).
+static int first_time(u64 it) {
+    static u64 said[64];
+    static int n;
+    for (int i = 0; i < n; i++) if (said[i] == it) return 0;
+    if (n == 64) return 0;
+    said[n++] = it;
+    return 1;
+}
+// A disc of one grey, opaque but for what is cut out of it: TEX_PRESSED or TEX_OFF, and `hole` says where it is cut; or 0.
+static int cut_disc(const u8* p, int n, u8* hole) {
+    const u8* mid = p + (n / 2 * n + n / 2) * 4;
+    int grey = mid[0], kind = grey >= 230 ? TEX_PRESSED : grey >= 48 && grey <= 104 ? TEX_OFF : 0;
+    if (!kind || mid[3] < 250 || p[3] > 8) return 0;
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            const u8* q = p + (y * n + x) * 4;
+            float r = hypotf((float)x + 0.5f - (float)n / 2, (float)y + 0.5f - (float)n / 2), edge = (float)n / 2 - r;
+            hole[y * n + x] = edge > 1.5f && q[3] < 128;
+            if (edge < -1.5f && q[3] > 32) return 0;
+            if (edge > 1.5f && edge < (float)n * 0.05f && q[3] < 200) return 0;  // the rim is whole
+            if (q[3] > 200 && (abs(q[0] - grey) > 12 || spread(q) > 12)) return 0;
+        }
+    return kind;
+}
+// The d-pad's four arms, each pointed towards the middle: outlined, or filled
+static int dpad_of(const u8* p, int n) {
+    int sum[4][2] = {{0}}, num[4][2] = {{0}};  // the outline and the inside of each: up, right, down, left
+    float u = (float)n / 63;
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            const u8* q = p + (y * n + x) * 4;
+            float X = (float)x + 0.5f - (float)n / 2, Y = (float)y + 0.5f - (float)n / 2;
+            int arm = fabsf(X) > fabsf(Y) ? (X > 0 ? 1 : 3) : Y > 0 ? 2 : 0;
+            float out = arm & 1 ? fabsf(X) : fabsf(Y), across = arm & 1 ? fabsf(Y) : fabsf(X);
+            float in = fminf(fminf(10.5f * u - across, (float)n / 2 - out), (out - 3.5f * u - across) * 0.7071f);  // how deep in the arm
+            if (q[3] > 32 && spread(q) > 12) return -1;
+            if (in < -1.5f && q[3] > 32) return -1;
+            if (in > 0.8f && in < 2.2f * u) { sum[arm][0] += q[3]; num[arm][0]++; }
+            if (in > 4.5f * u) { sum[arm][1] += q[3]; num[arm][1]++; }
+        }
+    int filled = 0;
+    for (int a = 0; a < 4; a++) {
+        if (!num[a][0] || !num[a][1]) return -1;
+        int line = sum[a][0] / num[a][0], inside = sum[a][1] / num[a][1];
+        if (line < 48 || (inside > 16 && inside < 240)) return -1;
+        filled |= (inside >= 240) << a;
+    }
+    return filled == 0 ? IC_DPAD : filled == 5 ? IC_UP_DOWN : filled == 1 ? IC_UP : filled == 2 ? IC_RIGHT : filled == 4 ? IC_DOWN : filled == 8 ? IC_LEFT : -1;
+}
 int d1_prompts_classify(const u8* p, int n) {
-    if (n < 30 || n > 128) return -1;
+    // the game's are 42 and 63 wide. Its icons of items and subclasses are 96, and an Arc blade across a lightning is a blue cross too
+    if (n < 30 || n > 64) return -1;
+    static u8 hole[64 * 64];  // (one thread at a time gets here)
+    int cut = cut_disc(p, n, hole);
+    if (!cut && !p[3] && !p[(n / 2 * n + n / 2) * 4 + 3]) {
+        int way = dpad_of(p, n);
+        if (way >= 0 && first_time((u64)n << 8 | (u64)way)) d1_log("[prompts] button texture %dx%d: d-pad (%02X)", n, n, way);
+        if (way >= 0) return way;
+    }
     int x0 = n, y0 = n, x1 = -1, y1 = -1, in = 0, sum[3] = {0};
-#define SHAPE(X, Y) (p[((Y) * n + (X)) * 4 + 3] > 128 && spread(p + ((Y) * n + (X)) * 4) > 50)
+#define SHAPE(X, Y) (cut ? hole[(Y) * n + (X)] : p[((Y) * n + (X)) * 4 + 3] > 128 && spread(p + ((Y) * n + (X)) * 4) > 50)
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++) {
             if (SHAPE(x, y)) {
@@ -559,7 +693,7 @@ int d1_prompts_classify(const u8* p, int n) {
     float best_d = 0.0075f, near_d = 9;  // of the box's size, squared
     for (int k = IC_CROSS; k <= IC_TRIANGLE; k++) {
         const s16* own = hues[k - IC_CROSS];
-        if (hue < 0 || !((hue >= own[0] && hue <= own[1]) || hue + 360 <= own[1])) continue;
+        if (!cut && (hue < 0 || !((hue >= own[0] && hue <= own[1]) || hue + 360 <= own[1]))) continue;
         float at[64][2];
         for (int i = 0; i < steps; i++) {
             float t = (float)i / (float)steps;
@@ -595,15 +729,10 @@ int d1_prompts_classify(const u8* p, int n) {
         if (d < best_d) { best_d = d; best = k; }
     }
 #undef SHAPE
-    // each picture is logged once: the game loads the same ones again and again (one thread at a time gets here)
-    static u64 said[64];
-    static int nsaid;
-    u64 it = (u64)in << 32 | (u32)n << 24 | (u32)R << 16 | (u32)G << 8 | (u32)B;
-    for (int i = 0; i < nsaid; i++) if (said[i] == it) return best;
-    if (nsaid == 64) return best;
-    said[nsaid++] = it;
+    if (cut) best = best < IC_SQUARE ? -1 : best | cut;  // no colour to tell by: a ring and a cross are markers of all kinds
+    if (!first_time((u64)in << 32 | (u32)n << 24 | (u32)R << 16 | (u32)G << 8 | (u32)B)) return best;
     static const char* const names[] = {"cross", "circle", "square", "triangle"};
-    if (best >= 0) d1_log("[prompts] button texture %dx%d: %s, colour %d %d %d", n, n, names[best - IC_CROSS], R, G, B);
+    if (best >= 0) d1_log("[prompts] button texture %dx%d: %s%s, colour %d %d %d", n, n, names[best & TEX_ICON], cut == TEX_PRESSED ? ", pressed" : cut ? ", off" : "", R, G, B);
     else if (near_d < 9)
         d1_log("[prompts] no button: %dx%d picture, colour %d %d %d, shape %dx%d at %d,%d, %d pixels, off by %.4f", n, n, R, G, B, w, h, x0, y0, in, near_d);
     else
@@ -612,20 +741,25 @@ int d1_prompts_classify(const u8* p, int n) {
 }
 // The picture to show for that button now, or -1 for the game's own.
 // Always records live hold-prompt visibility (for Interact vs Reload & Return to Orbit) even under gamepad.
+// The pressed and the dim pictures and the d-pad stay the game's with a keyboard, and don't count as a prompt.
 int d1_prompts_button(int button) {
     if (button == IC_SQUARE)
         atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
     else if (button == IC_TRIANGLE)
         atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);
-    if (!g_on || g_debug || button < 0 || !keys_wanted()) return -1;
+    if (!g_on || g_debug || button < 0) return -1;
+    int by = shown_by();
+    if (by == BY_PAD || (by == BY_KEYS && button > IC_TRIANGLE)) return -1;
     char name[LABEL - 2];
-    icon_label((u32)button, 0, name, sizeof name);
-    if (!name[0]) { note_unmapped(button); return -1; }
-    return pic_of(name);
+    label_by(by, (u32)button & TEX_ICON, 0, name, sizeof name);
+    if (!name[0]) { if (button <= IC_OPTIONS2) note_unmapped(button); return -1; }
+    int pic = pic_of(name);
+    return pic > 0 ? pic + (button >> 6) * MAX_PIC : pic;
 }
-// Draws it, n*n RGBA: a light key with a dark name, or a mouse, as large as the disc was
+// Draws it, n*n RGBA: a light key with a dark name, a mouse, or a controller's button, as large as the disc was
 void d1_prompts_button_draw(int pic, u8* out, int n) {
-    const char* l = g_pic[pic];
+    const char* l = g_pic[pic % MAX_PIC];
+    if (is_vr(l)) { d1_vrart_button(l + 1, n, pic / MAX_PIC, out); return; }
     float N = (float)n, W, H, em = 0;
     int mouse = is_mouse(l);
     u8* text = calloc((size_t)n * n, 1);
@@ -663,6 +797,7 @@ int d1_prompts_available(void) { return g_on; }
 void d1_prompts_install(void) {
     const char* e = getenv("D1_PROMPTS_DEBUG");
     g_debug = e && *e == '1';
+    g_vr_always = e && !strcmp(e, "vr");
     if (!d1_module_by_addr(0x400000 + 0x8D5212)) return;
     g_copy = calloc(NCOPY, sizeof *g_copy);
     if (!g_copy) return;
@@ -686,7 +821,7 @@ void d1_prompts_install(void) {
         if (!d1_detour(0xA66A52, ra, sizeof ra, on_runs_a) || !d1_detour(0x9B6D58, rb, sizeof rb, on_runs_b))
             d1_log("[prompts] prompts in the world keep the controller's colours");
     }
-    if (g_on) d1_log("[prompts] button prompts: %s (F10 > Controls)", g_debug ? "icon codes (D1_PROMPTS_DEBUG)" :
+    if (g_on) d1_log("[prompts] button prompts: %s (F10 > Controls)", g_debug ? "icon codes (D1_PROMPTS_DEBUG)" : g_vr_always ? "a headset's controllers (D1_PROMPTS_DEBUG)" :
                      g_set.prompts == 1 ? "keyboard and mouse" : g_set.prompts == 2 ? "controller" : "whichever was used last");
     else d1_log("[prompts] key names in prompts not available: the text lookups aren't what build 56578 has");
     if (g_on && !g_pics) d1_log("[prompts] key pictures not available: keys are shown as text");

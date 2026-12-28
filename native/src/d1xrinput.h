@@ -11,6 +11,13 @@ int d1_xrin_get(PadState* out);              // what they press, as the game's p
 int d1_xrin_hands(D1VrHands* out);           // where the hands are when a picture begun now is seen, as the head: for everything done by a motion
 void d1_xrin_rumble(u8 large, u8 small);     // the game's vibration, until the next call
 
+// What the player presses for one of the game's pad buttons (D1VP_* in d1vrpad.h, or a whole stick), as the name of its picture
+// (d1vrart.h): "X", or "RS_+X" for X with the right stick's click held. Any thread, also before there is a headset. Several ways of
+// the d-pad at once are one picture. 0: nothing on these controllers does it.
+enum { D1_XRIN_LSTICK = 0x200000, D1_XRIN_RSTICK = 0x400000, D1_XRIN_NAME = 12 };
+enum { D1_XRIN_AUTO, D1_XRIN_TOUCH, D1_XRIN_INDEX };  // whose buttons: the controllers' in the hands, or always these
+int d1_xrin_shows(u32 button, int whose, char name[D1_XRIN_NAME]);
+
 #if defined(__has_include)
 #if __has_include(<openxr/openxr.h>)
 #ifndef XR_NO_PROTOTYPES

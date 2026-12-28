@@ -11,6 +11,7 @@
 int d1_xrin_get(PadState* out) { (void)out; return 0; }
 int d1_xrin_hands(D1VrHands* out) { (void)out; return 0; }
 void d1_xrin_rumble(u8 large, u8 small) { (void)large, (void)small; }
+int d1_xrin_shows(u32 button, int whose, char name[D1_XRIN_NAME]) { (void)button, (void)whose, (void)name; return 0; }
 #else
 
 #include <pthread.h>
@@ -81,6 +82,7 @@ static struct {  // the headset's thread's, and before that the starting thread'
     XrSpace space[4];   // of GRIP_LEFT and the three after it
     int ok, ours, failed;
     int left;           // the gun is in the left hand
+    int turn;           // the kind of controllers whose buttons are looked at next (learn_buttons)
     u64 looked;         // at the profiles, last
     D1VrPad pad;
     float strength;
@@ -157,11 +159,15 @@ static int fine(XrResult r, const char* what) {
     if (XR_FAILED(r)) d1_log("[xr] no controllers: %s answered %d", what, (int)r);
     return XR_SUCCEEDED(r);
 }
+static int gun_left(void) {
+    const char* hand = getenv("D1_VR_HAND");
+    return hand && !strcmp(hand, "left");
+}
 // The part's path for a left-handed player: the same part of the other controller. Touch has other letters there, and its only
 // menu button is on the left one for everybody.
-static const char* for_hand(int a, int kind, char* buf, size_t n) {
+static const char* for_hand(int a, int kind, int left, char* buf, size_t n) {
     const char* path = k_action[a].path[kind];
-    if (!path || !in.left || a >= GRIP_LEFT || (a == MENU && kind == TOUCH)) return path;
+    if (!path || !left || a >= GRIP_LEFT || (a == MENU && kind == TOUCH)) return path;
     int right = !strncmp(path, RH, sizeof RH - 1);
     const char* part = path + (right ? sizeof RH : sizeof LH) - 1;
     static const char* const face[][2] = {{"input/a/click", "input/x/click"}, {"input/b/click", "input/y/click"}};
@@ -172,12 +178,129 @@ static const char* for_hand(int a, int kind, char* buf, size_t n) {
 }
 #undef LH
 #undef RH
+
+// ---- the game's buttons, as the player finds them ----
+// Which part gives the game a button is asked of the layout itself: every part, and every part with another one held, is pressed in
+// d1vp_step() without the game seeing it. So the pictures can't say anything else than what the parts do, whatever the layout.
+static void set_control(D1VrControls* h, int a, float x, float y) {  // what an action is to the layout: for real presses, and for these
+    switch (a) {
+    case MOVE:      h->lx = x; h->ly = y; break;
+    case LOOK:      h->rx = x; h->ry = y; break;
+    case AIM:       h->l2 = x; break;
+    case FIRE:      h->r2 = x; break;
+    case GRENADE:   h->l1 = x; break;
+    case MELEE:     h->r1 = x; break;
+    case JUMP:      h->a = x != 0; break;
+    case CROUCH:    h->b = x != 0; break;
+    case RELOAD:    h->x = x != 0; break;
+    case SWITCH:    h->y = x != 0; break;
+    case SPRINT:    h->l3 = x != 0; break;
+    case HIGHLIGHT: h->r3 = x != 0; break;
+    case MENU:      h->menu = x != 0; break;
+    }
+}
+enum { SHOWN = 23 };  // the bits of PadState.buttons, and the two sticks
+static struct { pthread_mutex_t m; int known, kind; char name[KINDS][SHOWN][D1_XRIN_NAME]; } shown = {.m = PTHREAD_MUTEX_INITIALIZER};
+
+static u32 gives(D1VrPad* p, const D1VrControls* h, u64 now) {
+    PadState s;
+    d1vp_step(p, h, now, &s);
+    return s.buttons | (s.lx != 0x80 || s.ly != 0x80 ? D1_XRIN_LSTICK : 0) | (s.rx != 0x80 || s.ry != 0x80 ? D1_XRIN_RSTICK : 0);
+}
+// A part's name; way: '_' for one that is held, and for a stick its direction, or '!' for a click. 0: these controllers don't have it.
+static int part_name(int a, int kind, int left, char way, char* out, size_t n) {
+    char buf[XR_MAX_PATH_LENGTH];
+    const char *path = for_hand(a, kind, left, buf, sizeof buf), *part = path ? strstr(path, "/input/") : NULL;
+    static const struct { const char* part; char what; } k_part[] = {{"a/", 'A'}, {"b/", 'B'}, {"x/", 'X'}, {"y/", 'Y'}, {"trigger/", 'T'},
+        {"select/", 'T'}, {"squeeze/", 'G'}, {"thumbstick", 'S'}, {"menu/", 'M'}, {"trackpad/", 'P'}};
+    if (!part) return 0;
+    for (unsigned i = 0; i < sizeof k_part / sizeof *k_part; i++) {
+        if (strncmp(part + 7, k_part[i].part, strlen(k_part[i].part))) continue;
+        // Touch has its letters once, so they say the hand too
+        char hand[2] = {strstr(path, "/right/") ? 'R' : 'L'}, does[2] = {k_part[i].what == 'S' || way == '_' ? way : 0};
+        snprintf(out, n, "%s%c%s", kind == TOUCH && i < 4 ? "" : hand, k_part[i].what, does);
+        return 1;
+    }
+    return 0;
+}
+static void learn_kind(const D1VrPad* like, int kind, int left, char name[SHOWN][D1_XRIN_NAME]) {
+    u32 found = 0;
+    // a press that ends, one that lasts, one with another part held: whichever does it first is the easiest
+    for (int pass = 0; pass < 3; pass++)
+        for (int a = MOVE; a <= MENU; a++) {
+            if (!k_action[a].path[kind]) continue;
+            int stick = k_action[a].type == XR_ACTION_TYPE_VECTOR2F_INPUT;
+            for (int hold = pass == 2 ? AIM : MENU; hold <= MENU; hold++) {
+                if (pass == 2 && (hold == a || !k_action[hold].path[kind])) continue;
+                for (int w = 0; w < (stick ? 4 : 1); w++) {
+                    D1VrPad p = *like;
+                    D1VrControls c = {0};
+                    d1vp_reset(&p);
+                    u64 t = 1000;
+                    u32 own = gives(&p, &c, t), got;
+                    if (pass == 2) {
+                        set_control(&c, hold, 1, 0);
+                        gives(&p, &c, t += 10);
+                        own |= gives(&p, &c, t += 400);  // long enough for a chord, too short for what a long press does
+                    }
+                    set_control(&c, a, stick ? (float)(w == 3) - (float)(w == 2) : 1, (float)(w == 0) - (float)(w == 1));
+                    got = gives(&p, &c, t += 10);
+                    got |= gives(&p, &c, t += pass == 1 ? 1500 : 60);
+                    set_control(&c, a, 0, 0);
+                    got = (got | gives(&p, &c, t += 10)) & ~own & ~found;
+                    for (int bit = 0; bit < SHOWN; bit++) {
+                        if (!(got >> bit & 1)) continue;
+                        char held[D1_XRIN_NAME] = "", part[D1_XRIN_NAME];
+                        int whole = 1u << bit == D1_XRIN_LSTICK || 1u << bit == D1_XRIN_RSTICK;
+                        if (pass == 2 && !part_name(hold, kind, left, '_', held, sizeof held)) continue;
+                        if (!part_name(a, kind, left, whole ? 0 : stick ? "^v<>"[w] : pass == 1 ? '_' : '!', part, sizeof part)) continue;
+                        snprintf(name[bit], D1_XRIN_NAME, "%.5s%s%.5s", held, held[0] ? "+" : "", part);
+                        found |= 1u << bit;
+                    }
+                }
+            }
+        }
+}
+static void learn_buttons(const D1VrPad* like, int left, int from, int to) {
+    for (int k = from; k <= to; k++) {
+        char name[SHOWN][D1_XRIN_NAME] = {0};
+        learn_kind(like, k, left, name);
+        pthread_mutex_lock(&shown.m);
+        memcpy(shown.name[k], name, sizeof name);
+        shown.known |= k == KINDS - 1;
+        pthread_mutex_unlock(&shown.m);
+    }
+}
+int d1_xrin_shows(u32 button, int whose, char name[D1_XRIN_NAME]) {
+    pthread_mutex_lock(&shown.m);
+    int known = shown.known;
+    pthread_mutex_unlock(&shown.m);
+    if (!known) learn_buttons(&(D1VrPad){0}, gun_left(), 0, KINDS - 1);  // no headset yet, or none at all
+    pthread_mutex_lock(&shown.m);
+    int kind = whose == D1_XRIN_TOUCH ? TOUCH : whose == D1_XRIN_INDEX ? INDEX : shown.kind;
+    name[0] = 0;
+    for (int bit = 0; bit < SHOWN; bit++) {
+        if (!(button >> bit & 1)) continue;
+        const char* one = shown.name[kind][bit];
+        size_t n = strlen(one);
+        if (!n) { name[0] = 0; break; }
+        if (!name[0]) { memcpy(name, one, n + 1); continue; }
+        // more ways of one stick: up with down, or all of it
+        size_t have = strlen(name);
+        if (strncmp(name, one, n - 1) || have > n || !strchr("^v<>", one[n - 1])) { name[0] = 0; break; }
+        name[n - 1] = button == (D1VP_UP | D1VP_DOWN) ? '|' : 0;
+    }
+    pthread_mutex_unlock(&shown.m);
+    return name[0] != 0;
+}
+
+// ---- setting up, with the runtime ----
 static int suggest(unsigned p) {
     XrActionSuggestedBinding b[ACTIONS];
     XrInteractionProfileSuggestedBinding s = {.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, .suggestedBindings = b};
     for (int a = 0; a < ACTIONS; a++) {
         char other[XR_MAX_PATH_LENGTH];
-        const char* path = for_hand(a, k_profile[p].kind, other, sizeof other);
+        const char* path = for_hand(a, k_profile[p].kind, in.left, other, sizeof other);
         if (!path) continue;
         b[s.countSuggestedBindings].action = in.act[a];
         if (!fine(in.xrStringToPath(in.inst, path, &b[s.countSuggestedBindings++].binding), path)) return 0;
@@ -204,7 +327,7 @@ void d1_xrin_attach(XrInstance inst, XrSession session) {
         if (!fine(in.xrCreateAction(in.set, &ac, &in.act[a]), k_action[a].name)) return;
     }
     const char* hand = getenv("D1_VR_HAND");
-    in.left = hand && !strcmp(hand, "left");
+    in.left = gun_left();
     if (hand && *hand && !in.left && strcmp(hand, "right")) d1_log("[xr] D1_VR_HAND=%s is neither left nor right: using right", hand);
     char known[128] = "";
     for (unsigned p = 0; p < sizeof k_profile / sizeof *k_profile; p++) {
@@ -223,6 +346,7 @@ void d1_xrin_attach(XrInstance inst, XrSession session) {
     }
     in.strength = d1_vr_env("D1_VR_RUMBLE", 1.0f, 0.0f, 4.0f);
     d1vp_reset(&in.pad);
+    learn_buttons(&in.pad, in.left, 0, KINDS - 1);
     in.ok = 1;
     d1_log("[xr] controls ready: %s%s", known, in.left ? "; the gun is in the left hand" : "");
 }
@@ -253,19 +377,13 @@ static void stick(XrSession s, int a, float* x, float* y, int* on) {
 }
 static int read_controls(XrSession s, D1VrControls* h) {  // 0: neither controller is on
     int on = 0;
-    stick(s, MOVE, &h->lx, &h->ly, &on);
-    stick(s, LOOK, &h->rx, &h->ry, &on);
-    h->l2 = amount(s, AIM, &on);
-    h->r2 = amount(s, FIRE, &on);
-    h->l1 = amount(s, GRENADE, &on);
-    h->r1 = amount(s, MELEE, &on);
-    h->a = (u8)button(s, JUMP, &on);
-    h->b = (u8)button(s, CROUCH, &on);
-    h->x = (u8)button(s, RELOAD, &on);
-    h->y = (u8)button(s, SWITCH, &on);
-    h->l3 = (u8)button(s, SPRINT, &on);
-    h->r3 = (u8)button(s, HIGHLIGHT, &on);
-    h->menu = (u8)button(s, MENU, &on);
+    for (int a = MOVE; a <= MENU; a++) {
+        float x = 0, y = 0;
+        if (k_action[a].type == XR_ACTION_TYPE_VECTOR2F_INPUT) stick(s, a, &x, &y, &on);
+        else if (k_action[a].type == XR_ACTION_TYPE_FLOAT_INPUT) x = amount(s, a, &on);
+        else x = (float)button(s, a, &on);
+        set_control(h, a, x, y);
+    }
     return on;
 }
 
@@ -300,7 +418,15 @@ static void which_controllers(XrSession s, u64 now) {
         u32 n = 0;
         if (st.interactionProfile) in.xrPathToString(in.inst, st.interactionProfile, sizeof name, &n, name);
         d1_log("[xr] the %s controller: %s", i ? "right" : "left", name);
+        for (unsigned p = 0; p < sizeof k_profile / sizeof *k_profile; p++) {
+            if (strcmp(name, k_profile[p].path)) continue;
+            pthread_mutex_lock(&shown.m);
+            shown.kind = k_profile[p].kind;
+            pthread_mutex_unlock(&shown.m);
+        }
     }
+    learn_buttons(&in.pad, in.left, in.turn, in.turn);  // a layout may change while the game runs. One kind at a time: 50 us
+    in.turn = (in.turn + 1) % KINDS;
 }
 
 static void buzz(XrSession s, int hand, float strength, int ms) {  // hand: 1 the gun's
