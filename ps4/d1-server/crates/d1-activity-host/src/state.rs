@@ -332,6 +332,9 @@ pub enum StepWhen {
     At(Duration),
     /// `+N`: N seconds after the previous step.
     AfterPrevious(Duration),
+    /// `~N`: the same, but left out when the client gets past the trigger of the step after it first (the Ghost's
+    /// words to a player who dawdles).
+    IfWaiting(Duration),
     /// `@T[,T2..]|N`: when the client reports one of the incident types (udt 18), or N seconds
     /// after the previous step if it never does. 56578: 2681 = a cinematic started, 891 = one
     /// stopped, 1726 = the player asked to skip it (the host decides; the client keeps playing).
@@ -544,7 +547,7 @@ pub fn trigger_report(image: &[u8]) -> Option<(u32, u8, u16)> {
 }
 
 impl StepWhen {
-    /// Parse `N`, `+N`, `@T|N`, `%S|N` or `~|N` (seconds may be fractional).
+    /// Parse `N`, `+N`, `~N`, `@T|N`, `%S|N` or `~|N` (seconds may be fractional).
     pub fn parse(s: &str) -> Option<Self> {
         let secs = |t: &str| t.parse::<f32>().ok().and_then(|v| Duration::try_from_secs_f32(v).ok());
         if let Some(rest) = s.strip_prefix('^') {
@@ -587,6 +590,9 @@ impl StepWhen {
         }
         if let Some(rest) = s.strip_prefix('+') {
             return secs(rest).map(Self::AfterPrevious);
+        }
+        if let Some(rest) = s.strip_prefix('~') {
+            return secs(rest).map(Self::IfWaiting);
         }
         secs(s).map(Self::At)
     }
@@ -3801,6 +3807,20 @@ impl ActivityInstance {
             .unwrap_or_else(|| self.area_spawn(region))
     }
 
+    /// Whether the client is past the trigger the first of `steps` waits for: it reported it, or one that a later step waits
+    /// for, or it is in the area the way leads to. An area only a later trigger leads to says nothing about this one.
+    fn past_trigger(&self, steps: &[MissionStep]) -> bool {
+        let mut triggers = 0;
+        steps.iter().any(|step| match step.when {
+            StepWhen::OnTrigger { group, kind, index, .. } => {
+                triggers += 1;
+                self.trigger_reports.iter().any(|(n, used)| *n == (group, kind, index) && !used)
+            }
+            StepWhen::OnSlice { slice, .. } => triggers < 2 && self.current_slice == Some(slice),
+            _ => false,
+        })
+    }
+
     /// Move to the latest mission step that is due. Returns true when the step changed, so the
     /// caller sends its state now instead of waiting for the repeat interval.
     fn advance_mission(&mut self, now: Instant) -> bool {
@@ -3809,17 +3829,22 @@ impl ActivityInstance {
         };
         let t0 = *self.mission_t0.get_or_insert(now);
         let elapsed = now.saturating_duration_since(t0);
-        let i = self.mission_step.map_or(0, |s| s + 1);
+        let mut i = self.mission_step.map_or(0, |s| s + 1);
+        if matches!(steps.get(i), Some(MissionStep { when: StepWhen::IfWaiting(_), .. })) && self.past_trigger(&steps[i + 1..]) {
+            tracing::info!("⭐ mission step {i}: left out, the client is past the next step's trigger");
+            i += 1;
+        }
         // The activity this schedule completes, if any step does (its started/ended below).
         let completes = steps.iter().find_map(|s| s.complete);
         let Some(step) = steps.get(i).cloned() else {
             return false;
         };
         let prev = self.mission_step_at.unwrap_or(t0);
+        let past = self.past_trigger(&steps[i..]);
         // A step already held was due when it was held (a consumed trigger report stays consumed).
         let due = self.held_step == Some(i) || match step.when {
             StepWhen::At(d) => elapsed >= d,
-            StepWhen::AfterPrevious(d) => now.saturating_duration_since(prev) >= d,
+            StepWhen::AfterPrevious(d) | StepWhen::IfWaiting(d) => now.saturating_duration_since(prev) >= d,
             StepWhen::OnTrigger { group, kind, index, timeout } => {
                 let hit = self.trigger_reports.iter_mut().find(|(n, used)| *n == (group, kind, index) && !used);
                 let reported = hit.is_some();
@@ -3827,12 +3852,8 @@ impl ActivityInstance {
                     *used = true;
                     tracing::info!("⭐ mission step {i}: player trigger {group:#010x}/{kind:#x}/{index}");
                 }
-                // The client is already in the area the way leads to: it passed the trigger without a report.
-                let beyond = !reported
-                    && steps[i + 1..]
-                        .iter()
-                        .take_while(|s| !matches!(s.when, StepWhen::OnTrigger { .. }))
-                        .any(|s| matches!(s.when, StepWhen::OnSlice { slice, .. } if self.current_slice == Some(slice)));
+                // It passed the trigger without a report.
+                let beyond = !reported && past;
                 if beyond {
                     tracing::info!("⭐ mission step {i}: the client is past player trigger {group:#010x}/{kind:#x}/{index}");
                 }
@@ -6389,6 +6410,38 @@ mod tests {
         let (mut i, now) = hold_fixture(false, &[when]);
         assert!(!i.advance_mission(now + timeout - Duration::from_millis(1)));
         assert!(i.advance_mission(now + timeout), "a client that never reports sees the film all the same");
+    }
+
+    /// A trigger the client missed holds nothing once it reports one further on, and neither is lost for its own step.
+    #[test]
+    fn a_trigger_is_passed_once_a_later_one_is_reported() {
+        let (mut i, now) = hold_fixture(false, &[on_trigger(TRIG), StepWhen::AfterPrevious(Duration::from_secs(3)), on_trigger(TRIG2)]);
+        i.on_client_message(&slice_image(Some(24), None), now);
+        let at = |s| now + Duration::from_secs(s);
+        assert!(!i.advance_mission(at(1)));
+        i.trigger_reports.push((TRIG2, false));
+        assert!(i.advance_mission(at(1)), "the later trigger stands for the missed one");
+        assert!(!i.advance_mission(at(2)), "the pause between them stays");
+        assert!(i.advance_mission(at(4)));
+        assert!(i.advance_mission(at(4)), "and the later trigger's own step still has its report");
+        assert!(!i.advance_mission(at(5)));
+    }
+
+    /// `~N`: words for a player who dawdles are said once, and not to one who has gone on.
+    #[test]
+    fn a_step_for_a_dawdling_player_is_left_out_once_they_went_on() {
+        let line = StepWhen::parse("~27.4").unwrap();
+        assert_eq!(line, StepWhen::IfWaiting(Duration::from_secs_f32(27.4)));
+        let steps = |i: &ActivityInstance| i.mission_step;
+        let (mut i, now) = hold_fixture(false, &[line.clone(), on_trigger(TRIG)]);
+        assert!(!i.advance_mission(now + Duration::from_secs(27)));
+        assert!(i.advance_mission(now + Duration::from_secs(28)));
+        assert_eq!(steps(&i), Some(1), "the line");
+        let (mut i, now) = hold_fixture(false, &[line, on_trigger(TRIG)]);
+        i.trigger_reports.push((TRIG, false));
+        assert!(i.advance_mission(now + Duration::from_secs(10)));
+        assert_eq!(steps(&i), Some(2), "the trigger's step, without the line");
+        assert!(!i.advance_mission(now + Duration::from_secs(40)), "nor afterwards");
     }
 
     /// A player who reaches the next area without the trigger before its border being reported does not wait for its time limit;
