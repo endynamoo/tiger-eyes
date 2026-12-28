@@ -1905,8 +1905,8 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     }
     int refresh = g_mouse_refresh && mouse_active && d1_render_cap() > 0;
     if (have_blend) {
-        blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, mouse_active ? g_span_yaw : 0.0f,
-                        mouse_active ? g_span_pitch : 0.0f, &tl_blend);
+        int aligned = mouse_active || (is_fp && d1_vr_on());  // the head goes on turning under a window
+        blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, aligned ? g_span_yaw : 0.0f, aligned ? g_span_pitch : 0.0f, &tl_blend);
         cnt_add(&c_cam_blends, 1);
     } else {
         tl_blend = now;

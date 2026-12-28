@@ -826,7 +826,7 @@ static int res_put(u64 va, u64 want_old, u64 val, int bytes, int dry) {
 static int g_render_w = 1920, g_render_h = 1080;
 int d1_render_width(void) { return g_render_w; }
 int d1_render_height(void) { return g_render_h; }
-static void on_node(u64* r, float* x) { (void)r; x[0] = roundf(x[0] * (float)g_render_h / 1080.0f); }
+static void on_node(u64* r, float* x) { (void)r; x[0] = roundf(x[0] * (float)d1_ui_height() / 1080.0f); }
 
 static int res_all(u32 w, u32 h, u32 pool_mb, u32 arena_mb, int dry) {
     int ok = 1;
@@ -1433,6 +1433,7 @@ int main(int argc, char** argv) {
     install_guards();
     d1_settings_load();
     apply_resolution();
+    d1_hud_boot();
     d1_guards_install();
     d1_rate_boot();
     d1_tele_install();

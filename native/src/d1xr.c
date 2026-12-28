@@ -23,6 +23,7 @@
 // (openxr/openxr.h) this file builds to stubs.
 #include "d1xr.h"
 #include "d1vr.h"
+#include "d1vrroom.h"
 
 #if defined(__has_include)
 #if __has_include(<openxr/openxr.h>) && __has_include(<openxr/openxr_platform.h>)
@@ -109,6 +110,7 @@ static struct {
     float left_tan[4];   // that eye's edges
     int window;          // what the window shows in stereo: WIN_*
     int stereo;          // the eyes are shown, not the flat screen
+    D1VrBlink blink;     // the headset's thread's
     int flat_run;        // pictures without a label in a row
     struct { D1VrPose eye[2]; float tan[2][4]; u64 ns; } next, filled, seen;  // the pair recorded, submitted, released
 } xr;
@@ -626,7 +628,7 @@ static int headset_frame(void) {
     else if (any) quad = screen_layer();
     const XrCompositionLayerBaseHeader* layers[] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : (const XrCompositionLayerBaseHeader*)&quad};
     XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
-                         .layerCount = fs.shouldRender && any ? 1 : 0, .layers = layers};
+                         .layerCount = fs.shouldRender && any && d1_vr_blink(&xr.blink, stereo, xr_now()) ? 1 : 0, .layers = layers};
     screen_next(&xr.flat);  // before the wait: the pictures that come during it have to go somewhere
     screen_next(&xr.eyes);
     locked = queue_enter();

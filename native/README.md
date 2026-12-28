@@ -393,7 +393,7 @@ Closing the window stops the game and prints the summary.
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/vr_stereo_test.c`, `tools/vr_warp_test.c`, `tools/vr_effects_test.c`, `tools/hud_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -412,18 +412,27 @@ What to know:
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and there are no motion controllers.
+- In stereo there is no zoom when aiming, the HUD is far away, and there are no motion controllers.
+  Aiming down sights brings the weapon in front of one eye (`D1_VR_SIGHT_EYE`); the slower walk and the steadier shots are the game's.
+- Stereo frames are drawn without what the game does to a finished picture and to its camera: depth of field, motion blur, dark corners,
+  colour fringes, film grain, camera shake and bob. The flat screen keeps them. `D1_VR_KEEP` brings them back by name.
+- Leaning starts from where the head is when stereo begins, and the stick turns evenly between the game's 30 steps a second.
+- A tutorial's window that waits for a button stays in stereo. Between stereo and the flat screen the headset is dark for a blink.
 
 | variable | default | |
 |---|---|---|
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
-| `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. Menus have the same shape then |
+| `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
 | `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `eyes`: whichever eye is drawn |
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
-| `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
-| `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
 | `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
+| `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5). Further, and the camera comes along |
+| `D1_VR_KEEP` | - | effects to keep in stereo: `focus`, `blur`, `vignette`, `fringes`, `grain`, `shake`, with commas between them, or `all` |
+| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
+| `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky |
+| `D1_VR_SIGHT_EYE` | 2 | the eye that looks along the sights: 1 left, 2 right, 0 neither |
+| `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). A Guardian's eyes are 1.6 units above the ground, so 1 should be right |
 
 ## Network (Project Tiger This PC servers)
 
@@ -538,7 +547,9 @@ Not yet tested in the game, or between two PCs.
 - `tools/`: gcndis, gcnxlate, xlate_vktest, lock_test (the Windows locks)
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
-- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim. `src/d1vrroom.h`: even turning,
+  moving about in the room, the blink. `src/d1vrfx.c`: the game's picture effects and camera shake, left out in stereo
+- `src/d1hud.c`: the game's interface in a picture that isn't 16:9, its size and distance in stereo
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

@@ -54,6 +54,8 @@ int d1_teleport_on(void) { return 0; }
 int d1_mem_valid(u64 addr, u64 len) { (void)addr; (void)len; return 0; }
 int d1_render_height(void) { return 1080; }
 int d1_render_width(void) { return d1_render_height() * 16 / 9; }
+int d1_ui_width(void) { return d1_render_width(); }
+int d1_ui_height(void) { return d1_render_height(); }
 void d1_prompts_input(int pad) { (void)pad; }
 int d1_prompts_orbit_visible(void) { return 0; }
 void d1_capture_request(void) {}

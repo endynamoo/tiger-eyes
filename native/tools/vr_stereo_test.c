@@ -91,12 +91,15 @@ static void test_geometry(void) {
         head(0, 0, 0, 0, 0, 0, 0);
         learn();
         float hy = rnd(-3, 3), hp = rnd(-1.4f, 1.4f), hr = rnd(-0.7f, 0.7f), gy = rnd(-3, 3), late = rnd(-0.2f, 0.2f), ref = rnd(-3, 3);
-        float x = rnd(-0.25f, 0.25f), y = rnd(-0.25f, 0.25f), z = rnd(-0.25f, 0.25f);
-        head(hy, hp, hr, x, y, z, n & 1 ? 0.09f : 0);
+        float x = rnd(-0.16f, 0.16f), y = rnd(-0.16f, 0.16f), z = rnd(-0.16f, 0.16f);
         float base = gy + late - ref, seen[2][4], m[2][16];
         D1VrCam eye[2], aim[2], game = camera(gy, rnd(-1, 1));
         float shift[2][3];
         u32 tag[2];
+        eye[0] = game;  // the first picture has the head at the room's middle, and that is where the game's camera is from then on
+        assert(d1_vr_view(&eye[0], late, ref, 1, &aim[0], shift[0]) && dot(V.org, V.org) == 0);
+        V.right_next = 0;
+        head(hy, hp, hr, x, y, z, n & 1 ? 0.09f : 0);
         for (int e = 0; e < 2; e++) {
             eye[e] = game;
             tag[e] = d1_vr_view(&eye[e], late, ref, 1, &aim[e], shift[e]);
@@ -273,6 +276,7 @@ static void test_aim(void) {
         game_yaw += flight_yaw; game_pitch += flight_pitch;  // the simulation takes what the last look pass gave
         flight_yaw = flight_pitch = 0;
         D1VrLook l;
+        V.turn.ns -= 33333333ull;  // a tick has passed
         if (!have) hy = 0.7f, head(hy, hp, 0.1f, 0, 0, 0, 0);
         assert(d1_vr_look(have, &ref, game_pitch, 1 / 30.0f, stick, &l));
         ref += l.head;
@@ -284,7 +288,9 @@ static void test_aim(void) {
         float sh[3];
         V.right_next = 0;
         assert(d1_vr_view(&c, flight_yaw, ref, 1, &aim, sh));
-        assert(fabsf(wrap(atan2f(aim.fwd[1], aim.fwd[0]) - (body + hy + 0.02f))) < 0.02f);
+        float unshown = d1_vr_turn_left(&V.turn, V.pair[V.id % PAIRS].ns);  // the stick's turn comes in evenly, not all at the tick
+        assert(fabsf(wrap(atan2f(aim.fwd[1], aim.fwd[0]) - (body - unshown + hy + 0.02f))) < 0.02f);
+        assert(unshown <= 0 && unshown > -120 * k_deg / 30 * 1.6f);  // never much more than a tick of it
         assert(fabsf(asinf(aim.fwd[2]) - hp) < 1e-3f);
         if (f > 60) assert(fabsf(game_pitch + flight_pitch - hp) < 0.03f);  // the aim has settled on the head's pitch
     }
@@ -314,11 +320,59 @@ static void test_room(void) {
         for (int k = 0; k < 3; k++) assert(fabsf(V.pair[V.id % PAIRS].lean[k] - first.pos[k]) < 1e-3f);
     }
     d1_vr_recenter();
-    head(0, 0, 0, 3, 0, 0, 0);  // no further from the game's camera than allowed
+    // wherever the head is then, it is where the game's camera is
+    static const struct { float x, lean; } walk[] = {{3, 0}, {3.2f, 0.2f}, {3.4f, 0.4f}, {3.6f, 0.5f}, {3.8f, 0.5f},  // no further from it than allowed
+                                                     {3.7f, 0.4f}, {3.5f, 0.2f},  // and back at once, not only after the way that was too far
+                                                     {-2.0f, 0.2f}};              // the headset has moved its play space: nobody walked
+    for (unsigned i = 0; i < sizeof walk / sizeof *walk; i++) {
+        head(0, 0, 0, walk[i].x, 0, 0, 0);
+        V.right_next = 0;
+        c = camera(0, 0);
+        d1_vr_view(&c, 0, 0, 1, &aim, sh);
+        const float* lean = V.pair[V.id % PAIRS].lean;
+        assert(fabsf(sqrtf(dot(lean, lean)) - walk[i].lean) < 1e-3f);
+    }
+    V.pair[V.id % PAIRS].ns -= 2 * k_away_ns;  // a menu, and the player has sat down elsewhere
+    head(0, 0, 0, -1.8f, 0, 0, 0);
     V.right_next = 0;
     c = camera(0, 0);
     d1_vr_view(&c, 0, 0, 1, &aim, sh);
-    assert(fabsf(sqrtf(dot(V.pair[V.id % PAIRS].lean, V.pair[V.id % PAIRS].lean)) - 0.5f) < 1e-3f);
+    assert(dot(V.pair[V.id % PAIRS].lean, V.pair[V.id % PAIRS].lean) < 1e-6f);
+}
+
+// Aiming down sights: the weapon stands as it was made for one eye, and that eye is the player's, not the point between the two
+static void test_sight(void) {
+    fresh();
+    head(0.4f, 0.1f, 0.2f, 0, 0, 0, 0);
+    learn();
+    D1VrCam c, aim;
+    float sh[2][3];
+    for (int aiming = 0; aiming < 2; aiming++) {
+        d1_vr_aiming(aiming);
+        if (aiming) V.pair[V.id % PAIRS].ns -= 2 * k_away_ns;  // long enough for the weapon to be there
+        for (int e = 0; e < 2; e++) {
+            c = camera(1, 0);
+            assert(d1_vr_view(&c, 0, 0, 1, &aim, sh[e]) && V.right_next == !e);
+        }
+        float apart[3] = {sh[0][0] - sh[1][0], sh[0][1] - sh[1][1], sh[0][2] - sh[1][2]};
+        assert(fabsf(sqrtf(dot(apart, apart)) - 0.064f) < 2e-4f);  // its depth stays right
+        float right = sqrtf(dot(sh[1], sh[1]));
+        assert(fabsf(right - (aiming ? 0.0f : 0.032f)) < 2e-4f);
+    }
+    // on the way there it moves without a step
+    d1_vr_aiming(0);
+    float last = 0;
+    for (int i = 0; i < 30; i++) {
+        V.pair[V.id % PAIRS].ns = vr_now() - 11111111ull;
+        V.right_next = 0;
+        c = camera(1, 0);
+        d1_vr_view(&c, 0, 0, 1, &aim, sh[0]);
+        float at = V.pair[V.id % PAIRS].at_eye;
+        if (!i) last = at;
+        assert(at <= last && last - at < 0.1f);
+        last = at;
+    }
+    assert(last == 0);
 }
 
 static void test_off(void) {
@@ -360,6 +414,7 @@ int main(void) {
     test_flips();
     test_aim();
     test_room();
+    test_sight();
     puts("vr_stereo_test: ok");
     return 0;
 }

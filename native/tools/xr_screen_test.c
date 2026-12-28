@@ -510,6 +510,8 @@ static void test_stereo(void) {
     assert(g_blit_from == H(VkImage, GAME) && g_blit.srcOffsets[1].x == 1920 && g_blit.dstOffsets[0].x == 0);
     assert(present_tag(960, 540, r) && released() == flat && g_blits == 2);
     assert(F.chain.width == 2048 && F.chain.height == 576 && g_blit.dstOffsets[0].x == 1024 && g_blit.dstOffsets[1].x == 2048);  // side by side, as large as fits
+    assert(headset_frame() && released() == flat + 1 && !F.layers && xr.blink.until > xr_now());  // dark for a blink first
+    xr.blink.until = 0;
     assert(headset_frame() && released() == flat + 1 && F.stereo && F.layers == 1);
     // shown from where it was drawn, not from where the head is now; each eye its own half, at the angles really drawn
     assert(fabsf(F.view[0].pose.position.x - 0.07f) < 1e-6f && fabsf(F.view[1].pose.position.x - 0.13f) < 1e-6f);
@@ -559,9 +561,13 @@ static void test_stereo(void) {
     assert(fabsf(F.view[0].pose.position.x - 0.47f) < 1e-6f);
     // a menu: after a few flat pictures the flat screen, and stereo again with the next pair
     assert(!present(960, 540) && !present(960, 540) && headset_frame() && F.stereo);
-    assert(present(960, 540) && headset_frame() && !F.stereo && F.layers == 1);
+    assert(present(960, 540) && headset_frame() && !F.layers);
+    xr.blink.until = 0;
+    assert(headset_frame() && !F.stereo && F.layers == 1);
     l = draw(); r = draw();
-    assert(!present_tag(960, 540, l) && headset_frame() && !F.stereo && present_tag(960, 540, r) && headset_frame() && F.stereo);
+    assert(!present_tag(960, 540, l) && headset_frame() && !F.stereo && F.layers == 1 && present_tag(960, 540, r) && headset_frame() && !F.layers);
+    xr.blink.until = 0;
+    assert(headset_frame() && F.stereo);
     // an eye the game didn't draw as told has no projection: its pair isn't shown
     D1VrCam c = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
     float shift[3];

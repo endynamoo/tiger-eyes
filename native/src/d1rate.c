@@ -1192,6 +1192,7 @@ static void install_vr(void) {
         return;
     }
     d1_vr_ready(d1_detour(0x591710, s_upd, 6, on_vr_clock));
+    d1_vr_effects_boot();
 }
 
 void d1_rate_boot(void) {
