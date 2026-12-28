@@ -299,7 +299,7 @@ static void test_stereo(void) {
         near3(root.ps, (float[3]){e ? -0.03f : 0.03f, 0.4f * cosf(pitch) + 0.2f * sinf(pitch), 0.4f * sinf(pitch) - 0.2f * cosf(pitch)});
     }
     D1VrPose drawn[2];
-    float half[2];
+    float half[2][4];
     u64 ns;
     assert(d1_vr_pair(tag[0]) == d1_vr_pair(tag[1]) && d1_vr_drawn(d1_vr_pair(tag[0]), drawn, half, &ns));
     // the flips find their eyes

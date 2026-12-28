@@ -457,10 +457,12 @@ mouse work beside them. **Not yet tried in a headset.**
 | `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
+| `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. Menus have the same shape then |
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
-| `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160). A 16:9 picture has to be this wide to be high enough |
+| `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
+| `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
 
 ## Network (Project Tiger This PC servers)
 

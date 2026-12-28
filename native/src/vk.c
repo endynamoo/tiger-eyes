@@ -2288,6 +2288,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
         barrier(cb, sc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     }
+    seen.plain = !mods_drawn && !d1_ui_open();
     int in_headset = d1_xr_record(cb, &seen);
     shot_record(cb, f, sc);
     barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);

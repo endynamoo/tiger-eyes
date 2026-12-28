@@ -27,6 +27,7 @@ typedef int (*D1VrSource)(D1VrHead* out);
 void d1_vr_source(D1VrSource head);
 
 int d1_vr_wanted(void);        // D1_VR=2
+int d1_vr_eye_size(u32* w, u32* h);  // D1_VR_EYE: the size of an eye's picture, for the game to draw at. 0: none asked for
 void d1_vr_ready(int clock);   // the hooks are in; clock: time can be held between the eyes
 int d1_vr_on(void);            // wanted, and the hooks are in
 
@@ -39,6 +40,9 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
 // After a first-person view is built with this field of view: its projection matrix. Nothing is drawn in stereo
 // until one has made sense.
 void d1_vr_projection(u32 tag, float fov, const float m[16]);
+// A stereo view's projection matrix, once the game has built it and before anything reads it: gives it the edges the
+// headset needs instead of the game's 16:9 shape, so that less is drawn that no eye sees. 0: left as it is.
+int d1_vr_frustum(u32 tag, float m[16]);
 void d1_vr_recenter(void);     // the player recentred in the headset's own menu
 void d1_vr_recenter_at(const D1VrHead* h, D1VrPose* at);  // ... or by our own controls, with the head here. at: its place and the way it faces, upright
 
@@ -59,7 +63,7 @@ float d1_vr_game_pitch(void);
 
 static inline int d1_vr_eye(u32 tag) { return (int)(tag & 1u); }       // 0 left, 1 right
 static inline u32 d1_vr_pair(u32 tag) { return tag >> 1; }             // from 1
-// The poses and the picture's half angles (tangents: across, up) a pair was drawn with, and when its head pose was taken
+// The poses and each picture's edges (tangents, as in D1VrHead) a pair was drawn with, and when its head pose was taken
 // (CLOCK_MONOTONIC). 0: too old, or never complete.
-int d1_vr_drawn(u32 pair, D1VrPose eye[2], float half[2], u64* ns);
+int d1_vr_drawn(u32 pair, D1VrPose eye[2], float tan[2][4], u64* ns);
 float d1_vr_env(const char* name, float def, float lo, float hi);  // a number from the environment, checked

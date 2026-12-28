@@ -26,6 +26,7 @@
 
 #include "d1.h"
 #include "settings.h"
+#include "d1vr.h"
 #include "ui.h"
 
 Module g_modules[MAX_MODULES];
@@ -822,7 +823,8 @@ static int res_put(u64 va, u64 want_old, u64 val, int bytes, int dry) {
 // The Director's map (found and fixed first in that fork, d1_video.cpp): most of it scales with the
 // screen height, but the nodes for the Tower, the events and a few more are placed at plain 1080p
 // pixels (eboot+0x9DEC60). x, then y, is in xmm0 on its way to the frame there.
-static int g_render_h = 1080;
+static int g_render_w = 1920, g_render_h = 1080;
+int d1_render_width(void) { return g_render_w; }
 int d1_render_height(void) { return g_render_h; }
 static void on_node(u64* r, float* x) { (void)r; x[0] = roundf(x[0] * (float)g_render_h / 1080.0f); }
 
@@ -865,17 +867,23 @@ static int res_all(u32 w, u32 h, u32 pool_mb, u32 arena_mb, int dry) {
 static void apply_resolution(void) {
     int fixed;
     u32 h = (u32)d1_settings_resolution(&fixed), w = h * 16 / 9;
-    if (h <= 1080) return;
-    u32 pool = h > 1440 ? 1152 : 512, arena = h > 1440 ? 3600 : 2900;
+    // D1_VR=2: a picture in the shape of an eye. Of a 16:9 one that is high enough for the headset, most of the width is never seen.
+    u32 eye_w = 0, eye_h = 0;
+    int eye = d1_vr_eye_size(&eye_w, &eye_h);
+    if (eye) { w = eye_w; h = eye_h; fixed = 1; }
+    if (!eye && h <= 1080) return;
+    int large = (u64)w * h > 2560u * 1440u;
+    u32 pool = large ? 1152 : 512, arena = large ? 3600 : 2900;
     if (!res_all(w, h, pool, arena, 1)) {
         d1_log("[res] render resolution not changed: this eboot is not the one these places were found in (build 56578)");
         return;
     }
     res_all(w, h, pool, arena, 0);
+    g_render_w = (int)w;
     g_render_h = (int)h;
     static const u8 store[] = {0xC5, 0xFA, 0x11, 0x85, 0x78, 0xFF, 0xFF, 0xFF};  // vmovss [rbp-0x88], xmm0
     int nodes = d1_detour(0x9DEDA3, store, sizeof store, on_node) && d1_detour(0x9DEE01, store, sizeof store, on_node);
-    d1_log("[res] render resolution %ux%u from %s (render-target pool %u MB, GPU arena %u MB)%s", w, h, fixed ? "the launcher (D1_RESOLUTION)" : "the settings",
+    d1_log("[res] render resolution %ux%u from %s (render-target pool %u MB, GPU arena %u MB)%s", w, h, eye ? "D1_VR_EYE" : fixed ? "the launcher (D1_RESOLUTION)" : "the settings",
            pool, arena, nodes ? "" : "; the Director's nodes keep their 1080p places");
 }
 

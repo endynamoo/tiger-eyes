@@ -654,9 +654,9 @@ static void cui_update_modal_buttons(u64 top, D1MouseUiMode mode, int allow_log)
     }
     float cw = cui_widget_prop(top, 3);
     float ch = cui_widget_prop(top, 4);
-    // Build 56578 0x987888: when prop 3/4 are 0, CUI falls back to the 1920x1080 PS4 display canvas.
-    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = 1920.0f;
-    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = 1080.0f;
+    // Build 56578 0x987888: when prop 3/4 are 0, CUI falls back to the display canvas: the render size.
+    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = (float)d1_render_width();
+    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = (float)d1_render_height();
     float ox = cui_widget_prop(top, 1);
     float oy = cui_widget_prop(top, 2);
 
@@ -941,8 +941,8 @@ static void on_cursor(u64* r, float* x) {
     float* xy = (float*)(root + 0x350);
     float cw = cui_widget_prop(root, 3);
     float ch = cui_widget_prop(root, 4);
-    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = 1920.0f;
-    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = 1080.0f;
+    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = (float)d1_render_width();
+    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = (float)d1_render_height();
 
     // If a modal popup just closed, sync the restored menu cursor to where the pointer ended up.
     int synced = 0;
