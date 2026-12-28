@@ -85,4 +85,5 @@ static inline u32 d1_vr_pair(u32 tag) { return tag >> 1; }             // from 1
 // The poses and each picture's edges (tangents, as in D1VrHead) a pair was drawn with, and when its head pose was taken
 // (CLOCK_MONOTONIC). 0: too old, or never complete.
 int d1_vr_drawn(u32 pair, D1VrPose eye[2], float tan[2][4], u64* ns);
+int d1_vr_edges(u32 tag, float tan[4]);  // one eye's edges as drawn, before its pair is whole. 0: not known
 float d1_vr_env(const char* name, float def, float lo, float hi);  // a number from the environment, checked

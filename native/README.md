@@ -411,7 +411,7 @@ What to know:
 - The build needs the OpenXR headers (`openxr/openxr.h`): `build-win.ps1 -OpenXrInclude <folder>` or `$env:OPENXR_INCLUDE`
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
-  the window flickers between the two eyes.
+  the window keeps the left eye (`D1_VR_WINDOW`).
 - In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and one hand holds the gun: no second hand, holsters or reloading by hand yet.
 
 The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
@@ -480,6 +480,8 @@ What these say is read when the game starts: a change takes a restart.
 | `D1_VR_GUN_PITCH` | 0 | the barrel over the controller's own pointing line, degrees (-60 to 60) |
 | `D1_VR_MUZZLE` | 0.3 | from the hand to the barrel's end, metres (0 to 1.5) |
 | `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0.32, -0.13, -0.14 | the point of the first-person model that lies in the hand, from the eye, metres (-1 to 1) |
+| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair`: both eyes side by side; `eyes`: whichever eye is drawn |
+| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
