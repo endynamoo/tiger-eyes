@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1abilities.c src/d1sprint.c src/d1discord.c
+SRCS += src/d1interp.c src/d1mods.c src/d1abilities.c src/d1sprint.c src/d1discord.c src/d1travel.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -206,7 +206,7 @@ build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -ldl -lm
 
-build/mods_glue_test: tools/mods_glue_test.c src/input.c src/d1mouse.c src/settings.c src/d1mods.c src/d1mods.h src/d1abilities.c src/d1abilities.h src/d1sprint.h src/d1rules.h src/ui.h $(MOD_OBJS)
+build/mods_glue_test: tools/mods_glue_test.c src/input.c src/d1mouse.c src/settings.c src/d1mods.c src/d1mods.h src/d1abilities.c src/d1abilities.h src/d1sprint.h src/d1rules.h src/d1travel.c src/d1travel.h src/ui.h $(MOD_OBJS)
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -DD1MOD_DEV -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(MOD_OBJS) -pthread -ldl -lm
 
@@ -306,7 +306,11 @@ build/check/rate_pacer_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread -lm
 ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
-build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
+build/check/button_picture_test: src/d1prompts.c src/d1padart.h src/pad_map.h src/d1.h src/settings.h
+# another controller's buttons; pad_icons_test <file>.ppm draws them all
+build/check/pad_icons_test$(CHECK_SUFFIX): src/d1prompts.c src/d1padart.h src/pad_map.h src/input.c src/d1.h src/settings.h src/ui.h ../mods/button-icons/mod.json
+build/check/pad_icons_test$(CHECK_SUFFIX): CHECK_EXTRA := -fwhole-program
+build/check/pad_icons_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
 DRAW_CHECKS := $(addprefix build/check/,$(DRAW_TESTS))
 $(DRAW_CHECKS): src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
 # Same-translation-unit tests retain only the offline functions they exercise.
@@ -319,6 +323,10 @@ build/check/abilities_test$(CHECK_SUFFIX): src/d1abilities.c src/d1abilities.h s
 build/check/abilities_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 build/check/sprint_test$(CHECK_SUFFIX): src/d1sprint.c src/d1sprint.h src/d1.h
 build/check/sprint_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
+build/check/travel_test$(CHECK_SUFFIX): src/d1travel.c src/d1travel.h src/d1.h
+build/check/travel_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
+# gcc 16 stops here as gcc 15 does on win_compat_test: an internal error (choose_baseaddr), see there
+build/check/travel_test.exe: CHECK_EXTRA := -UNDEBUG -fno-asynchronous-unwind-tables
 build/check/discord_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
 build/check/code_poke_test$(CHECK_SUFFIX): src/detour.c src/trampoline.h src/d1.h
 build/check/code_poke_test$(CHECK_SUFFIX): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
@@ -385,7 +393,9 @@ mods: $(MODRUN)
 run-mods: $(MODS_TEST) $(MODRUN)
 	rm -rf build/mods/tmp
 	./$(MODS_TEST) ../mods build/mods/tmp src/settings.c
+	./$(MODRUN) ../mods/button-icons ../mods/button-icons/events.txt > build/mods/button-icons-session.txt
 	./$(MODRUN) ../mods/chat ../mods/chat/events.txt > build/mods/chat-session.txt
 	./$(MODRUN) ../mods/ability-colours ../mods/ability-colours/events.txt > build/mods/ability-colours-session.txt
 	./$(MODRUN) ../mods/no-sprint-cooldown ../mods/no-sprint-cooldown/events.txt > build/mods/no-sprint-cooldown-session.txt
+	./$(MODRUN) ../mods/tower-travel ../mods/tower-travel/events.txt > build/mods/tower-travel-session.txt
 check: run-mods

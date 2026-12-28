@@ -99,11 +99,23 @@
                 if (!Number.isInteger(rgb) || rgb < 0 || rgb > 0xffffff) throw new Error('abilityColour needs 0xRRGGBB, or nothing');
                 host.abilityColour(rgb);
             },
+            buttonIcons: controller => host.buttonIcons(controller === undefined || controller === null ? null : String(controller)),
         },
         player: {
             sprintCooldown(on) {
                 if (on !== undefined && typeof on !== 'boolean') throw new Error('sprintCooldown needs true or false');
                 host.sprintCooldown(on !== false);
+            },
+        },
+        travel: {
+            here: () => host.travel(0, 0),
+            may(activity) {
+                if (!Number.isInteger(activity)) throw new Error('travel.may needs an activity');
+                return host.travel(1, activity);
+            },
+            go(activity) {
+                if (!Number.isInteger(activity)) throw new Error('travel.go needs an activity');
+                return host.travel(2, activity);
             },
         },
         keyName(setting) {

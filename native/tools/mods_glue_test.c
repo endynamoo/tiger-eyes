@@ -12,6 +12,7 @@
 #include "../src/settings.c"
 #include "../src/d1mods.c"
 #include "../src/d1abilities.c"
+#include "../src/d1travel.c"
 
 static bool keys[512];
 static int panel, shown, typing_on, typing_off;
@@ -56,6 +57,8 @@ int d1_mem_valid(u64 addr, u64 len) { (void)addr; (void)len; return 0; }
 int d1_render_height(void) { return 1080; }
 void d1_prompts_input(int pad) { (void)pad; }
 int d1_prompts_orbit_visible(void) { return 0; }
+static char buttons[32];  // the controller whose buttons the prompts show (tools/pad_icons_test.c)
+int d1_prompts_pad(const char *controller) { snprintf(buttons, sizeof buttons, "%s", controller ? controller : ""); return 1; }
 void d1_capture_request(void) {}
 static int cooldown = 1;  // of the sprint (tools/sprint_test.c)
 void d1_sprint_cooldown(int on) { cooldown = on; }
@@ -157,6 +160,15 @@ int main(void) {
     d1_mods_start();
     assert(d1_mods_on());
 
+    // what a mod asks about the way out of the Tower reaches d1travel.c, each question its own function
+    assert(!k_host.travel(NULL, D1MOD_TRAVEL_HERE, 0) && k_host.travel(NULL, D1MOD_TRAVEL_MAY, 93) == -1 && !k_host.travel(NULL, D1MOD_TRAVEL_GO, 93));
+    g_here = 1;
+    g_answer[93] = KNOWN | YES;
+    assert(k_host.travel(NULL, D1MOD_TRAVEL_HERE, 0) == 1 && k_host.travel(NULL, D1MOD_TRAVEL_MAY, 93) == 1);
+    assert(k_host.travel(NULL, D1MOD_TRAVEL_GO, 93) == 1 && g_go == 93);
+    g_here = 0;
+    g_go = -1;
+
     // chat stays shut on the title screen: Enter is the game's
     d1_mods_frame(1920, 1080);
     press(40);
@@ -236,8 +248,10 @@ int main(void) {
     assert(!d1_mods_captured());
     keys[40] = 0;
 
+    // the Button icons mod reaches the prompts, and they are the game's own again once the mods stop
+    assert(d1mod_set_on("button-icons", 1) && !strcmp(buttons, "Xbox One"));
     d1_mods_stop();
-    assert(!d1_mods_on());
+    assert(!d1_mods_on() && !buttons[0]);
     press(40);
     assert(!d1_mods_captured());
     servers();
