@@ -87,7 +87,8 @@ such as "Hold to pick up". Choose Xbox 360, Xbox One or PS3 below the switch. An
 - You choose the controller yourself: the mod doesn't look at which one is plugged in.
 - Some pictures stay the PS4's: the controller in the game's settings, the two sticks with LS and RS on them, and the d-pad in Nav Mode.
 
-Nobody has seen it in the game yet (build 56578). So far it has only been tested without the game.
+Seen in the game on This PC (build 56578, native), each of the three: orbit, the Director, the character screen, the super's message and
+Nav Mode on patrol. Not tried yet: a real controller of each kind, "Hold to pick up", popups, the Button Layout page and shared servers.
 
 ### Item maker
 
