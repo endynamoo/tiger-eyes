@@ -306,6 +306,12 @@ script sc_area():
                'drop_3': ('ambient_mars', '9f5429a5', '75179c09', 'pf_event_countdown_dropship'),
                'drop_one': ('ambient_moon', '9f5429a5', '75179c09', 'pf_event_countdown_dropship')}
 
+    @staticmethod
+    def without_targets(text):
+        """An event bundle's script without the target's events, for a made-up area that has none."""
+        text = re.sub(r' +bundle_\w+\.make_room\(\)\n +pf_event_patrol\[\d\]\.run\(\)\n +sleep\(\d+\)\n +bundle_\w+\.event_is_over\(\)\n +sleep\(next_event\)\n', '', text)
+        return re.sub(r'.*pf_event_patrol.*\n(?: +event\.arm\(\)\n)?', '', text)
+
     def warsat(self, inside, deploys=True, full=None, kind='2factions'):
         """A Warsat of ours (the one two factions fight over, or one of WARSATS) on made-up rows: its objective, the lines that were said, what
         its Warsat was told and each wave's bodies, when `inside(seconds)` players are in the circle that long after the Ghost went out and the game says after `full` seconds that the bar is."""
@@ -335,7 +341,7 @@ script sc_area():
             for f in own.glob('*_event_warsat_*.esu'):
                 (es / f.name).write_bytes(f.read_bytes())
             home = 'ambient_mars' if kind == 'drop_one' else area
-            text = (scripts / home / 'es' / home / home / f'bundle_{events}.es').read_text(encoding='utf-8')
+            text = self.without_targets((scripts / home / 'es' / home / home / f'bundle_{events}.es').read_text(encoding='utf-8'))
             if kind == 'drop_one':      # its own area has the crews as well: it takes the place of the one on Mars, with a way for each of its ships
                 point = f'{prefab}[0].pf_point'
                 ways = ''.join(f'    {point}[{n}].comes_from({point}[{n}].cps_dropship_point_enter, 0, {turns})\n' for n, turns in ((1, 'false'), (2, 'true')))
@@ -408,14 +414,15 @@ script sc_area():
         rt = Runtime(lambda m: None, lambda line: None)
         rt.nav_places = {(0x1234, 7): [1.5, -2.5, 3]}
         objective = PlayerObjective(rt, 0x1234, 'po', (32, 0))
-        point, thing = Row(rt, 0x1234, 'ap', (44, 7)), Object(rt, 0x1234, 'o', (4, 7))
+        point, thing, enemy = Row(rt, 0x1234, 'ap', (44, 7)), Object(rt, 0x1234, 'o', (4, 7)), Actor(rt, 0x1234, 'e', (2, 7))
         placed = {}
         for rt.activity in ('mission_made_up', 'ambient_made_up'):
-            for on in (point, thing):
+            for on in (point, thing, enemy):
                 objective.m_nav_point_activate(on)
                 self.assertEqual(objective.nav[0]['ref'], on.ref())
                 placed[rt.activity[:7], on.name] = 'x' in objective.nav[0]
-        self.assertEqual(placed, {('mission', 'ap'): True, ('mission', 'o'): True, ('ambient', 'ap'): True, ('ambient', 'o'): False})
+        self.assertEqual(placed, {('mission', 'ap'): True, ('mission', 'o'): True, ('mission', 'e'): True,
+                                  ('ambient', 'ap'): True, ('ambient', 'o'): False, ('ambient', 'e'): False})
 
     def test_a_warsat_is_defended_by_whoever_stands_in_its_circle(self):
         # Two players; nobody for 20 s in the middle. The game says when the bar is full, and that ends it.
@@ -478,6 +485,7 @@ script sc_area():
                  *((n, 4) for n in ('o_ketch_intro', 'o_event_fiction_device_temp', 'o_event_dropship_beacon_pt', *(f'o_dropship_cov[{i}]' for i in range(4)))),
                  ('tv_engagement', 58), ('pt_engagement', 29),
                  *((f'ps_{n}', 56) for n in ('tank_dropship_enter', 'tank_dropship_exit', *(f'fodder_dropship_{w}_{k}' for w in ('enter', 'exit') for k in ('initial', 'reinforce'))))]
+        self.names = names
         rows = [{'name': f'{prefab}[0].{n}', 'typeId': t, 'typeIndex': i} for i, (n, t) in enumerate(names)]
         at = {n: i for i, (n, _) in enumerate(names)}
         said, now, due = [], 0, []
@@ -490,7 +498,7 @@ script sc_area():
             for f in (*own.glob('*_event_walker*.esu'), own / 'ambient_cosmo_event_crews_skiff.esu'):
                 (es / f.name).write_bytes(f.read_bytes())
             text = (own / 'ambient_cosmo' / 'bundle_7c2845cf.es').read_text(encoding='utf-8')
-            text = re.sub(r' +sleep\(next_event\)\n +bundle_\w+\.make_room\(\)\n +pf_event_tank_drop\[[12]\]\.run\(\)\n +bundle_\w+\.event_is_over\(\)\n', '', text)
+            text = re.sub(r' +sleep\(next_event\)\n +bundle_\w+\.make_room\(\)\n +pf_event_tank_drop\[[12]\]\.run\(\)\n +sleep\(\d+\)\n +bundle_\w+\.event_is_over\(\)\n', '', text)
             (es / world / 'area.es').write_text(text.replace('0x7c2845cf', f'{bundle:#x}').replace('walker, 3>', 'walker, 1>'), encoding='utf-8')
             (es / world / 'bundle_eb6a66ed.es').write_text(self.PATROL, encoding='utf-8')
             (es / f'{world}.es').write_text(f'@activity("{world}")\n', encoding='utf-8')
@@ -547,7 +555,7 @@ script sc_area():
         self.assertGreaterEqual(seat[1][0] - seat[0][0], 60, 'once the Skiff is there')
         shown = next(o for o in objective if o['state'] == 2)
         self.assertFalse('progress' in shown or 'progressItem' in shown, 'no counter: its content has none')
-        self.assertEqual([p['ref']['typeId'] for p in shown['navPoints']], [4], 'its marker hangs on the beacon at the drill')
+        self.assertEqual([self.names[p['ref']['typeIndex']][0] for p in shown['navPoints']], ['o_event_fiction_device_temp'], 'its marker hangs on the drill')
         self.assertEqual(objective[-2]['navPoints'], [], 'until it is over')
         self.assertEqual({o['countdown']['duration'] for o in objective if 'countdown' in o}, {300.0})
         self.assertEqual((objective[-2]['state'], objective[-2]['tier'], objective[-1]['state']), (3, 3, 0))
@@ -565,6 +573,216 @@ script sc_area():
             self.assertEqual({o['task'] for o in orders.values()}, {0}, 'everybody is told to retreat')
         objective, lines, _, _, _ = self.walker(1, came=False)
         self.assertEqual((lines, [o for o in objective if 'tier' in o]), (['announce_generic'], []), 'nobody came: no result')
+
+    def target(self, hurt, counts=True):
+        """ambient_mars's own target on made-up rows, with five places on his way: its objective, the lines that were said, and his orders
+        with the second they came, when he has `hurt(seconds)` health left so long after he came. `counts`: the game says when he left a
+        place and, ten seconds after his orders, that he is at the next."""
+        world, bundle, prefab = 'ambient_made_up', 0x1234, 'pf_event_patrol'
+        lines = ['announce', 'engage', 'update_progress', 'ending_progress', 'complete_gold_generic', 'complete_silver_generic',
+                 'complete_bronze_generic', 'complete_failure', 'music1']
+        names = [('pf_preset.po_event_patrol', 32), ('pf_preset.seq_intro_behavior', 5), *((f'pf_preset.seq_patrol_{n}', 5) for n in lines),
+                 ('sq_boss', 1), ('sq_boss__cell_boss', 2), ('obj_boss_path', 3), ('o_goal', 4)]
+        rows = [{'name': f'{prefab}[0].{n}', 'typeId': t, 'typeIndex': i} for i, (n, t) in enumerate(names)]
+        at = {n: i for i, (n, _) in enumerate(names)}
+        said, now, due = [], 0, []
+        rt = Runtime(said.append, lambda line: None)
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, D1_SCRIPTHOST_EVENT_WAIT='5'):
+            t = Path(t)
+            es = t / world / 'es' / world
+            (es / world).mkdir(parents=True)
+            own = REPO / 'ps4/scripts/56578/ambient_mars/es/ambient_mars'
+            for f in own.glob('*_event_target*.esu'):
+                (es / f.name).write_bytes(f.read_bytes())
+            text = (own / 'ambient_mars' / 'bundle_e0984f46.es').read_text(encoding='utf-8')
+            (es / world / 'area.es').write_text(text.replace('0xe0984f46', f'{bundle:#x}'), encoding='utf-8')
+            (es / world / 'bundle_4b13d95c.es').write_text(self.PATROL + 'post pf_encounter_dropship_bunker\n', encoding='utf-8')
+            (es / 'post.esu').write_text('objective _objective\n', encoding='utf-8')
+            (es / f'{world}.es').write_text(f'@activity("{world}")\n', encoding='utf-8')
+            tasks = [{'name': 100 - i, 'influencer': i + 1} for i in range(5)]
+            post = {'name': 'pf_encounter_dropship_bunker._objective', 'typeIndex': 7}
+            (t / f'{world}.json').write_text(json.dumps({'world': world, 'bundles': [
+                {'bundle': bundle, 'rows': rows}, {'bundle': 0x5678, 'rows': [{**post, 'typeId': 3}]}]}), encoding='utf-8')
+            (t / f'{world}.orders.json').write_text(json.dumps(
+                {str(bundle): [{'name': f'{prefab}[0].obj_boss_path', 'typeIndex': at['obj_boss_path'], 'tasks': tasks}],
+                 str(0x5678): [{**post, 'tasks': [{'name': 1, 'influencer': 9}]}]}), encoding='utf-8')
+            for m in ({'type': 'hello', 'activity': world, 'tick_hz': 10, 'bundles_path': str(t / f'{world}.json')},
+                      {'type': 'active_bundles', 'bundles': [bundle, 0x5678]}, {'type': 'start'}):
+                rt.handle(m, [t / world])
+        objective, said_lines, orders, came = [], [], [], None
+        while now < 5000 and not (objective and objective[-1]['state'] == 0):
+            now += 1
+            for m in [m for tick, m in due if tick == now]:
+                rt.handle({'bundle': bundle, **m}, [])
+            if came and (now - came) % 10 == 0:
+                rt.handle({'type': 'actor_health', 'bundle': bundle, 'type_index': at['sq_boss__cell_boss'], 'fraction': hurt((now - came) // 10)}, [])
+            rt.handle({'type': 'tick', 'now': now}, [])
+            for c in [c for m in said if m['type'] == 'rows' for c in m['changes']]:
+                kind, index, state = c['kind'], c['item']['typeIndex'], c['state']
+                if kind == 'playerObjective':
+                    objective.append({'now': now, **state})
+                elif kind == 'sequence' and state.get('playing') and 'seq_patrol_' in names[index][0]:
+                    said_lines.append(names[index][0].split('seq_patrol_')[1])
+                elif kind == 'actor':
+                    came = now if state['placed'] else None
+                elif kind == 'squad' and state.get('placedAt') is not None:
+                    told = sorted(state.get('temperaments') or [])
+                    self.told = (self.told if orders else []) + ([told] if not orders or told != self.told[-1] else [])
+                    self.way_out = state['objective']['bundle'] == 0x5678
+                    if not orders or orders[-1][1:] != (state['task'], state['taskInfluencer']):
+                        orders.append(((now - (came or now)) // 10, state['task'], state['taskInfluencer']))
+                        if counts:
+                            due += [(now + 100 * k + 10, {'type': 'squad_alive', 'type_index': index, 'count': k}) for k in (0, 1)]
+            self.assertEqual([m for m in said if m['type'] == 'error' or 'missing' in m], [])
+            said.clear()
+        return objective, said_lines, orders
+
+    def test_a_target_goes_his_way_and_is_worth_gold_when_he_falls_in_time(self):
+        objective, lines, orders = self.target(lambda s: 1 - s / 250 if s < 185 else 0)
+        shown = next(o for o in objective if o['state'] == 2 and o['navPoints'])
+        self.assertEqual([p['ref'] for p in shown['navPoints']], [{'bundle': 0x1234, 'typeId': 2, 'typeIndex': 12}], 'the marker hangs on him')
+        self.assertEqual(objective[-2]['navPoints'], [], 'until it is over')
+        self.assertEqual({o['countdown']['duration'] for o in objective if 'countdown' in o}, {300.0})
+        self.assertEqual((objective[-2]['state'], objective[-2]['tier'], objective[-1]['state']), (3, 3, 0))
+        self.assertEqual([o[1:] for o in orders], [(0, 1), (4, 5), (3, 4), (2, 3), (0, 9)], 'his way has its orders from the end, and the last of them is another bundle\'s')
+        self.assertTrue(self.way_out)
+        always_move, runs = fnv1('temper_always_move'), [fnv1('temper_combat_flee'), fnv1('temper_combat_no_melee')]
+        self.assertEqual(self.told[:5], [[], [always_move], [], [always_move], []], 'he goes and stays, goes and stays')
+        self.assertIn(sorted([*runs, always_move]), self.told, 'and then runs')
+        # a quarter of the first 270 s at each, until he is down to a third
+        self.assertEqual([round(o[0]) for o in orders[:3]], [0, 68, 135])
+        self.assertLess(orders[4][0] - orders[3][0], 15, 'badly hurt he waits nowhere')
+        self.assertEqual(lines, ['announce', 'engage', 'music1', 'update_progress', 'ending_progress', 'complete_gold_generic'])
+        self.assertFalse(any(fnv1('temper_despawn') in t for t in self.told), 'he lies where he fell')
+        counts = [o['progress']['current'] for o in objective if 'progress' in o]
+        self.assertEqual((sorted(counts), max(counts), shown['progress']['total']), (counts, 4, 5))
+
+    def test_a_target_who_gets_away_pays_for_what_he_lost(self):
+        for left, tier, line in ((0.2, 2, 'complete_silver_generic'), (0.3, 1, 'complete_bronze_generic'), (0.8, 1, 'complete_bronze_generic')):
+            objective, lines, orders = self.target(lambda s: 1 if s < 40 else left)
+            self.assertEqual((objective[-2]['state'], objective[-2]['tier'], lines[-1]), (3, tier, line))
+            self.assertEqual(objective[-2]['progress'], {'current': 5, 'total': 5})
+            self.assertEqual(orders[-1][0] < 120, left < 0.33, 'he runs for it once he is badly hurt')
+            self.assertTrue(any(fnv1('temper_despawn') in t for t in self.told))
+            self.assertEqual(self.told[-1], [], 'the next one is told nothing')
+        objective, lines, _ = self.target(lambda s: 1)
+        self.assertEqual((lines, [o for o in objective if 'tier' in o]), (['announce', 'complete_failure'], []), 'nobody hurt him: no result')
+        self.assertEqual(objective[-2]['state'], 4)
+
+    def test_a_target_who_does_not_get_there_goes_on_but_does_not_get_away(self):
+        objective, _, orders = self.target(lambda s: 1 if s < 10 else 0.5, counts=False)
+        self.assertEqual([(round(o[0], -1), o[1]) for o in orders], [(0, 0), (60, 4), (120, 3), (180, 2), (240, 0)])
+        self.assertEqual({o['progress']['current'] for o in objective if 'progress' in o}, {0}, 'only the places he came to count')
+        self.assertEqual((objective[-2]['state'], objective[-2]['tier']), (3, 1))
+        self.assertGreater(objective[-2]['now'] - objective[1]['now'], 2990, 'when the time is up')
+
+    def sacrifices(self, let_through, came=True):
+        """ambient_venus's own Vex event on made-up rows: its objective, the lines that were said and each squad a cloud let out, as [second,
+        squad, bodies, its task, the point the cloud stood at]. The first `let_through` of those on their way to the conflux give themselves
+        up there, 20 s after they came; whoever else comes is killed. `came`: somebody is there."""
+        world, bundle, prefab = 'ambient_made_up', 0x1234, 'pf_event_vex_block'
+        lines = ['announce', 'engage', 'update_hostile', 'complete_gold', 'complete_silver', 'complete_bronze', 'complete_failure', 'music1']
+        small = ['goblin_double', 'goblin_triple', 'hobgoblin_goblin_double', 'minotaur_single', 'minotaur_goblin_double']
+        marching = [f'sq_{n}' for n in (*small, 'big_wave_1st', 'big_wave_2nd', 'big_wave_3rd')]
+        names = [('pf_preset.po_event_vex_block', 32), ('pf_preset.seq_intro_behavior', 5), *((f'pf_preset.seq_vex_block_{n}', 5) for n in lines),
+                 *((n, 1) for n in (*marching, 'sq_harpies', 'sq_hydra', 'sq_initial_vex')), ('obj_vex_block', 3), ('o_vex_block', 4),
+                 *((f'o_vex_cov[{i}]', 4) for i in range(6)), ('o_event_beacon', 4), ('tv_engagement', 58), ('pt_engagement', 29),
+                 *((f'pf_point[{i}].sq_vex_cloud{n}', k) for i in range(3) for n, k in (('', 1), ('__pilot', 2))),
+                 *((n, 45) for n in ('ps_initial_drop_point', 'ps_big_wave_drop', 'ps_guards_drop', *(f'ps_drop_point[{i}]' for i in range(8))))]
+        self.names = names
+        rows = [{'name': f'{prefab}[0].{n}', 'typeId': t, 'typeIndex': i} for i, (n, t) in enumerate(names)]
+        said, due, now = [], [], 0
+        rt = Runtime(said.append, lambda line: None)
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, D1_SCRIPTHOST_EVENT_WAIT='5'):
+            t = Path(t)
+            es = t / world / 'es' / world
+            (es / world).mkdir(parents=True)
+            own = REPO / 'ps4/scripts/56578/ambient_venus/es/ambient_venus'
+            for f in own.glob('*_event_vex*.esu'):
+                (es / f.name).write_bytes(f.read_bytes())
+            text = (own / 'ambient_venus' / 'bundle_900b8f02.es').read_text(encoding='utf-8')
+            (es / world / 'area.es').write_text(text.replace('0x900b8f02', f'{bundle:#x}').replace('event_vex, 3>', 'event_vex, 1>'), encoding='utf-8')
+            (es / world / 'bundle_b9d50318.es').write_text(self.PATROL, encoding='utf-8')
+            (es / f'{world}.es').write_text(f'@activity("{world}")\n', encoding='utf-8')
+            tasks = [{'name': 0x28BB3C5F, 'influencer': 2}, {'name': 0x44F6FE73, 'influencer': 1}]
+            (t / f'{world}.json').write_text(json.dumps({'world': world, 'bundles': [
+                {'bundle': bundle, 'rows': rows}, {'bundle': 0x5678, 'rows': []}]}), encoding='utf-8')
+            (t / f'{world}.orders.json').write_text(json.dumps(
+                {str(bundle): [{'name': f'{prefab}[0].obj_vex_block', 'typeIndex': [n for n, _ in names].index('obj_vex_block'), 'tasks': tasks}]}), encoding='utf-8')
+            for m in ({'type': 'hello', 'activity': world, 'tick_hz': 10, 'bundles_path': str(t / f'{world}.json')},
+                      {'type': 'active_bundles', 'bundles': [bundle, 0x5678]}, {'type': 'start'}):
+                rt.handle(m, [t / world])
+        objective, said_lines, out, stood, dropped, made = [], [], [], {}, set(), 7     # there were some in the area's last event
+        rt.natives[(bundle, 32, 0)].said[0x60B1148E] = made
+        self.temperaments, self.positions = {}, {}
+        while now < 4000 and not (objective and objective[-1]['state'] == 0):
+            now += 1
+            for m in [m for tick, m in due if tick == now]:
+                rt.handle({'bundle': bundle, **m}, [])
+            rt.handle({'type': 'tick', 'now': now}, [])
+            for c in [c for m in said if m['type'] == 'rows' for c in m['changes']]:
+                kind, index, state = c['kind'], c['item']['typeIndex'], c['state']
+                name = names[index][0]
+                if kind == 'playerObjective':
+                    objective.append({'now': now, **state})
+                elif kind == 'sequence' and state.get('playing') and 'seq_vex_block_' in name:
+                    said_lines.append(name.split('seq_vex_block_')[1])
+                elif kind == 'playerTrigger' and state['enabled'] and came:
+                    due.append((now + 80, {'type': 'trigger', 'type_index': index}))
+                elif kind == 'object' and state.get('device'):
+                    self.positions.setdefault(name, []).append(state['device']['position'])
+                elif kind == 'squad' and state.get('placedAt') is not None:
+                    stood[name] = state
+                    self.temperaments[name] = state.get('temperaments') or []
+                elif kind == 'actor' and state['placed'] and state.get('drop') and (name, state['incarnation']) not in dropped:
+                    dropped.add((name, state['incarnation']))
+                    due.append((now + 10, {'type': 'actor_drop_ack', 'type_index': index, 'drop_id': state['drop']['id'], 'in_progress': False}))
+                    at, atoms = state['drop']['squads'][0]['typeIndex'], state['commandScript']['atoms']
+                    self.assertEqual([a['atom'] for a in atoms], ['snap_to'], 'the cloud goes there at once')
+                    squad = names[at][0]
+                    n = stood[squad]['bodies'] if stood[squad].get('bodies') else sum(stood[squad]['roster'])
+                    out.append([now // 10, squad, n, stood[squad]['task'], names[atoms[0]['path']['typeIndex']][0]])
+                    due += [(now + 220, {'type': 'squad_lost', 'type_index': at, 'count': n})] * came
+                    through = min(n, let_through) if squad in marching else 0
+                    let_through -= through
+                    for _ in range(through):    # the game says each of them, two at the same moment too
+                        made += 1
+                        due.append((now + 200, {'type': 'event_incident', 'type_index': 0, 'name_hash': 0x60B1148E, 'count': made}))
+            self.assertEqual([m for m in said if m['type'] == 'error' or 'missing' in m], [])
+            said.clear()
+        return objective, said_lines, out
+
+    def test_the_vex_march_on_the_conflux_and_none_getting_through_is_gold(self):
+        objective, lines, out = self.sacrifices(0)
+        shown = next(o for o in objective if o['state'] == 2)
+        self.assertEqual(([self.names[p['ref']['typeIndex']][0] for p in shown['navPoints']], shown['progress']), (['o_vex_block'], {'current': 10, 'total': 10}))
+        self.assertEqual([o['countdown']['duration'] for o in objective if 'countdown' in o][-1], 240.0)
+        self.assertEqual((objective[-2]['state'], objective[-2]['tier'], objective[-1]['state']), (3, 3, 0))
+        self.assertEqual(lines, ['announce', 'engage', 'music1', 'complete_gold'])
+        self.assertEqual(out[0][1:], ['sq_initial_vex', 3, 0, 'ps_initial_drop_point'])
+        by = {name: [o for o in out if o[1] == name] for name in {o[1] for o in out}}
+        self.assertEqual({o[3] for name in by if name in ('sq_harpies', 'sq_hydra', 'sq_initial_vex') for o in by[name]}, {0}, 'they stay around it')
+        self.assertEqual({o[3] for name in by if name not in ('sq_harpies', 'sq_hydra', 'sq_initial_vex') for o in by[name]}, {1}, 'the others go to it')
+        self.assertEqual([o[4] for name in ('sq_big_wave_1st', 'sq_big_wave_2nd', 'sq_big_wave_3rd') for o in by[name]], ['ps_big_wave_drop'] * 3)
+        self.assertEqual(len(by['sq_harpies']), 2, 'they come again')
+        groups = [o for o in out if o[4].startswith('ps_drop_point')]
+        self.assertEqual({o[4] for o in groups}, {f'ps_drop_point[{i}]' for i in range(8)}, 'from every side')
+        self.assertTrue(all(a[4] != b[4] for a, b in zip(groups, groups[1:])))
+        waits = [b[0] - a[0] for a, b in zip(groups, groups[1:])]
+        self.assertGreater(waits[0], waits[-1], 'faster in the end')
+        self.assertEqual((self.positions['o_vex_block'], self.positions['o_vex_cov[5]'], self.positions['o_event_beacon']), ([0.5], [0.4], [1.0]), 'as recorded')
+        self.assertIn([fnv1('temper_despawn')], self.temperaments.values(), 'who is left fades away')
+        self.assertEqual(max(map(len, self.temperaments.values())), 6, 'the ones they were told to march with')
+
+    def test_the_sacrifices_that_were_made_cost_the_gold_and_the_tenth_the_event(self):
+        for through, state, tier, line in ((1, 3, 2, 'complete_silver'), (3, 3, 2, 'complete_silver'), (4, 3, 1, 'complete_bronze'), (9, 3, 1, 'complete_bronze'), (30, 4, None, 'complete_failure')):
+            objective, lines, _ = self.sacrifices(through)
+            self.assertEqual((objective[-2]['state'], objective[-2].get('tier'), lines[-1]), (state, tier, line), through)
+            self.assertEqual(objective[-2]['progress'], {'current': max(0, 10 - through), 'total': 10})
+            self.assertEqual('update_hostile' in lines, through >= 5)
+        self.assertLess(objective[-2]['now'], 1500, 'at once')
+        objective, lines, out = self.sacrifices(0, came=False)
+        self.assertEqual((lines, [o for o in objective if 'tier' in o], [o[1] for o in out]), (['announce'], [], ['sq_initial_vex']), 'nobody came: no result')
 
     def test_an_objectives_countdown_stands_until_it_is_started_and_can_be_paused(self):
         rt = Runtime(lambda m: None, lambda line: None)
