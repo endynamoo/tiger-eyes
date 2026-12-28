@@ -642,6 +642,7 @@ static void core_hold(int role, HANDLE h) {  // h: NULL gives the core up
 }
 // Called on the thread that records the draws from now on; the one that had the core before gives it up.
 void d1w_own_core(void) { core_hold(0, this_thread()); }
+void d1w_thread_below(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 // Called on the thread that reads the command buffers, while another one records.
 void d1w_reader_core(int on) { core_hold(1, on ? this_thread() : NULL); }
 // a high-resolution waitable timer per thread (1 ms granularity of Sleep is too coarse for 16 ms frames)

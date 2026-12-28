@@ -722,6 +722,9 @@ static void tab_controls(int area_h) {
     if (d1_prompts_available()) {
         static const char* const names[] = {"Last used", "Keyboard & mouse", "Controller"};
         if (options("Buttons in the game's prompts", names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
+        static const char* const vr[] = {"Automatic", "Touch", "Index", "The game's own"};
+        const char* e = getenv("D1_VR");
+        if (e && *e >= '1') options("VR controllers' buttons", vr, 4, &g_set.vr_icons);
     }
     heading("Keys");
     label("Click a slot, then press a key, mouse button or wheel (Esc cancels). Right-click clears.", COL_DIM);

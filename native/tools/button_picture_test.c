@@ -11,6 +11,8 @@ int d1_mouse_menu(void) { return mock_menu; }
 D1MouseUiMode d1_mouse_ui_mode(void) { return mock_menu ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; }
 int d1_mouse_vehicle_ctx(void) { return mock_veh_ctx; }
 int d1_mouse_in_vehicle(void) { return (mock_veh_ctx & D1_VEH_CTX_MASK) != 0; }
+int d1_xrin_get(PadState* out) { (void)out; return 0; }
+int d1_xrin_shows(u32 button, int whose, char name[D1_XRIN_NAME]) { (void)button; (void)whose; (void)name; return 0; }  // tools/vr_icons_test.c has those
 int d1_mouse_in_sword(void) { return (mock_veh_ctx & D1_VEH_CTX_MASK) == 0 && (mock_veh_ctx & D1_SWORD_CTX_MASK) != 0; }
 const char* d1_key_name(u16 sc) { (void)sc; return ""; }
 u16 d1_spare_key(int b) { (void)b; return 0; }

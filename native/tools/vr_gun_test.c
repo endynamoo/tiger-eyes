@@ -29,16 +29,19 @@ static void env(const char* name, const char* value) {
 
 // The runner's other parts
 static PadState g_pad;
-static int g_menu, g_vehicle, g_sword, g_hooks, g_refuse;
+static D1MouseUiMode g_ui;
+static int g_film, g_vehicle, g_sword, g_hooks, g_refuse;
 static float g_followed;
 void d1_input_get(PadState* out) { *out = g_pad; }
-int d1_mouse_menu(void) { return g_menu; }
+D1MouseUiMode d1_mouse_ui_mode(void) { return g_ui; }
+int d1_mouse_film(void) { return g_film; }
+int d1_ui_open(void) { return 0; }
 int d1_mouse_in_vehicle(void) { return g_vehicle; }
 int d1_mouse_in_sword(void) { return g_sword; }
 void d1_mouse_vr_angles(float* late, float* ref) { *late = 0; *ref = g_followed; }
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm)) {
     (void)span, (void)cb;
-    assert(len >= 5 && (va == 0x9166C7 || va == 0x91D797 || va == 0xBCAF82));
+    assert(len >= 5 && (va == 0x9166C7 || va == 0x91D797 || va == 0x91D4A8 || va == 0xBCAF82));
     if (g_refuse) return 0;
     g_hooks++;
     return 1;
@@ -52,7 +55,7 @@ static int the_head(D1VrHead* out) { *out = g_head; return 1; }
 static int the_hands(D1VrHands* out) { *out = g_two; return g_controllers; }
 static void point(float yaw, float up, float x, float y, float z) {  // the gun's hand; to the left and up positive; OpenXR's axes
     float a = cosf(yaw / 2), b = sinf(yaw / 2), c = cosf(up / 2), d = sinf(up / 2);
-    g_two = (D1VrHands){.gun = 1};
+    g_two = (D1VrHands){.gun = 1, .kick = 1};
     g_two.hand[1] = (D1VrHand){.aim = {{x, y, z}, {a * d, b * c, -b * d, a * c}}, .placed = 1, .seen = 1};
     g_controllers = 1;
 }
@@ -109,22 +112,30 @@ static int untouched(void) {  // did a hook leave the frame alone?
     run(on_action);
     return !memcmp(was, g_frame, sizeof was);
 }
-static void draw(void) {  // a pair in stereo: the player is in first person
+static float g_body;  // the way the player's body faces
+static float draw(void) {  // a pair in stereo: the player is in first person. How far up the gun is seen to point
     D1VrCam c = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
-    float sh[3], m[16] = {0};
+    float sh[3], m[16] = {0}, ref = 0;
+    D1VrLook l;
+    d1_vr_look(&(D1VrGameLook){.have_ref = 1, .turns = 1, .mouse = g_body - d1_vr_facing(g_body)}, &ref, 0.033f, 0, &l);  // (the mouse turns it at once)
+    c.fwd[0] = cosf(g_body); c.fwd[1] = sinf(g_body);
     m[0] = 1 / tanf(0.6f);
     m[5] = m[0] * 16 / 9;
     u32 tag = d1_vr_view(&c, 0, 0, 1, &aim, sh);
     d1_vr_projection(tag, c.fov, m);
-    c = (D1VrCam){{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f};
+    c = (D1VrCam){{0, 0, 0}, {cosf(g_body), sinf(g_body), 0}, {0, 0, 1}, 1.2f, 1.0f};
     assert(d1_vr_view(&c, 0, 0, 1, &aim, sh));
+    return asinf(aim.fwd[2]);
 }
 static void begin(void) {
     memset(&G, 0, sizeof G);
+    memset(&K, 0, sizeof K);
+    memset(g_look + LOOK_BOOKED, 0, 8);
     memset(&g_pad, 0, sizeof g_pad);
     g_pad.lx = g_pad.ly = g_pad.rx = g_pad.ry = 128;
     g_said[0] = 0;
-    g_menu = g_vehicle = g_sword = g_refuse = g_hooks = 0;
+    g_ui = D1_UI_MODE_NONE;
+    g_film = g_vehicle = g_sword = g_refuse = g_hooks = 0;
     g_followed = g_near = 0;
     g_wall = k_eye[0] + 10;
     d1_vr_gun_install();
@@ -160,9 +171,12 @@ static void test_lands_where_it_points(void) {
     begin();
     g_wall = 0;
     g_followed = 0.2f;
+    g_body = 1.0f;
+    draw();
     point(0.9f, 0.3f, 0.2f, -0.3f, -0.4f);
-    action(1.2f, -0.5f, 0, 0);  // the body is turned by 1.0
+    action(1.7f, -0.5f, 0, 0);  // (whatever the game has made of its look)
     run(on_action);
+    g_body = 0;
     assert(near(atf(ACT(ACT_YAW)), 1.9f, 0.01f) && near(atf(ACT(ACT_PITCH)), -0.3f, 0.01f));
     // pointing back over the shoulder there is still an aim: the barrel's
     begin();
@@ -195,7 +209,7 @@ static void test_walk(void) {
         begin();
         g_wall = 0;
         point(-0.7f, 0.2f, 0.2f, -0.3f, -0.4f);
-        action(0.5f, 0, push[i].ahead, push[i].left);
+        action(i & 1 ? 0.65f : 0.5f, 0, push[i].ahead, push[i].left);  // (also while something has pulled the game's look aside)
         g_followed = 0.5f;
         run(on_action);
         // the way the player goes in the game's world is what the look and the stick say
@@ -229,6 +243,32 @@ static void test_walk(void) {
     assert(atf(ACT(ACT_YAW)) != 0.5f);  // it takes a new press
 }
 
+// The game's look update as far as kicks go: what it would turn the look by (up, left) in this tick is in g_turned
+static float g_turned[2];
+static int g_second;
+static void kick_tick(float right, float down) {
+    memset(g_frame, 0, sizeof g_frame);
+    setf(bp() + LU_KICK, right);
+    setf(bp() + LU_KICK + 4, down);
+    setu(bp() + LU_LOCAL, (u32)g_second);
+    run(on_kick);
+    g_turned[0] = -atf(bp() + LU_KICK + 4);
+    g_turned[1] = -atf(bp() + LU_KICK);
+}
+static float* booked(void) { return (float*)(void*)(g_look + 0xF0); }  // down, right
+static void kicks(float up, float left, float hit_up, float hit_left) {  // by a shot, by a hit
+    booked()[0] -= up;
+    booked()[1] -= left * 0.5f;
+    kick_tick(-left - hit_left, -up - hit_up);
+}
+static void recovers(float keep, float nod) {  // the game takes all but a part of what it has booked back; then the player's own pull
+    float down = booked()[0], right = booked()[1];
+    booked()[0] *= keep;
+    booked()[1] *= keep;
+    kick_tick(-right * (1 - keep), -down * (1 - keep));
+    d1_vr_kick_keep((u64)(uintptr_t)g_look + 0x20);
+    if (fabsf(booked()[0]) > 1e-4f && nod > 0) booked()[0] = booked()[1] = 0;  // (0x91C6E1: pulled against, there is less to take back)
+}
 static void test_walls_and_kick(void) {
     begin();
     g_near = k_eye[0] + 0.3f;  // the gun is stuck through a wall 30 cm away: the shot doesn't start behind it
@@ -237,22 +277,76 @@ static void test_walls_and_kick(void) {
     action(0, 0, 0, 0);
     run(on_action);
     assert(G.muzzle[0] < 0.3f && G.muzzle[0] > 0.2f);
-    float at[3], level, raised;
+    float at[3], level, across, raised;
     begin();
     point(0, 0, 0.2f, -0.3f, -0.4f);
     action(0, 0, 0, 0);
     run(on_action);
     lands(g_wall, at);
     level = at[2];
-    action(0, 0.1f, 0, 0);  // recoil has raised the look over the head, which looks straight ahead
+    across = at[1];
+    // Kicks: the game's own way with them (0x91B500), 0.1 up and 0.06 to the left by a shot, and 0.04 to the right by being hit
+    kicks(0.1f, 0.06f, 0, -0.04f);
+    action(0, 0, 0, 0);
     run(on_action);
     lands(g_wall, at);
     raised = at[2];
-    assert(near(raised - level, 9.3f * tanf(0.1f), 0.05f));
-    action(0, -0.1f, 0, 0);  // below it: not a kick
+    assert(near(raised - level, 9.3f * tanf(0.1f), 0.05f) && near(at[1] - across, 9.3f * tanf(0.02f), 0.05f));
+    assert(g_turned[0] == 0 && g_turned[1] == 0);  // none of it for the look
+    g_two.kick = 0.5f;  // held in both hands
+    action(0, 0, 0, 0);
     run(on_action);
     lands(g_wall, at);
-    assert(near(at[2], level, 1e-3f));
+    assert(near(at[2] - level, 9.3f * tanf(0.05f), 0.05f));
+    float seen = 0;
+    for (int i = 0; i < 30; i++) {  // the picture shows as much of it, evenly
+        struct timespec rest = {0, 5000000};
+        nanosleep(&rest, NULL);
+        action(0, 0, 0, 0);
+        run(on_action);
+        seen = draw();
+    }
+    assert(near(seen, (K.booked[0] + K.rest[0]) * 0.5f, 0.006f) && seen < 0.045f && seen > 0.015f);  // (and it fades meanwhile)
+    lands(g_wall, at);
+    g_two.kick = 1;
+    // it goes back with the game's own part, all of it, while the player nods the other way
+    float before = hypotf(at[2] - level, at[1] - across);
+    for (int i = 0; i < 12; i++) {
+        recovers(0.7f, 0.02f);
+        action(0, 0, 0, 0);
+        run(on_action);
+        lands(g_wall, at);
+        float is = hypotf(at[2] - level, at[1] - across);
+        assert(i == 0 || is < before);
+        before = is;
+    }
+    assert(before < 0.02f && g_turned[0] == 0 && g_turned[1] == 0);
+    // a hit alone: the game would never take it back
+    booked()[0] = booked()[1] = 0;
+    kicks(0, 0, 0.05f, 0.05f);
+    action(0, 0, 0, 0); run(on_action); lands(g_wall, at);
+    assert(near(at[2] - level, 9.3f * tanf(0.05f), 0.05f) && near(at[1] - across, 9.3f * tanf(0.05f), 0.05f));
+    for (int i = 0; i < 40; i++) {
+        struct timespec rest = {0, 15000000};
+        nanosleep(&rest, NULL);
+        draw();
+        recovers(1, 0);
+        action(0, 0, 0, 0); run(on_action);
+    }
+    lands(g_wall, at);
+    assert(near(at[2], level, 0.02f) && near(at[1], across, 0.02f));
+    // the head aims: its shots are kicked, too. And where the game shows the world itself, its kicks are its own
+    g_controllers = 0;
+    kicks(0.1f, 0.06f, 0, 0);
+    action(0.3f, 0.2f, 0, 0);
+    run(on_action);
+    assert(near(atf(ACT(ACT_YAW)), 0.36f, 1e-3f) && near(atf(ACT(ACT_PITCH)), -0.3f, 1e-3f));
+    for (int how = 0; how < 3; how++) {
+        g_vehicle = how == 0; g_ui = how == 1 ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; g_second = how == 2;
+        kicks(0.1f, 0.06f, 0, 0);
+        assert(g_turned[0] == 0.1f && g_turned[1] == 0.06f && !d1_vr_kick_keep((u64)(uintptr_t)g_look + 0x20) == (how != 2));
+    }
+    g_vehicle = g_second = 0;
 }
 
 static void test_the_head_aims(void) {
@@ -262,7 +356,9 @@ static void test_the_head_aims(void) {
     assert(!untouched());  // else the rest says nothing
     action(0, 0, 1, 0); g_controllers = 0;                               assert(untouched() && !G.ms);
     begin(); point(0.5f, 0, 0, 0, 0); g_two.hand[1].placed = 0;          action(0, 0, 1, 0); assert(untouched());
-    begin(); point(0.5f, 0, 0, 0, 0); g_menu = 1;                        action(0, 0, 1, 0); assert(untouched());
+    begin(); point(0.5f, 0, 0, 0, 0); g_ui = D1_UI_MODE_CURSOR;          action(0, 0, 1, 0); assert(untouched());
+    begin(); point(0.5f, 0, 0, 0, 0); g_ui = D1_UI_MODE_PROMPT;          action(0, 0, 1, 0); assert(!untouched());  // "Super charged" stays up for minutes
+    begin(); point(0.5f, 0, 0, 0, 0); g_ui = D1_UI_MODE_PROMPT; g_film = 1; action(0, 0, 1, 0); assert(untouched());
     begin(); point(0.5f, 0, 0, 0, 0); g_vehicle = 1;                     action(0, 0, 1, 0); assert(untouched());
     begin(); point(0.5f, 0, 0, 0, 0); g_sword = 1;                       action(0, 0, 1, 0); assert(untouched());
     begin(); point(0.5f, 0, 0, 0, 0); action(0, 0, 1, 0); setu(ACT(ACT_FLAGS), ACT_NO_AIM); assert(untouched());
@@ -276,7 +372,7 @@ static void test_the_head_aims(void) {
 static void test_help_and_shots(void) {
     env("D1_VR_SHOT", "gun");
     begin();
-    assert(g_hooks == 3 && strstr(g_said, "shots start at the gun, aim help by the gun"));
+    assert(g_hooks == 4 && strstr(g_said, "shots start at the gun, aim help by the gun"));
     point(0.5f, 0, 0.2f, -0.3f, -0.4f);
     action(0, 0, 0, 0);
     run(on_action);
@@ -307,7 +403,7 @@ static void test_help_and_shots(void) {
     env("D1_VR_SHOT", "");
     env("D1_VR_AIM_HELP", "0");
     begin();
-    assert(g_hooks == 2 && strstr(g_said, "shots start at the eye, aim help off"));
+    assert(g_hooks == 3 && strstr(g_said, "shots start at the eye, aim help off"));
     point(0.5f, 0, 0.2f, -0.3f, -0.4f);
     action(0, 0, 0, 0);
     run(on_action);
@@ -315,7 +411,7 @@ static void test_help_and_shots(void) {
     env("D1_VR_AIM_HELP", "");
     env("D1_VR_AIM", "head");
     begin();
-    assert(!g_hooks && strstr(g_said, "aimed with the head"));
+    assert(g_hooks == 2 && strstr(g_said, "aimed with the head"));
     env("D1_VR_AIM", "");
     g_refuse = 1;
     g_said[0] = 0;

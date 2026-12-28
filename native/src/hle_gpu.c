@@ -585,7 +585,7 @@ static struct {
     FlipStatus st;
     int prev;
     // pending flips, completed at vblank
-    struct { int idx; s64 arg; u64 tv, ftl, gnm_ns, video_ns; u32 tag; } q[32];  // tv: GPU batch value that finishes the frame; ftl: the timeline frame
+    struct { int idx; s64 arg; u64 tv, ftl, gnm_ns, video_ns; u32 tag; int keep; } q[32];  // tv: GPU batch value that finishes the frame; ftl: the timeline frame; keep: go on showing the picture before it
     int qh, qt;
     int open;
     // registered display buffers
@@ -625,6 +625,7 @@ static void* vblank_thread(void* a) {
         u64 gnm_ns = vo.q[vo.qh].gnm_ns;
         u64 video_ns = vo.q[vo.qh].video_ns;
         u32 tag = vo.q[vo.qh].tag;
+        int keep = vo.q[vo.qh].keep;
         vo.qh = (vo.qh + 1) % 32;
         int backlog = vo.qh != vo.qt;
         u64 shown = idx >= 0 && idx < NUM_LABELS ? vo.buf[idx] : 0;
@@ -634,7 +635,7 @@ static void* vblank_thread(void* a) {
         if (d1_vk_ready()) {
             u64 ftl0 = d1_ftl_now();
             D1PresentTiming timing = {gnm_ns, video_ns, backlog, tag};
-            d1_vk_present(shown, w, h, pitch, &timing);
+            if (!keep) d1_vk_present(shown, w, h, pitch, &timing);
             ftl_present(ftl0, ftl_n);
         }
         // On the PS4 a flip completes after the GPU has finished the frame, and the game takes
@@ -683,6 +684,7 @@ static void queue_flip(int idx, s64 arg, u64 gnm_ns, u32 tag) {
     // (D1_FLIP_EARLY=1: complete it at once, as before)
     static int early = -1;
     if (early < 0) { const char* e = getenv("D1_FLIP_EARLY"); early = e && *e == '1'; }
+    int keep = idx >= 0 && idx < NUM_LABELS && d1_draw_flip(vo.buf[idx]);
     u64 tv = early ? 0 : d1_render_flush_async();
     u64 video_ns = now_mono();
     pthread_mutex_lock(&vo.m);
@@ -695,6 +697,7 @@ static void queue_flip(int idx, s64 arg, u64 gnm_ns, u32 tag) {
         vo.q[vo.qt].idx = idx; vo.q[vo.qt].arg = arg; vo.q[vo.qt].tv = tv;
         vo.q[vo.qt].ftl = g_ftl_rec_n; vo.q[vo.qt].gnm_ns = gnm_ns; vo.q[vo.qt].video_ns = video_ns;
         vo.q[vo.qt].tag = tag;
+        vo.q[vo.qt].keep = keep;
         vo.qt = nt;
     }
     pthread_cond_signal(&vo.cv);

@@ -145,8 +145,13 @@ static void fsr_begin(Mod* d) {
     SPV_OP(f, SpvOpLabel, d->lbl_body);
 }
 
-// the input pixel (x + dx, y + dy), clamped to the image, as rgb
-static SpvId fetch(Mod* d, SpvId img, SpvId x, SpvId y, int dx, int dy) {
+static SpvId rgb_of(B* b, SpvId rgba) {
+    SpvId rgb = spv_id(b->m);
+    SPV_OP(b->f, SpvOpVectorShuffle, b->tv3, rgb, rgba, rgba, 0, 1, 2);
+    return rgb;
+}
+// the input pixel (x + dx, y + dy), clamped to the image
+static SpvId fetch4(Mod* d, SpvId img, SpvId x, SpvId y, int dx, int dy) {
     B* b = &d->b;
     Spv* m = &d->m;
     if (dx) x = op2(b, SpvOpIAdd, b->ti, x, spv_const_i32(m, dx));
@@ -156,17 +161,16 @@ static SpvId fetch(Mod* d, SpvId img, SpvId x, SpvId y, int dx, int dy) {
     SpvId xy = op2(b, SpvOpCompositeConstruct, b->tiv2, x, y);
     SpvId r = spv_id(m);
     SPV_OP(b->f, SpvOpImageFetch, b->tv4, r, img, xy, 2 /*Lod*/, spv_const_i32(m, 0));
-    SpvId rgb = spv_id(m);
-    SPV_OP(b->f, SpvOpVectorShuffle, b->tv3, rgb, r, r, 0, 1, 2);
-    return rgb;
+    return r;
 }
+static SpvId fetch(Mod* d, SpvId img, SpvId x, SpvId y, int dx, int dy) { return rgb_of(&d->b, fetch4(d, img, x, y, dx, dy)); }
 
-static uint32_t* fsr_end(Mod* d, SpvId rgb, size_t* nwords) {
+static uint32_t* fsr_end4(Mod* d, SpvId rgb, SpvId alpha, size_t* nwords) {
     B* b = &d->b;
     Spv* m = &d->m;
     SpvWords* f = b->f;
     SpvId px = spv_id(m);
-    SPV_OP(f, SpvOpCompositeConstruct, b->tv4, px, ext(b, b->tf, rgb, 0), ext(b, b->tf, rgb, 1), ext(b, b->tf, rgb, 2), C(b, 1));
+    SPV_OP(f, SpvOpCompositeConstruct, b->tv4, px, ext(b, b->tf, rgb, 0), ext(b, b->tf, rgb, 1), ext(b, b->tf, rgb, 2), alpha);
     SpvId out = op1(b, SpvOpLoad, d->t_img_out, d->v_out);
     SpvId xy = op2(b, SpvOpCompositeConstruct, b->tiv2, d->ox, d->oy);
     SPV_OP(f, 99 /*OpImageWrite*/, out, xy, px);
@@ -184,6 +188,7 @@ static uint32_t* fsr_end(Mod* d, SpvId rgb, size_t* nwords) {
     spv_free(m);
     return w;
 }
+static uint32_t* fsr_end(Mod* d, SpvId rgb, size_t* nwords) { return fsr_end4(d, rgb, C(&d->b, 1), nwords); }
 
 static SpvId luma(B* b, SpvId c) {  // FSR's cheap luma: 0.5 r + 0.5 b + g
     SpvId r = ext(b, b->tf, c, 0), g = ext(b, b->tf, c, 1), bl = ext(b, b->tf, c, 2);
@@ -362,6 +367,26 @@ uint32_t* display_gamma_spirv(size_t* nwords) {
     SpvId img = op1(&d.b, SpvOpLoad, d.t_img_in, d.v_in);
     SpvId rgb = fetch(&d, img, d.ox, d.oy, 0, 0);
     return fsr_end(&d, display_gamma(&d, rgb), nwords);
+}
+
+static SpvId to_light(B* b, SpvId rgb) {  // sRGB's codes to light
+    SpvId low = op2(b, SpvOpFOrdLessThan, spv_vec(b->m, b->tb, 3), rgb, splat(b, C(b, 0.04045f)));
+    SpvId high = ext2(b, b->tv3, GLSL_Pow, vdiv(b, vadd(b, rgb, splat(b, C(b, 0.055f))), splat(b, C(b, 1.055f))), splat(b, C(b, 2.4f)));
+    return sel(b, b->tv3, low, vscale(b, rgb, C(b, 1.0f / 12.92f)), high);
+}
+// The game lays the interface over its picture in display codes: code + (1 - alpha) * what is behind. A headset does it with light,
+// where half a dark panel hides much less and the edges of letters turn grey. No alpha is right over everything, so it gets
+// the one that is right over black and over white: 1 - (light(code + 1 - alpha) - light(code)). As RubiconVR's src/ui/UiMath.h has it.
+uint32_t* hud_layer_spirv(size_t* nwords) {
+    Mod d = {0};
+    fsr_begin(&d);
+    B* b = &d.b;
+    SpvId img = op1(b, SpvOpLoad, d.t_img_in, d.v_in);
+    SpvId px = fetch4(&d, img, d.ox, d.oy, 0, 0), one = splat(b, C(b, 1)), code = vmin(b, one, vmax(b, splat(b, C(b, 0)), rgb_of(b, px)));
+    SpvId shows = sub(b, C(b, 1), sat(b, ext(b, b->tf, px, 3)));
+    SpvId light = to_light(b, code), over_white = to_light(b, vmin(b, one, vadd(b, code, splat(b, shows)))), k = vsub(b, over_white, light);
+    SpvId mean = mul(b, C(b, 1.0f / 3), add(b, add(b, ext(b, b->tf, k, 0), ext(b, b->tf, k, 1)), ext(b, b->tf, k, 2)));
+    return fsr_end4(&d, light, sat(b, sub(b, C(b, 1), mean)), nwords);
 }
 
 // RCAS. con0.x = sharpness as a linear factor (exp2(-stops)); same size in and out

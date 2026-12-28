@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1xrinput.c src/d1vr.c src/d1hud.c src/d1vrgun.c src/d1auto.c
+SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1xrinput.c src/d1vr.c src/d1vrfx.c src/d1hud.c src/d1vrgun.c src/d1body.c src/d1bodyik.c src/d1carry.c src/d1carry_game.c src/d1vrcarry.c src/d1auto.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -66,9 +66,9 @@ build/win_compat_test: tools/win_compat_test.c src/guest_fmt.h src/guest_time.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $<
 
-build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c src/d1tele.c src/trampoline.h src/d1rules.h src/d1.h
+build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c src/d1tele.c src/d1body.c src/d1bodyik.c src/trampoline.h src/d1rules.h src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1tele.c src/d1vr.c -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1tele.c src/d1vr.c src/d1body.c src/d1bodyik.c -pthread -lm
 
 build/event_queue_test: tools/event_queue_test.c src/hle_kernel.c src/d1.h
 	@mkdir -p build
@@ -109,10 +109,10 @@ build/display_pacer_test: tools/display_pacer_test.c src/d1rate.c src/d1ticks.h 
 build/input_latency_test: tools/input_latency_test.c src/d1mouse.c
 build/interp_test: tools/interp_test.c
 build/audio_port_lifetime_test: tools/audio_port_lifetime_test.c src/hle_av.c
-build/interp_test build/input_latency_test build/audio_port_lifetime_test build/wx_trampoline_test build/controls_replay_test build/mouse_device_test: src/d1vr.c src/d1vr.h
-build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/trampoline.h src/d1.h src/d1preview.h src/input_timing.h src/settings.h src/ui.h
+build/interp_test build/input_latency_test build/audio_port_lifetime_test build/wx_trampoline_test build/controls_replay_test build/mouse_device_test: src/d1vr.c src/d1vr.h src/d1vrroom.h
+build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/d1body.c src/d1bodyik.c src/d1body.h src/d1bodyik.h src/trampoline.h src/d1.h src/d1preview.h src/input_timing.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c src/d1vr.c -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c src/d1vr.c src/d1body.c src/d1bodyik.c -pthread -lm
 
 build/preview_test: tools/preview_test.c src/d1preview.h
 	@mkdir -p build
@@ -225,10 +225,10 @@ build/swapchain_test: tools/swapchain_test.c src/vk.c src/vk_int.h src/d1.h src/
 
 # A test room in the headset (D1_VR=2 without the game); needs the OpenXR headers, a headset and its runtime.
 # Windows: make vr_room.exe CC=gcc CPPFLAGS="-I<Vulkan headers> -I<OpenXR headers>"
-VR_ROOM := tools/vr_room.c src/d1vr.c src/d1xr.c src/d1xrinput.c
-vr_room: $(VR_ROOM) src/d1vr.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h
+VR_ROOM := tools/vr_room.c src/d1vr.c src/d1xr.c src/d1xrinput.c src/d1vrcarry.c src/d1carry.c
+vr_room: $(VR_ROOM) src/d1vrcarry.h src/d1carry.h src/d1vr.h src/d1vrroom.h src/d1vrscreen.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fopenmp -o $@ $(VR_ROOM) -pthread -ldl -lm
-vr_room.exe: $(VR_ROOM) src/d1vr.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h src/win32.c
+vr_room.exe: $(VR_ROOM) src/d1vrcarry.h src/d1carry.h src/d1vr.h src/d1vrroom.h src/d1vrscreen.h src/d1vrpad.h src/d1xr.h src/d1xrinput.h src/vk_int.h src/win32.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/win32 -include d1_win.h -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    -fopenmp -static -o $@ $(VR_ROOM) src/win32.c -pthread -lshell32 -lws2_32 -lm
 
@@ -271,12 +271,13 @@ ifeq ($(CHECK_PLATFORM),linux)
 check: $(if $(filter fsr_test,$(CHECK_NAMES)),build/check/fsr_test) check-interp check-settings
 endif
 check: $(CHECK_RUNS)
-$(filter-out run-offline-xlate_vktest run-offline-settings_path_test run-offline-eyes_vktest,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
+$(filter-out run-offline-xlate_vktest run-offline-settings_path_test run-offline-eyes_vktest run-offline-vr_icons_test,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
 	./$<
 
 run-offline-eyes_vktest: build/check/eyes_vktest$(CHECK_SUFFIX)
 	./$<
 	./$< one
+	./$< late
 
 run-offline-xlate_vktest: xlate_vktest
 	./$<
@@ -284,6 +285,10 @@ run-offline-xlate_vktest: xlate_vktest
 	D1_DIRECT_VSHARP=1 X8=1 ./$<
 	D1_DIRECT_VSHARP=1 VERTEX=1 ./$<
 	D1_SHADER_IFS=0 ./$<
+
+run-offline-vr_icons_test: build/check/vr_icons_test$(CHECK_SUFFIX)
+	./$<
+	./$< left
 
 run-offline-settings_path_test: build/check/settings_path_test
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; env -i ./$< "$$tmp"
@@ -319,7 +324,7 @@ build/check/rate_pacer_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread -lm
 ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
-build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
+build/check/button_picture_test: src/d1prompts.c src/d1vrart.h src/d1vrpad.h src/d1xrinput.h src/d1.h src/settings.h
 build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h src/eyes.h src/d1vr.h
 # Same-translation-unit tests retain only the offline functions they exercise.
 build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/draw_shortcuts_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
@@ -342,9 +347,9 @@ build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
 build/check/shader_reuse_test build/check/shader_epoch_test: CHECK_LIBS := -pthread
 build/check/shader_reuse_test build/check/shader_epoch_test: src/render.c src/render_int.h src/d1.h
-XLATE_TESTS := build/check/shader_reuse_test build/check/shader_epoch_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
+XLATE_TESTS := build/check/shader_reuse_test build/check/shader_epoch_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX) build/check/eye_trace_test$(CHECK_SUFFIX)
 $(XLATE_TESTS): CHECK_SOURCES := $(TEST_XLATE)
-$(XLATE_TESTS): src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
+$(XLATE_TESTS): src/eye_trace.h src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_EXTRA := -DGCN_TILE_REFERENCE
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_SOURCES := src/gcn_tile.c
 build/check/gcn_tile_test$(CHECK_SUFFIX): src/gcn_tile.c src/gcn_tile.h
@@ -353,13 +358,20 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
-VR_TESTS := build/check/xr_screen_test$(CHECK_SUFFIX) build/check/xr_input_test$(CHECK_SUFFIX) build/check/vr_stereo_test$(CHECK_SUFFIX) build/check/vr_gun_test$(CHECK_SUFFIX) build/check/auto_test$(CHECK_SUFFIX) build/check/hud_test$(CHECK_SUFFIX)
+VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_carry_test vr_warp_test vr_effects_test vr_follow_test hud_test hud_parts_test body_test auto_test))
 build/check/auto_test$(CHECK_SUFFIX): src/d1auto.c src/d1auto.h
-$(VR_TESTS): src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/eyes.h src/vk_int.h src/d1.h
+$(VR_TESTS): src/d1vrcarry.c src/d1vrcarry.h src/d1carry.c src/d1carry.h src/ui.h src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/d1vrroom.h src/d1vrscreen.h src/eyes.h src/vk_int.h src/d1.h
+build/check/vr_warp_test$(CHECK_SUFFIX): src/d1interp.c src/d1mouse.c
+build/check/vr_effects_test$(CHECK_SUFFIX): src/d1vrfx.c
+build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/d1hudparts.h src/ui.h
+build/check/hud_parts_test$(CHECK_SUFFIX): src/d1hudparts.h
+build/check/body_test$(CHECK_SUFFIX) build/check/body_ik_test$(CHECK_SUFFIX): src/d1body.c src/d1body.h src/d1bodyik.c src/d1bodyik.h tools/body_made_up.h
+HOOK_TESTS := build/check/vr_effects_test$(CHECK_SUFFIX) build/check/hud_test$(CHECK_SUFFIX) build/check/body_test$(CHECK_SUFFIX)
+$(HOOK_TESTS): tools/game_code.h src/detour.c src/trampoline.h
 build/check/eyes_test$(CHECK_SUFFIX): src/eyes.h
 # The renderer with a device of its own: it says SKIP where there is none that can draw two views at once.
 EYES_VK := build/check/eyes_vktest$(CHECK_SUFFIX)
-$(EYES_VK): src/draw.c src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
+$(EYES_VK): src/eye_trace.h src/draw.c src/d1hudparts.h src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE) src/eyes.h src/d1vr.h src/render_int.h src/vk_int.h src/tex_stage.h src/target_pick.h src/d1.h
 $(EYES_VK): CHECK_SOURCES := src/render.c src/d1vr.c src/drawq.c src/gcn_tile.c $(XLATE)
 $(EYES_VK): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables -Wno-unused-function -Wno-address
 $(EYES_VK): CHECK_LIBS := -pthread -ldl
@@ -368,16 +380,38 @@ $(EYES_VK): CHECK_SOURCES += src/win32.c
 $(EYES_VK): CHECK_LIBS := -pthread
 endif
 $(VR_TESTS): CHECK_LIBS := -pthread
+$(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+$(HOOK_TESTS): CHECK_SOURCES := src/detour.c
 build/check/vr_gun_test: CHECK_SOURCES := src/d1vr.c
-build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/ui.h tools/game_code.h src/detour.c src/trampoline.h
-build/check/hud_test: CHECK_SOURCES := src/detour.c
-build/check/hud_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+build/check/vr_carry_test: CHECK_SOURCES := src/d1carry.c
+build/check/xr_input_test: CHECK_SOURCES := src/d1carry.c
 ifeq ($(CHECK_PLATFORM),windows)
 $(VR_TESTS): CHECK_SOURCES := src/win32.c
 build/check/vr_gun_test.exe: CHECK_SOURCES := src/d1vr.c src/win32.c
-build/check/hud_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
+build/check/vr_carry_test.exe: CHECK_SOURCES := src/d1carry.c src/win32.c
+build/check/xr_input_test.exe: CHECK_SOURCES := src/d1carry.c src/win32.c
 $(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
+$(HOOK_TESTS): CHECK_SOURCES := src/detour.c src/win32.c
 endif
+# the pictures of the controllers' buttons; vr_icons_test <file>.ppm draws them all
+build/check/vr_icons_test$(CHECK_SUFFIX): src/d1prompts.c src/d1vrart.h src/d1vrpad.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1.h src/settings.h
+build/check/vr_icons_test$(CHECK_SUFFIX): CHECK_SOURCES := src/d1xrinput.c src/d1vr.c $(if $(filter windows,$(CHECK_PLATFORM)),src/win32.c)
+build/check/vr_icons_test$(CHECK_SUFFIX): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections $(if $(filter windows,$(CHECK_PLATFORM)),-fno-asynchronous-unwind-tables)
+build/check/vr_icons_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
+# The hands and the weapons (src/d1carry.c): a made-up player and a stand-in for the game. D1_EBOOT=<your eboot.bin> also looks up the
+# places src/d1carry_game.c uses in the executable. carry_session prints what the hands do, also for a recording.
+build/check/carry_test$(CHECK_SUFFIX): tools/carry_play.h src/d1carry.c src/d1carry.h src/d1vr.h src/d1.h
+build/check/carry_game_test$(CHECK_SUFFIX): src/d1carry_game.c src/d1carry.h src/d1vr.h src/d1.h
+build/check/carry_game_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
+ifeq ($(CHECK_PLATFORM),windows)
+build/check/carry_game_test.exe: CHECK_SOURCES := src/win32.c
+build/check/carry_game_test.exe: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
+endif
+.PHONY: carry_session
+carry_session: build/carry_session$(CHECK_SUFFIX)
+build/carry_session$(CHECK_SUFFIX): tools/carry_session.c tools/carry_play.h src/d1carry.c src/d1carry.h src/d1vr.h src/d1.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CHECK_WIN_FLAGS) -o $@ $< -lm
 build/check/net_bind_test: src/hle_net.c src/d1.h src/d1_moved.h
 build/check/net_moved_test$(CHECK_SUFFIX): src/d1_moved.h
 build/check/net_bind_test: CHECK_LIBS := -pthread -ldl

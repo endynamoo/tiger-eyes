@@ -62,6 +62,7 @@
 #endif
 
 #include "d1.h"
+#include "d1body.h"
 #include "d1preview.h"
 #include "d1rules.h"
 #include "d1vr.h"
@@ -1818,10 +1819,7 @@ static int stereo_view(const CamPose* live, int is_fp, FpFrame* fp) {
     memcpy(cam.up, tl_blend.up, 12);
     cam.fov = tl_blend.fov;
     cam.fp_fov = tl_blend.fp_fov;
-    // Menus and the settings panel are read on the flat screen. A prompt ("Super Charged ... Dismiss") is a strip at the bottom of the
-    // world's picture and stays there until it is dismissed: it doesn't take the world away.
-    D1MouseUiMode ui = d1_mouse_ui_mode();
-    int stereo = is_fp && g_phase2_fp_ok && (ui == D1_UI_MODE_NONE || (ui == D1_UI_MODE_PROMPT && !d1_mouse_film())) && !d1_ui_open();
+    int stereo = is_fp && g_phase2_fp_ok && !d1_ui_over_world();  // menus and the settings panel are read on the flat screen
     tl_vr.first_person = is_fp;
     tl_vr.tag = d1_vr_view(&cam, late, ref, stereo, &aim, shift);
     if (!tl_vr.tag) return 0;
@@ -1925,8 +1923,8 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     }
     int refresh = g_mouse_refresh && mouse_active && d1_render_cap() > 0;
     if (have_blend) {
-        blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, mouse_active ? g_span_yaw : 0.0f,
-                        mouse_active ? g_span_pitch : 0.0f, &tl_blend);
+        int aligned = mouse_active || (is_fp && d1_vr_on());  // the head goes on turning under a window
+        blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, aligned ? g_span_yaw : 0.0f, aligned ? g_span_pitch : 0.0f, &tl_blend);
         cnt_add(&c_cam_blends, 1);
     } else {
         tl_blend = now;
@@ -2017,6 +2015,7 @@ static void on_view_before(InterpRegs* r) {
     }
     pkt_stash_put(r->rdi, rec, ticks_now, pkt_alpha, &fp);
     d1_vr_packet(r->rdi, tl_vr.tag);
+    d1_body_view(r->rdi, tl_vr.tag, tl_blend.pos);
 }
 
 static void on_getter_after(void) {
@@ -2189,6 +2188,24 @@ static void skin_slot_step(SkinSlot* s, u32 handle, Xform* root, Xform* nodes, u
     spin_unlock(&s->lock);
 }
 
+// A part of the first-person model for d1vr.c. root: from the eye, camera axes; the bones are relative to it (0x897170 multiplies the
+// two, and only then takes the rest pose out of them).
+static void gun_part(u32 slot, u32 count, const Xform* root, const Xform* nodes) {
+    Xform bone = nodes[0], x = {.ps = {1, 0, 0, 0}};
+    if (!xform_finite(&bone)) return;
+    rotate_root(root->q, &bone);
+    for (int i = 0; i < 3; i++) bone.ps[i] = root->ps[i] + bone.ps[i] * root->ps[3];
+    rotate_root(bone.q, &x);
+    if (!d1_vr_gun_part(slot, count, root->ps, bone.ps, x.ps)) return;
+    char line[256];  // once a part: where all its bones are, to tell the hands by
+    for (u32 i = 0, n = 0; i < count; i++) {
+        bone = nodes[i];
+        rotate_root(root->q, &bone);
+        n += (u32)snprintf(line + n, sizeof line - n, " %.2f,%.2f,%.2f", root->ps[0] + bone.ps[0], root->ps[1] + bone.ps[1], root->ps[2] + bone.ps[2]);
+        if (n > 160 || i + 1 == count) { d1_log("[vr] bones of part %u to %u:%s", slot, i, line); n = 0; }
+    }
+}
+
 // 0x897FD9 and 0x898016 run after animation/cloth solve and FP twin fill,
 // respectively. Both draw the same shared pose on the same packet clock.
 static void on_prepare_skin(const InterpRegs* r, int twin) {
@@ -2215,7 +2232,7 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         if (dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] == 0.0f || !xform_finite(root)) return;
         local = *root;
         rotate_root(fp.inv_live, &local);
-        d1_vr_gun_part(slot, count, local.ps);
+        gun_part(slot, count, &local, (const Xform*)nodes);
         // 0x896D40 derives nodes 1..n-1 from the already blended parent
         // when +0x79 is set. Otherwise all nodes come from the raw FP packet.
         u64 parent = *(const u64*)(r->rbp - 0x50);
@@ -2230,6 +2247,34 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         *root = local;
     }
 }
+
+// The player's own body in stereo is posed by d1body.c, and what it holds moved there, each of the two poses when it is as it would have been drawn.
+static void body_bones(const InterpRegs* r, int twin) {
+    u64 rec = r->rdx;
+    if (!d1_body_on() || !r->rdi || !d1_mem_valid(r->rdi, 0x6C) || !rec || !d1_mem_valid(rec, twin ? 0x50 : 0x80)) return;
+    u64 pkt = *(const u64*)(r->rbp - 0x70);
+    int mine = d1_body_mine(pkt, r->rdi, rec);
+    if (twin) { mine ? d1_body_first(pkt, rec) : d1_body_gun_first(pkt, rec); return; }
+    u64 first = *(const u64*)(rec + 0x70), nodes = first && d1_mem_valid(first, 0x50) ? *(const u64*)(first + 0x20) : 0;
+    u32 seq;
+    FpFrame fp;
+    Xform root;
+    int have = nodes && d1_mem_valid(nodes, *(const u32*)(rec + 0x18) * sizeof(Xform)) && packet_serial(pkt, &seq);
+    if (have) {
+        const PktStash* s = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+        memcpy(&fp, s->fp_bits, sizeof fp);
+        have = dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] != 0.0f;
+    }
+    if (have) {  // as on_prepare_skin will have it in a moment
+        root = *(const Xform*)(first + 0x30);
+        rotate_root(fp.inv_live, &root);
+        rotate_root(fp.view, &root);
+        for (int i = 0; i < 3; i++) root.ps[i] += fp.shift[i];
+    }
+    if (mine) d1_body_third(pkt, r->rdi, rec, have ? (const BodyXf*)&root : NULL, (const BodyXf*)nodes);
+    else if (have) d1_body_gun_third(pkt, r->rdi, rec, (const BodyXf*)&root, (const BodyXf*)nodes);
+}
+_Static_assert(sizeof(Xform) == sizeof(BodyXf) && offsetof(Xform, ps) == offsetof(BodyXf, p), "one kind of bone");
 
 typedef struct {
     u8 lock;
@@ -2509,9 +2554,9 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_TIME_BEFORE:      tl_time_block = r->rdi; return 0;
     case H_TIME_AFTER:       on_time_after(); return 0;
     case H_POSE_OWNER:       on_pose_owner(r); return 0;
-    case H_PREP_SKIN_BEFORE: on_prepare_skin(r, 0); return 0;
+    case H_PREP_SKIN_BEFORE: on_prepare_skin(r, 0); body_bones(r, 0); return 0;
     case H_PREP_SKIN_AFTER:  return 0;
-    case H_PREP_TWIN_BEFORE: on_prepare_skin(r, 1); return 0;
+    case H_PREP_TWIN_BEFORE: on_prepare_skin(r, 1); body_bones(r, 1); return 0;
     case H_PREP_TWIN_AFTER:  return 0;
     case H_RIGID_BEFORE:     tl_rigid_handle = (u32)r->rsi; tl_rigid_active = 1; return 0;
     case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;

@@ -210,7 +210,7 @@ Useful environment variables:
 | `D1_DIRECT_VSHARP=1` | shaders read vertices and constants in the game's memory by device address, without the address table, and only inside a buffer's declared size (off by default). Does nothing while the geometry cache is on (the Windows default), and not for the map `D1_GPU_MIRROR` keeps |
 | `D1_GEO_CACHE=<MB>` | Windows: how much of the GPU's memory keeps the pages draws read vertices and constants from, instead of fetching them from system memory every draw (default a fifth of it, at most 1024; `0`: off). Index buffers are bound from it too (`D1_GEO_INDEX=0`: from system memory). `[geo]` in the log every 10 s |
 | `D1_GPU_MIRROR=1` / `0` | Keep the game's largest map (the 2 GB the levels stream into) in the GPU's own memory instead of sharing it: the pages draws read are copied there before each batch. By default on Windows PCs with less than 12 GB of RAM and more than 5 GB of GPU memory, where the game's 3.4 GB don't fit in what Windows lets the GPU share. `[mirror]` in the log every 10 s |
-| `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher) |
+| `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher). With `D1_VR=3` also which passes make both eyes' pictures, which of those pictures nothing reads both of, and which are read as the frame before left them |
 | `D1_PROF=1` | (Windows) sample what the recording thread runs (`d1 GPU draws`; `d1 GPU` with `D1_DRAW_SPLIT=0`) and log the busiest places (`[prof]`); `2` also writes every sample to `prof.txt` in the data folder: `python tools/prof_report.py prof.txt d1native.exe` sums them per function, `--lines` per source line, `--last N` for the last N windows of 10 s; `3` samples four threads in turn: also the one that reads the command buffers, one of the game's job threads and the headset's, into `prof-reader.txt`, `prof-job.txt` and `prof-headset.txt` |
 | `D1_FRAME_TIMELINE=1` | log a per-frame timeline every 5 s (`[timeline]`): median and p95 of the game's flip calls, GPU-thread busy and idle time, queue submit to GPU done, present, and the stage that limits the frame interval |
 | `D1_DRAW_SPLIT=0` | one thread instead of two between the game's command buffers and Vulkan. By default `d1 GPU` reads the command buffers, tables and shaders, `d1 GPU draws` records, submits and signals, in the same order. That helps when this work limits the frame rate (`[timeline]` names the GPU thread), not the graphics card. `[split]` in the log every 10 s says how often the first had to wait for the second |
@@ -219,7 +219,7 @@ Useful environment variables:
 | `D1_COMPUTE=1` | run the game's compute shaders (experimental, off by default: none are run, only the SDK image copy). Each dispatch is waited for, so it is slow. A dispatch with anything not supported is not run at all and is named once in the log (`[compute]`) |
 | `D1_FEEDBACK_LOOP=1` | with `VK_EXT_attachment_feedback_loop_layout`: tell the driver when a draw samples a colour or depth buffer it also writes (experimental, off by default) |
 | `D1_PRESENT=immediate\|fifo\|mailbox` | choose the present mode (default mailbox, else immediate, else FIFO) |
-| `D1_PROMPTS_DEBUG=1` | show each button icon in the game's prompts as its code, e.g. `[E002]`, to find out which button it is |
+| `D1_PROMPTS_DEBUG=1` | show each button icon in the game's prompts as its code, e.g. `[E002]`, to find out which button it is. `vr`: as the buttons of a VR headset's controllers, without one |
 | `D1_USER_NAME=...` | the PSN name the game sees (default "Guardian") |
 | `D1_GAMEMODE=0` | Linux: `d1native-emu.sh` starts the game without `gamemoderun` (by default it asks for [GameMode](https://github.com/FeralInteractive/gamemode) when `gamemoderun` is installed) |
 
@@ -303,7 +303,8 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
   **Buttons in the game's prompts** (above the keys): pictures of your keys and of the mouse, such as
   "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Last used* follows
   whichever you touched last; prompts in menus change at once, ones in the world the next time they
-  appear. The other two keep to the keyboard and mouse or to the controller.
+  appear. The other two keep to the keyboard and mouse or to the controller. With a VR headset "controller" means its
+  controllers' own buttons too (see [VR headsets](#vr-headsets-experimental-off-by-default)).
   Icons with no key of their own keep the controller's picture.
   The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
   d1native: off is the controller's buttons, on is the choice made here (*Last used* if that was the
@@ -432,10 +433,11 @@ patrol-earth and tower, `leave`, and turning, walking, jumping and firing in a S
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_gun_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_warp_test.c`, `tools/vr_effects_test.c`, `tools/hud_test.c`,
+`tools/vr_gun_test.c`, `tools/vr_carry_test.c`, `tools/vr_icons_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
-- `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
+- `D1_VR=1`: the window's picture on a large screen. The game does not change.
 - `D1_VR=2`: stereo and head tracking in first person. The game draws the left and the right eye in turn, from one head pose
   and at one instant (its clock is held between the two), and the headset only gets whole pairs. The aim follows the head,
   the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
@@ -445,8 +447,10 @@ head tracking and stereo in a real one.
   middle of the head and as wide as both eyes need, and the renderer records each of its draws once and lets the graphics
   card make two pictures of it (Vulkan multiview). Simulation, culling, shadow maps and everything else that doesn't depend on
   the eye happen once. Needs a graphics card with `multiview` and `multiviewGeometryShader`; without them it says so and the eyes
-  take turns, as with `D1_VR=2`. **Not yet run with the game**: `eyes_vktest` runs the renderer with a made-up frame and headset.
-  Highlights and reflections are the same in both eyes, and so is what a mirror or water reflects.
+  take turns, as with `D1_VR=2`. Run with the game (56578, on patrol in the Cosmodrome); `eyes_vktest` runs the renderer with a
+  made-up frame and headset.
+  Highlights and reflections are each eye's own (`D1_VR_HIGHLIGHTS`), but for what some volumes of fog
+  and light do; what a mirror or water shows, and the blur of a turning camera, are the same for both.
 
 What to know:
 
@@ -455,9 +459,21 @@ What to know:
 - It needs the OpenXR loader: `openxr_loader.dll` beside `d1native.exe`, or `libopenxr_loader.so.1` on Linux.
 - The build needs the OpenXR headers (`openxr/openxr.h`): `build-win.ps1 -OpenXrInclude <folder>` or `$env:OPENXR_INCLUDE`
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
+- The screen of menus and films is bent round the player and comes along when they turn away (`D1_VR_CURVE`, `D1_VR_FOLLOW`). It comes up
+  before them, wherever they face by then. **Not yet tried in a headset.**
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo there is no zoom when aiming, the HUD is at the picture's edges and far away, and one hand holds the gun: no second hand, holsters or reloading by hand yet.
+- In stereo the interface is in the eyes' pictures, around their middle and as far away as the sky. With `D1_VR_HUD_LAYER=1` the instruments
+  and messages (radar, ammunition, health, super, objectives, prompts) hang before the player instead, on a panel of their own, bent like
+  the screen and coming along the same way, and a little down, where eyes rest. Names, way points, the direction of damage and the
+  crosshair belong to the world and stay in the eyes' pictures; with the gun in the hand the crosshair is left out, as it shows where
+  the head points. **Off by default, as it has not been seen to work in the game yet.** The PC's window doesn't show the panel.
+- In stereo there is no zoom when aiming.
+  Without a controller, aiming down sights brings the weapon in front of one eye (`D1_VR_SIGHT_EYE`); the slower walk and the steadier shots are the game's.
+- Stereo frames are drawn without what the game does to a finished picture and to its camera: depth of field, motion blur, dark corners,
+  colour fringes, film grain, camera shake and bob. The flat screen keeps them. `D1_VR_KEEP` brings them back by name.
+- Leaning starts from where the head is when stereo begins, and the stick turns evenly between the game's 30 steps a second.
+- A tutorial's window that waits for a button stays in stereo. Between stereo and the flat screen the headset is dark for a blink.
 
 The headset's two controllers play the whole DualShock 4, on the flat screen and in stereo, in play and in menus. There is no driver
 and no made-up gamepad behind it: what they press goes where the game reads its pad. A real controller, the keyboard and the
@@ -485,6 +501,28 @@ and the vibration.
 | **right stick click held** + Y | R3 | as long as Y is held | | |
 | menu button (left), short | Options | character screen | the same | close |
 
+That is the layout of the flat screen, of menus, vehicles, swords and everything seen from outside. **On foot with a gun in the hand**, seen from the
+Guardian's own eyes, the grips are for holding things, and these change (`D1_VR_LAYOUT=hands`, the default; not yet tried in a headset):
+
+| Touch (Quest) | pad | on foot, in stereo |
+|---|---|---|
+| grips | nothing | hold the gun with the second hand, draw a weapon, take a magazine (see below) |
+| left trigger | L1 | grenade |
+| right stick click, short | R1 | melee, when it is let go |
+| both of those, in any order | L1 + R1 | super |
+| right stick click held + Y | R3 | highlight a player |
+| the gun raised to an eye, or the right stick held up | L2 | aim |
+| right stick, left and right | right stick | turn |
+
+- A held grenade waits 0.15 s for the melee, so that it isn't thrown away for a super; a short pull counts as soon as it ends. When the click
+  comes later and the trigger is still held, it is the super all the same, as on a pad.
+- The stick click counts when it is let go, because until then it may be Ghost, an emote or the recentre, as in the first table. With the
+  grenade's trigger held it counts at once.
+- A push up starts in the middle of the stick and goes nearly straight, so a turn doesn't aim. Pulled down the stick does nothing.
+- What is held while the layout changes (a menu opens, you mount a Sparrow) does nothing until it is let go.
+- The first table counts everywhere with `D1_VR_LAYOUT=buttons`, with `D1_VR_AIM=head` or `D1_VR_CARRY=0`, and while the weapon can't be read
+  from the game.
+
 - A button in a chord doesn't do its own thing as well, also when the stick click is let go first. One that was down before the
   chord stays what it was. A stick that was a d-pad doesn't walk before it was back in the middle.
 - R3 and Options reach the game when they are let go: before that they may still be something else. A long press of the menu
@@ -497,27 +535,78 @@ and the vibration.
 - `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
   for Touch's menu button, which only the left controller has.
 
-In stereo the gun is in the hand. **Not yet tried in a headset.**
+In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand while the head looks elsewhere.
 
 - The shot lands where the barrel points. The game shoots from the Guardian's eye, so the aim is turned from there to what
   the barrel's own line hits, tested by the game's own ray. A red mark shows that place; the game's crosshair stays in the middle of the
   view and says nothing about the gun.
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
+- Only the player turns the world: with the head, the stick or the mouse. A shot's kick and being hit move the gun and the next shot, never the
+  view, and all of it goes back: with the weapon's own recovery at the latest. (The game itself takes back only half of a kick to the side.)
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
-- The first-person model lies in the hand as well as a guess can put it there: `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` name the point of
-  it that is held. The log says where its parts are (`[vr] first-person model: ...`).
+- The body under the headset is the Guardian's own, in the armour it wears. Tried on a Quest 3 as a Titan. The head is where the
+  player's is, the chest turns after head and hands, the legs walk as the game has them walk. The gun and the fingers around it
+  are still the first-person model's, and the arm goes to them. The other arm goes to the other controller, and to the gun while
+  that hand holds it, too. The helmet is only left out before the player's own eyes: the shadow has it. The shadow holds the gun where
+  the player does. A player who is smaller than the Guardian, or sits, gets a smaller one that stands, and a gun that passes right before the
+  eyes on its way over the shoulder shrinks into the hand until it is past.
+- The first-person model is put so that the weapon's own first bone lies in the palm; what the game's animation does to its place (sights,
+  a reload, running) is taken out again within a tenth of a second, and so are the few degrees the game holds the barrel off straight ahead.
+  `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is held. With `D1_VR_BODY=0` the arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
 
-What these say is read when the game starts: a change takes a restart.
+Weapons are drawn, held and loaded by hand, in stereo with controllers. **Not yet tried in a headset**; each part can be turned off.
+
+- **Two hands**: squeeze the grip with the other hand at the gun's fore-end and the barrel runs through both hands: steadier, less kick. At
+  the gun's own grip that hand takes the gun over once the first one lets go.
+- **Holsters**: the primary at the gun hand's hip, the special over its shoulder, the heavy weapon over the other one. Squeeze the grip there
+  and that weapon is asked for; the game decides, and the weapon is in the hand when it says so.
+- **Reloading**: an empty gun waits. Take a magazine from the other hip with the grip (look down: a mark shows it) and bring it to the gun, or push
+  the empty gun down onto it. A gun with rounds left takes one, too, with the eyes on the hip. The game's own reload then runs.
+- **Sights**: raise the gun to an eye and L2 is pressed for as long as it is there.
+- With `D1_VR_LAYOUT=buttons` a squeeze anywhere else is grenade or melee and both grips are the super, but the hand that holds the gun or a
+  magazine throws nothing. X still reloads and Y still switches weapons in either layout.
+- Holsters and reloads need the weapon's numbers from the game's memory. They are checked against each other, and where they don't fit, the
+  log says so (`[carry] the weapon cannot be read`) and both are off.
+- All of its places, distances and times are words in a text file, `vr-hands.txt` beside `settings.ini`, a word and a number to a line (`hip_out 26`,
+  `rocket.kick_one 2`). It is read again when it is saved, while the game runs. `build/carry_session --words` lists them, and so does `src/d1carry.h`.
+
+The game's prompts show these buttons instead of the DualShock 4's while the headset's controllers are used: in menus and messages, in
+"Hold to pick up" and in the Ghost's menu. **Not yet seen in a headset.** What is drawn is asked of the layout itself, so it is always
+what the buttons do; the page with the controller's drawing, a menu, shows what they do on foot:
+
+- A, B, X and Y in a ring. An Index has A and B twice: a small L or R says which hand's.
+- A handle with an L or R: the arrow above it pulls the trigger, the one at its side squeezes the grip.
+- A ring with an L or R is a stick, with an arrow for a direction; a filled one is its click.
+- Two with a **+**: hold the first, use the second. The touchpad is a filled R + X, the d-pad a filled R + the left stick with an arrow.
+- They follow what was used last, as set in F10 > Controls: "Last used", or "Controller" for the headset's or a gamepad, whichever it was.
+  A gamepad takes over after a tenth of a second in which the headset's controllers aren't used, because some programs (Virtual
+  Desktop) can make a second, false gamepad out of them.
+- Whose buttons: F10 > Controls > "VR controllers' buttons", or `D1_VR_ICONS`. Automatic takes the controllers that
+  OpenXR names: Touch, Index or its simple controller.
+- `D1_PROMPTS_DEBUG=vr` shows them without a headset. `vr_icons_test sheet.ppm` draws them all.
+- What stays the game's: the two pictures of a stick with LS and RS on them, and whatever the controllers have no button for.
+
+What these say is read when the game starts: a change takes a restart (but for what `vr-hands.txt` says).
 
 | variable | default | |
 |---|---|---|
 | `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
+| `D1_VR_LAYOUT` | hands | on foot in stereo: `hands`, the grips hold things; `buttons`, the same buttons everywhere |
 | `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
-| `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
+| `D1_VR_ICONS` | auto | the buttons in the game's prompts: `auto`, `touch`, `index`, or `game` for the DualShock 4's. F10 changes it while the game runs |
+| `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the screen of menus and films, metres (0.5 to 20) |
+| `D1_VR_CURVE` | 1 | that screen is bent round the player, as wide to the eye as the flat one: all of it is equally far away. 0: flat. It is flat as well where the headset's program can't do it (`XR_KHR_composition_layer_cylinder`); the log says so |
+| `D1_VR_FOLLOW` | 1 | the screen comes round when you have faced more than 30 degrees away from it for half a second (on a wide one: past its edge), or walked 75 cm. 0: it stays until you recentre |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
-| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
-| `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky |
+| `D1_VR_BODY` | 1 | the player's own Guardian in stereo: chest, arms and legs under the headset, the arms by both controllers. `arms`: no chest; 0: the game's own arms, which end at the shoulder |
+| `D1_VR_BODY_BACK` | 0 | metres the body stands behind its true place under the eyes, and half as far below: with broad armour 0.05 leaves half as much of the chest in the picture when one looks down a little |
+| `D1_VR_BODY_WRIST` | 0 | degrees a free hand is bent up on its controller (-90 to 90) |
+| `D1_VR_BODY_HIDE` | - | models that are not to be drawn before the player's own eyes, by the numbers the log gives them (`[body] model 0x...`), with commas |
+| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none. With the panel the default is 60 degrees wide |
+| `D1_VR_HUD_LAYER` | 0 | 1: the instruments and messages on a panel before the player. Not yet seen to work: the log's `[hud]` lines say what became of it, and on anything unexpected all of it is in the eyes' pictures again |
+| `D1_VR_HUD_DISTANCE` | 0 | how far away the interface stands, metres; 0: as far as the sky, and the panel at 1.4 (0.5 to 100). With `D1_VR=3` only the panel can be nearer |
+| `D1_VR_CROSSHAIR` | 0 | with the panel, 1: the game's crosshair is there with the gun in the hand, too |
 | `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_SNAP` | 0 | 0: smooth turning. 15 to 90: each push of the turning stick turns by so many degrees at once |
 | `D1_VR_AIM` | hand | `hand`: with a controller the gun is aimed by the hand. `head`: always by the head |
@@ -526,14 +615,21 @@ What these say is read when the game starts: a change takes a restart.
 | `D1_VR_DOT` | 1 | 0: no mark where the gun points |
 | `D1_VR_GUN_PITCH` | 0 | the barrel over the controller's own pointing line, degrees (-60 to 60) |
 | `D1_VR_MUZZLE` | 0.3 | from the hand to the barrel's end, metres (0 to 1.5) |
-| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0.32, -0.13, -0.14 | the point of the first-person model that lies in the hand, from the eye, metres (-1 to 1) |
-| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair`: both eyes side by side; `eyes`: whichever eye is drawn |
-| `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
-| `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
-| `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
+| `D1_VR_GUN_AHEAD`, `D1_VR_GUN_LEFT`, `D1_VR_GUN_UP` | 0 | from the weapon's first bone to the point of it that lies in the palm, metres (-1 to 1) |
+| `D1_VR_CARRY` | 1 | 0: weapons are drawn, held and loaded with the buttons only |
+| `D1_VR_TWO_HANDS`, `D1_VR_HOLSTERS`, `D1_VR_RELOAD`, `D1_VR_SIGHTS` | 1 | 0: without that part. With `D1_VR_AIM=head` there are no two hands and no sights |
+| `D1_VR_HEIGHT` | 175 | the player's height, cm (100 to 230): where the hips are |
+| `D1_VR_HINTS` | 1 | 0: no marks where magazines and weapons are |
+| `D1_VR_CARRY_WORDS` | - | another file than `vr-hands.txt` |
+| `D1_VR_CARRY_LOG` | 0 | 1: the log has everything the hands do, not only what matters and the first 600 lines |
+| `D1_VR_WINDOW` | - | what the PC's window shows in stereo: the left eye, cut to the window's shape, steady enough to record; `full`: all of it, stretched, with the HUD at its edges; `pair` or `both`: both eyes side by side; `eyes`: whichever eye is drawn |
 | `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
-| `D1_VR_WINDOW` | - | `both`, with `D1_VR=3`: the window shows both eyes' pictures side by side instead of the left one's (screenshots too) |
 | `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
+| `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5). Further, and the camera comes along |
+| `D1_VR_KEEP` | - | effects to keep in stereo: `focus`, `blur`, `vignette`, `fringes`, `grain`, `shake`, with commas between them, or `all` |
+| `D1_VR_SIGHT_EYE` | 2 | the eye that looks along the sights: 1 left, 2 right, 0 neither |
+| `D1_VR_HIGHLIGHTS` | `eye` | with `D1_VR=3`: highlights and reflections as each eye sees them; `middle`: as the middle of the head does, the same in both |
+| `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). A Guardian's eyes are 1.6 units above the ground, so 1 should be right |
 
 ## Network (Project Tiger This PC servers)
 
@@ -649,12 +745,18 @@ Not yet tested in the game, or between two PCs.
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
 - `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`), or step by step (`D1_AUTO_LIVE`)
-- `src/d1hud.c`: the game's interface in a picture that isn't 16:9, its size and distance in stereo
+- `src/d1hud.c`: the game's interface in a picture that isn't 16:9, and its panel in stereo. `src/d1hudparts.h`: which parts go there
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
 - `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
-- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim
+- `src/d1carry.c`: what the hands do with weapons in VR: two hands, holsters, magazines, sights; the logic alone. `src/d1carry_game.c`: the
+  weapon as the game has it, and what is asked of the game. `src/d1vrcarry.c`: both between the controllers and the picture
+- `src/d1vrscreen.h`: how the headset's screen comes along with the player
+- `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim. `src/d1vrroom.h`: even turning,
+  moving about in the room, the blink. `src/d1vrfx.c`: the game's picture effects and camera shake, left out in stereo
 - `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants
   and makes each eye's
+- `src/eye_trace.h`: which constants of a pixel shader are measured from the camera, read out of its code (highlights per eye)
+- `src/d1prompts.c`, `src/d1vrart.h`: keys, mouse buttons and the headset's controllers' buttons in the game's prompts; the pictures of the latter
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

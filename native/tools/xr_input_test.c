@@ -7,8 +7,15 @@ static long g_ms = 5000;  // the test's own clock
 static int test_clock(clockid_t id, struct timespec* t) { (void)id; t->tv_sec = g_ms / 1000; t->tv_nsec = g_ms % 1000 * 1000000; return 0; }
 #undef clock_gettime
 #define clock_gettime test_clock
+// The layout, or another one in its place, to see that the pictures' names follow it
+#include "../src/d1vrpad.h"
+static __attribute__((unused)) int g_other_layout;
+static __attribute__((unused)) int layout(D1VrPad* p, const D1VrControls* in, u64 now, PadState* out);
+#define d1vp_step layout
 #include "../src/d1xrinput.c"
+#undef d1vp_step
 #include "../src/d1vr.c"
+#include "../src/d1vrcarry.c"
 #undef clock_gettime
 #include <stdarg.h>
 
@@ -20,6 +27,8 @@ int main(void) {
 }
 #else
 #include "xr_actions_fake.h"
+#include "../src/d1carry.h"
+#include "../src/ui.h"
 
 static char g_said[16384];
 void d1_log(const char* fmt, ...) {
@@ -52,6 +61,35 @@ static void env(const char* name, const char* value) {
 #define KEY_Y FAKE_L "input/y/click"
 #define KEY_MENU FAKE_L "input/menu/click"
 
+// Free grips: their buttons are under the held menu button, and the touchpad is a long press of A.
+static int layout(D1VrPad* p, const D1VrControls* c, u64 now, PadState* out) {
+    if (!g_other_layout) return d1vp_step(p, c, now, out);
+    D1VrControls h = *c;
+    static u64 since[2];
+    u64* a_at = &since[p == &in.pad];
+    *a_at = !c->a ? 0 : *a_at ? *a_at : now;
+    h.l1 = c->menu ? c->l2 : 0;
+    h.r1 = c->menu ? c->r2 : 0;
+    if (c->menu) h.l2 = h.r2 = 0;
+    h.menu = 0;
+    int r = d1vp_step(p, &h, now, out);
+    if (*a_at && now - *a_at > 1000) out->buttons = (out->buttons & ~(u32)D1VP_CROSS) | D1VP_TOUCHPAD;
+    return r;
+}
+// What the weapon logic (src/d1vrcarry.c, and d1carry.c, linked in) is told by the rest of the runner: a Guardian with a full gun
+const char* g_userdir;
+static u32 g_asks;
+static D1CarryGame g_gun = {.known = 1, .slot = 0, .has = {1, 1, 1, 0}, .weapon = 7, .mag = 20, .size = 20, .reserve = 100, .per_load = 20, .direct = 0};
+static D1MouseUiMode g_ui;
+static int g_away, g_no_picture;  // 1 on a vehicle, 2 with a sword; the game draws nothing in stereo
+D1MouseUiMode d1_mouse_ui_mode(void) { return g_ui; }
+int d1_mouse_film(void) { return 0; }
+int d1_ui_open(void) { return 0; }
+int d1_mouse_in_vehicle(void) { return g_away == 1; }
+int d1_mouse_in_sword(void) { return g_away == 2; }
+int d1_carry_game(D1CarryGame* out) { *out = g_gun; return g_gun.known; }
+void d1_carry_game_ask(const D1CarryOut* o) { if (o) g_asks |= o->ask; }
+
 static const XrSession k_session = (XrSession)(uintptr_t)2;
 static u32 g_ever;  // every button of the pad seen so far
 static void begin(const char* holds) {  // a run up to the moment the player has the controllers in the hands
@@ -66,10 +104,17 @@ static void begin(const char* holds) {  // a run up to the moment the player has
     K.holds = holds;
 }
 static void fresh(void) { memset(&K, 0, sizeof K); begin(FAKE_TOUCH); }
+static XrTime g_when = 777;
 static int frame(void) {  // a headset frame, 90 a second
     g_ms += 11;
     K.asked = 0;
-    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, 777, 11000000);
+    static const D1VrHead ahead = {{{{-0.032f, 0, 0}, {0, 0, 0, 1}}, {{0.032f, 0, 0}, {0, 0, 0, 1}}}, {{0}}};
+    if (g_when > 777) {
+        g_when += 11000000;
+        V.id = V.pair[1].id = 1;  // the world is being drawn in stereo
+        if (!g_no_picture) V.pair[1].ns = vr_now();
+    }
+    return d1_xrin_frame(k_session, (XrSpace)(uintptr_t)3, g_when, 11000000, &ahead);
 }
 static PadState pad(void) {
     PadState p = {0};
@@ -532,6 +577,390 @@ static void test_left_handed(void) {
     env("D1_VR_HAND", "");
 }
 
+// What a picture's name says, pressed on the controllers: the game gets that very button, and no other.
+static void part_of(const char** name, const char* holds, char path[96], float* x, float* y, char* way) {
+    const char* s = *name;
+    int touch = !strcmp(holds, FAKE_TOUCH), simple = !strcmp(holds, FAKE_SIMPLE), right = *s == 'A' || *s == 'B';
+    if ((*s == 'L' || *s == 'R')) right = *s++ == 'R';
+    char what = *s++;
+    *way = *s && strchr("!_^v<>", *s) ? *s++ : 0;
+    *name = s;
+    *x = 1;
+    *y = 0;
+    const char* part = what == 'T' ? simple ? "select/click" : "trigger/value" : what == 'G' ? touch ? "squeeze/value" : "squeeze/force" : what == 'M' ? "menu/click"
+                     : what == 'P' ? "trackpad/force" : what == 'S' ? *way == '!' || *way == '_' ? "thumbstick/click" : "thumbstick" : NULL;  // (a held one is held longer)
+    char key[] = {(char)(what | 0x20), '/', 'c', 'l', 'i', 'c', 'k', 0};
+    if (!part) assert(what == 'A' || what == 'B' || what == 'X' || what == 'Y');
+    snprintf(path, 96, "%sinput/%s", right ? FAKE_R : FAKE_L, part ? part : key);
+    if (what == 'S' && !strcmp(part, "thumbstick")) {
+        *x = (float)(*way == '>') - (float)(*way == '<') + (float)!*way;
+        *y = (float)(*way == '^') - (float)(*way == 'v');
+    }
+}
+static u32 seen_in(int ms) {
+    u32 all = 0;
+    for (int t = 0; t < ms; t += 11) {
+        frame();
+        PadState p = pad();
+        all |= p.buttons | (p.lx != 128 || p.ly != 128 ? D1_XRIN_LSTICK : 0) | (p.rx != 128 || p.ry != 128 ? D1_XRIN_RSTICK : 0);
+    }
+    return all;
+}
+static u32 pressed_by(const char* name, const char* holds) {
+    char one[96], two[96], way;
+    float x, y;
+    u32 got = 0;
+    part_of(&name, holds, one, &x, &y, &way);
+    fake_push(one, x, y);
+    if (*name == '+') {
+        assert(!seen_in(300) || g_other_layout);
+        name++;
+        part_of(&name, holds, two, &x, &y, &way);
+        fake_push(two, x, y);
+        got = seen_in(80);
+        fake_push(two, 0, 0);
+        got |= seen_in(110);
+        fake_push(one, 0, 0);
+        assert(!(seen_in(300) & ~got) || g_other_layout);
+    } else {
+        got = seen_in(way == '_' ? 1600 : 80);
+        if (way == '_') got &= ~(u32)D1VP_CROSS;  // (before it was long)
+        fake_push(one, 0, 0);
+        got |= seen_in(300);
+    }
+    assert(!*name);
+    return got;
+}
+static void test_shows(void) {
+    static const char* const holds[] = {FAKE_TOUCH, FAKE_INDEX, FAKE_SIMPLE};
+    for (int other = 0; other < 2; other++)
+        for (int left = 0; left < 2; left++)
+            for (int k = 0; k < 3; k++) {
+                env("D1_VR_HAND", left ? "left" : "");
+                g_other_layout = other;
+                memset(&K, 0, sizeof K);
+                begin(holds[k]);
+                after(11);
+                int shown_n = 0;
+                char name[D1_XRIN_NAME], fixed[D1_XRIN_NAME];
+                for (int bit = 0; bit < 23; bit++) {
+                    if (!d1_xrin_shows(1u << bit, D1_XRIN_AUTO, name)) { assert(!name[0]); continue; }
+                    shown_n++;
+                    u32 got = pressed_by(name, holds[k]);
+                    if (got != 1u << bit) printf("%s, %s%s: %s gives %06x, not %06x\n", holds[k], left ? "left" : "right", other ? ", other layout" : "", name, got, 1u << bit);
+                    assert(got == 1u << bit);
+                    assert(k == 2 || (d1_xrin_shows(1u << bit, k ? D1_XRIN_INDEX : D1_XRIN_TOUCH, fixed) && !strcmp(name, fixed)));
+                }
+                assert(shown_n == (k == 2 ? other ? 4 : 4 : other ? 17 : 18));  // every button there is; options has no place in the other one
+            }
+    // the names themselves
+    static const struct { u32 button; const char *touch, *index, *touch_left; } want[] = {
+        {D1VP_CROSS, "A", "RA", "X"}, {D1VP_CIRCLE, "B", "RB", "Y"}, {D1VP_SQUARE, "X", "LA", "A"}, {D1VP_TRIANGLE, "Y", "LB", "B"},
+        {D1VP_L2, "LT", "LT", "RT"}, {D1VP_R2, "RT", "RT", "LT"}, {D1VP_L1, "LG", "LG", "RG"}, {D1VP_R1, "RG", "RG", "LG"},
+        {D1VP_L3, "LS!", "LS!", "RS!"}, {D1VP_R3, "RS!", "RS!", "LS!"}, {D1VP_OPTIONS, "LM", "LP", "LM"}, {D1VP_TOUCHPAD, "RS_+X", "RS_+LA", "LS_+A"},
+        {D1_XRIN_LSTICK, "LS", "LS", "RS"}, {D1_XRIN_RSTICK, "RS", "RS", "LS"}, {D1VP_UP, "RS_+LS^", "RS_+LS^", "LS_+RS^"},
+        {D1VP_LEFT, "RS_+LS<", "RS_+LS<", "LS_+RS<"}, {D1VP_UP | D1VP_DOWN, "RS_+LS|", "RS_+LS|", "LS_+RS|"},
+        {D1VP_UP | D1VP_DOWN | D1VP_LEFT | D1VP_RIGHT, "RS_+LS", "RS_+LS", "LS_+RS"}, {D1VP_CROSS | D1VP_CIRCLE, "", "", ""}, {D1VP_UP | D1VP_CROSS, "", "", ""}, {0, "", "", ""}};
+    g_other_layout = 0;
+    for (int left = 0; left < 2; left++) {
+        env("D1_VR_HAND", left ? "left" : "");
+        for (int started = 0; started < 2; started++) {  // the same before there is a headset
+            memset(&shown.known, 0, sizeof shown.known);
+            if (started) fresh();
+            for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
+                char name[D1_XRIN_NAME];
+                assert(d1_xrin_shows(want[i].button, D1_XRIN_TOUCH, name) == (want[i].touch[0] != 0) && !strcmp(name, left ? want[i].touch_left : want[i].touch));
+                if (!left) assert(d1_xrin_shows(want[i].button, D1_XRIN_INDEX, name) == (want[i].index[0] != 0) && !strcmp(name, want[i].index));
+            }
+        }
+    }
+    env("D1_VR_HAND", "");
+    // it follows the controllers in the hands, one of them asleep too; and a layout that changes while the game runs
+    char name[D1_XRIN_NAME];
+    fresh();
+    after(11);
+    assert(d1_xrin_shows(D1VP_SQUARE, D1_XRIN_AUTO, name) && !strcmp(name, "X"));
+    K.holds = FAKE_INDEX;
+    after(1100);
+    assert(d1_xrin_shows(D1VP_SQUARE, D1_XRIN_AUTO, name) && !strcmp(name, "LA"));
+    K.off[1] = 1;
+    after(1100);
+    assert(d1_xrin_shows(D1VP_SQUARE, D1_XRIN_AUTO, name) && !strcmp(name, "LA"));
+    g_other_layout = 1;
+    after(3300);
+    assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, "LM_+LT") && d1_xrin_shows(D1VP_TOUCHPAD, D1_XRIN_TOUCH, name) && !strcmp(name, "A_"));
+    g_other_layout = 0;
+}
+
+// The weapon logic at work (D1_VR=2): the squeezes that are the gun's are not grenade and melee, and not the super
+static void test_weapons(void) {
+    #define PALM(right, up, ahead) (XrPosef){{0, 0, 0, 1}, {right, up, -(ahead)}}
+    env("D1_VR", "2");
+    env("D1_VR_LAYOUT", "buttons");
+    d1_vr_ready(1);
+    for (int left = 0; left < 2; left++) {
+        const char *grip = left ? GRIP_R : GRIP_L, *gun_grip = left ? GRIP_L : GRIP_R;
+        const int o = left, g = !left;  // the hands
+        const float m = left ? -1 : 1;
+        env("D1_VR_HAND", left ? "left" : "");
+        fresh();
+        g_when = 1000000000;
+        K.at[g] = PALM(m * 0.14f, -0.42f, 0.24f);
+        K.at[o] = PALM(m * -0.14f, -0.45f, 0.18f);
+        after(300);
+        press(grip); press(gun_grip);  // the hands apart: the super, as ever
+        assert(after(22).buttons == (D1VP_L1 | D1VP_R1));
+        release(grip); release(gun_grip);
+        after(300);
+        K.at[o] = PALM(m * 0.14f, -0.40f, 0.54f);  // the other hand to the fore-end
+        after(300);
+        press(grip);
+        for (int i = 0; i < 40; i++) assert(!after(11).buttons);
+        D1VrHands h;
+        assert(d1_xrin_hands(&h) && h.gun == g && h.kick < 1);
+        press(gun_grip);
+        for (int i = 0; i < 40; i++) assert(after(11).buttons == D1VP_R1);
+        release(gun_grip);
+        // the gun follows both hands, for the aim and for the mark
+        K.at[o].position.y += 0.12f;
+        after(300);
+        D1VrPose aim;
+        assert(d1_xrin_hands(&h) && h.hand[g].aim.q[0] > 0.05f && d1_xrin_points((XrSpace)(uintptr_t)3, g_when, &aim) && aim.q[0] > 0.05f);
+        assert(fabsf(aim.pos[0] - m * 0.14f) < 0.01f);
+        release(grip);
+        after(300);
+        assert(d1_xrin_hands(&h) && fabsf(h.hand[g].aim.q[0]) < 0.02f);
+        // over the shoulder: the special, by triangle here, as the stand-in for the game isn't asked directly; and a buzz of its own there
+        K.at[o] = PALM(m * -0.14f, -0.45f, 0.18f);
+        K.at[g] = PALM(m * 0.15f, 0, -0.145f);
+        after(100);
+        int before = K.buzz[g].given, others = K.buzz[o].given;
+        d1_xrin_rumble(30, 0);  // the game's own, weaker, gives way to it, there only
+        press(gun_grip);
+        u32 seen = 0;
+        float strongest = 0;
+        for (int i = 0; i < 20; i++) { seen |= after(11).buttons; strongest = fmaxf(strongest, K.buzz[g].strength); }
+        assert(seen == D1VP_TRIANGLE && K.buzz[g].given > before && K.buzz[o].given > others && strongest > 0.4f && K.buzz[o].strength < 0.2f);
+        d1_xrin_rumble(0, 0);
+        release(gun_grip);
+        g_gun.slot = 1; g_gun.weapon = 8;
+        after(300);
+        // raised to the eye: L2, all the way
+        K.at[g] = PALM(0, -0.09f, 0.3f);
+        after(500);
+        assert(pad().l2 == 255 && (pad().buttons & D1VP_L2));
+        K.at[g] = PALM(m * 0.14f, -0.42f, 0.24f);
+        after(500);
+        assert(!pad().l2 && !(pad().buttons & D1VP_L2));
+        g_gun.slot = 0; g_gun.weapon = 7;
+    }
+    // handed over: the trigger of the hand that has it fires, and it is that hand which points
+    env("D1_VR_HAND", "");
+    fresh();
+    K.at[1] = PALM(0.05f, -0.42f, 0.30f);
+    K.at[0] = PALM(-0.14f, -0.45f, 0.18f);
+    after(300);
+    K.at[0] = PALM(0.0f, -0.42f, 0.30f);
+    after(200);
+    press(GRIP_L); after(400);
+    press(GRIP_R); after(100);
+    release(GRIP_R); after(200);
+    K.at[1] = PALM(0.2f, -0.45f, 0.18f);
+    after(200);
+    D1VrHands h;
+    assert(d1_xrin_hands(&h) && h.gun == 0);
+    release(GRIP_L); after(300);
+    d1_xrin_rumble(255, 0);  // and that hand feels all of it
+    after(11);
+    assert(K.buzz[0].strength == 1 && K.buzz[1].strength == 0.5f);
+    d1_xrin_rumble(0, 0);
+    press(TRIGGER_L);
+    assert(after(22).buttons == D1VP_R2);
+    D1VrPose aim;
+    assert(d1_xrin_points((XrSpace)(uintptr_t)3, g_when, &aim) && fabsf(aim.pos[0]) < 0.01f);
+    g_when = 777;
+    env("D1_VR_LAYOUT", "");
+    atomic_store(&g_ready, 0);
+    V.id = 0;
+    env("D1_VR", "");
+}
+
+// ---- the second layout: the grips hold things (D1_VR_LAYOUT=hands) ----
+static u32 g_all;    // buttons seen since it was cleared
+static int g_first[2], g_ends[2], g_super, g_turned, g_t;  // ms from there: L1's and R1's first, their last, both at once; the turning stick left the middle
+static void look_out(void) { g_all = 0; g_first[0] = g_first[1] = g_ends[0] = g_ends[1] = g_super = -1; g_turned = g_t = 0; }
+static void for_ms(int ms) {
+    for (int t = 0; t < ms; t += 11, g_t += 11) {
+        assert(!frame());
+        PadState p = pad();
+        g_all |= p.buttons;
+        for (int i = 0; i < 2; i++)
+            if (p.buttons & (i ? D1VP_R1 : D1VP_L1)) { if (g_first[i] < 0) g_first[i] = g_t; g_ends[i] = g_t; }
+        if ((p.buttons & D1VP_L1) && (p.buttons & D1VP_R1) && g_super < 0) g_super = g_t;
+        g_turned |= p.rx != 128;
+        assert(p.ry == 128);  // up and down never reach the view
+    }
+}
+static void play(int left) {  // on foot with a gun in the hands, both at rest
+    env("D1_VR_HAND", left ? "left" : "");
+    fresh();
+    g_when = 1000000000;
+    K.at[!left] = (XrPosef){{0, 0, 0, 1}, {left ? -0.14f : 0.14f, -0.42f, -0.24f}};
+    K.at[left] = (XrPosef){{0, 0, 0, 1}, {left ? 0.14f : -0.14f, -0.45f, -0.18f}};
+    after(100);
+    look_out();
+}
+static void test_hands_layout(void) {
+    env("D1_VR", "2");
+    d1_vr_ready(1);
+    char name[D1_XRIN_NAME];
+    for (int left = 0; left < 2; left++) {
+        const char *grenade = left ? TRIGGER_R : TRIGGER_L, *lever = left ? STICK_L : STICK_R, *fire = left ? TRIGGER_L : TRIGGER_R, *click = left ? CLICK_L : CLICK_R;
+        const char *walk = left ? STICK_R : STICK_L, *own_x = left ? KEY_A : KEY_X, *own_y = left ? KEY_B : KEY_Y;
+        const char *shows[4] = {left ? "RT" : "LT", left ? "LS!" : "RS!", left ? "LS^" : "RS^", left ? "RG" : "LG"};
+        play(left);
+        assert(d1_vr_carry_layout(0) && said("the grips hold things now"));
+        // what the prompts show: the super is a trigger and a stick's click
+        assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[0]) && d1_xrin_shows(D1VP_R1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[1]));
+        assert(d1_xrin_shows(D1VP_L2, D1_XRIN_TOUCH, name) && !strcmp(name, shows[2]) && d1_xrin_shows(D1VP_L1, D1_XRIN_INDEX, name) && !strcmp(name, shows[0]));
+        assert(d1_xrin_shows(D1_XRIN_RSTICK, D1_XRIN_TOUCH, name) && !strcmp(name, left ? "LS" : "RS"));
+        // the grips press nothing, alone or both
+        press(GRIP_L); for_ms(300); press(GRIP_R); for_ms(300); release(GRIP_L); release(GRIP_R); for_ms(300);
+        assert(!g_all);
+        // the grenade, held: it waits for a melee that doesn't come, and then stays for as long as the trigger
+        look_out(); press(grenade); for_ms(500); release(grenade); for_ms(200);
+        assert(g_all == D1VP_L1 && g_first[0] >= D1VP_SUPER_MS - 11 && g_first[0] <= D1VP_SUPER_MS + 11 && g_ends[0] >= 480 && g_ends[0] < 520);
+        // a tap counts at once when it ends, and long enough for the game to see it
+        look_out(); press(grenade); for_ms(33); release(grenade); for_ms(400);
+        assert(g_all == D1VP_L1 && g_first[0] <= 44 && g_ends[0] - g_first[0] >= 80 && g_ends[0] < 160);
+        // the melee: a click, when it is let go; never R3 as well
+        for (int hold = 22; hold < 700; hold += 99) {
+            look_out(); press(click); for_ms(hold); assert(!g_all);
+            release(click); for_ms(400);
+            assert(g_all == D1VP_R1 && g_first[1] <= hold + 11 && g_ends[1] - g_first[1] >= 80 && g_ends[1] - g_first[1] < 130);
+        }
+        look_out();  // walking, and with a thumb that turns as it clicks
+        fake_push(walk, 0, 1); for_ms(55); press(click); fake_push(lever, 0.7f, 0); for_ms(300); release(click); for_ms(200); fake_push(lever, 0, 0); fake_push(walk, 0, 0); for_ms(100);
+        assert(g_all == D1VP_R1 && g_turned);
+        // the super with the grenade first: both in one moment, neither before
+        for (int apart = 0; apart <= 600; apart += 22) {
+            look_out(); press(grenade); for_ms(apart);
+            press(click); for_ms(200);
+            assert(g_super >= 0 && g_super == g_first[1] && g_super <= apart + 11 && g_all == (D1VP_L1 | D1VP_R1));
+            if (apart < D1VP_SUPER_MS - 11) assert(g_first[0] == g_super);
+            else if (apart > D1VP_SUPER_MS + 11) assert(g_first[0] <= D1VP_SUPER_MS + 11);  // the grenade is out, and both are held: as on a pad
+            assert(pad().buttons == (D1VP_L1 | D1VP_R1));
+            if (apart & 2) release(grenade); else release(click);  // nothing is left of it when one is let go first
+            for_ms(22); look_out(); for_ms(200); assert(!g_all);
+            release(grenade); release(click); for_ms(300); assert(!g_all);
+        }
+        // and with the click first: however long that lasts already
+        for (int apart = 11; apart <= 600; apart += 33) {
+            look_out(); press(click); for_ms(apart); assert(!g_all);
+            press(grenade); for_ms(33);
+            assert(g_super >= 0 && g_super == g_first[0] && g_super == g_first[1] && g_super <= apart + 11);
+            release(click); release(grenade); for_ms(300);
+            assert(g_all == (D1VP_L1 | D1VP_R1) && g_ends[0] == g_ends[1] && g_ends[0] - g_super >= 80);  // short, but the game sees it
+            look_out(); press(grenade); for_ms(200); release(grenade); for_ms(200);
+            assert(g_all == D1VP_L1);  // and the next one is a grenade again
+        }
+        // taps as fast as they come: each is seen, one after the other, and no super
+        look_out();
+        press(grenade); for_ms(22); release(grenade); for_ms(11); press(click); for_ms(22); release(click); for_ms(11);
+        press(grenade); for_ms(300); release(grenade); for_ms(200);
+        assert(g_super < 0 && g_all == (D1VP_L1 | D1VP_R1) && g_first[1] > g_first[0] + 80 && g_ends[1] - g_first[1] >= 80 && g_ends[0] > 300);
+        // what is under the click stays there, and is no melee: Ghost, R3, an emote, the recentre
+        look_out(); press(click); for_ms(100); press(own_x); for_ms(100); assert(pad().buttons == D1VP_TOUCHPAD); release(click); for_ms(50); release(own_x); for_ms(300);
+        assert(g_all == D1VP_TOUCHPAD);
+        look_out(); press(click); for_ms(100); press(own_y); for_ms(100); assert(pad().buttons == D1VP_R3); release(own_y); release(click); for_ms(300);
+        assert(g_all == D1VP_R3);
+        look_out(); press(click); for_ms(50); fake_push(walk, 0, 1); for_ms(300); fake_push(walk, 0, 0); for_ms(100); release(click); for_ms(300);
+        assert(g_all == D1VP_UP);
+        // a chord that has begun makes no super of the grenade; and after a super the click still held is neither chord nor recentre
+        look_out(); press(click); for_ms(100); press(own_x); for_ms(100); press(grenade); for_ms(300);
+        assert(g_super < 0 && pad().buttons == (D1VP_TOUCHPAD | D1VP_L1)); release(grenade); release(own_x); release(click); for_ms(300); assert(!(g_all & D1VP_R1));
+        look_out(); press(click); press(grenade); for_ms(300); release(grenade); for_ms(200); press(own_x); for_ms(1000);
+        assert(g_super >= 0 && !(g_all & D1VP_TOUCHPAD) && pad().buttons == D1VP_SQUARE); release(own_x); release(click); for_ms(300);
+        look_out(); press(click);
+        int came = 0;
+        for (int t = 0; t < 1200; t += 11) came += frame(), g_all |= pad().buttons;
+        release(click); for_ms(300); assert(came == 1 && !g_all);
+        // the gun raised to the eye aims, and throws nothing
+        XrPosef rest = K.at[!left];
+        look_out(); K.at[!left].position = (XrVector3f){0, -0.09f, -0.3f}; for_ms(500);
+        assert(g_all == D1VP_L2 && pad().l2 == 255);
+        press(grenade); for_ms(200); assert(pad().buttons == (D1VP_L2 | D1VP_L1)); release(grenade);
+        K.at[!left] = rest; for_ms(500); assert(!pad().buttons);
+        // the stick pulled down does nothing, straight or slanted; and a turn that slides up doesn't aim
+        look_out(); fake_push(lever, 0, -1); for_ms(300); fake_push(lever, 0, 0); for_ms(100); assert(!g_all && !g_turned);
+        fake_push(lever, 0.6f, -0.8f); for_ms(100); fake_push(lever, 1, 0); for_ms(55); fake_push(lever, 0.6f, 0.8f); for_ms(55); fake_push(lever, 0, 1); for_ms(200);
+        fake_push(lever, 0, 0); for_ms(100); fake_push(lever, 0, 0.6f); for_ms(200); fake_push(lever, 0, 0); for_ms(100);  // (not far enough)
+        assert(!g_all && g_turned);
+        // held up it aims, all the way, and lets go
+        look_out(); fake_push(lever, 0, 0.9f); for_ms(100);
+        assert(g_all == D1VP_L2 && pad().l2 == 255);
+        press(fire); for_ms(33); assert(pad().r2 == 255 && pad().l2 == 255); release(fire);
+        fake_push(lever, 0, 0.3f); for_ms(33); assert(!pad().l2 && !pad().buttons); fake_push(lever, 0, 0); for_ms(100);
+        // a click while the thumb pushes up: only the click
+        look_out(); press(click); for_ms(55); fake_push(lever, 0, 1); for_ms(100); release(click); for_ms(200); fake_push(lever, 0, 0); for_ms(200);
+        assert(g_all == D1VP_R1);
+        // The first layout takes over in a menu: what is down stays without meaning until it is let go
+        for (int to_menu = 1; to_menu >= 0; to_menu--) {  // a click across the change is neither's
+            g_ui = to_menu ? D1_UI_MODE_NONE : D1_UI_MODE_CURSOR; after(33); press(click); after(55);
+            g_ui = to_menu ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; after(55); release(click);
+            for (int i = 0; i < 30; i++) assert(!after(11).buttons);
+        }
+        look_out(); press(grenade); press(GRIP_L); press(GRIP_R); for_ms(300);
+        assert(pad().buttons == D1VP_L1);
+        g_ui = D1_UI_MODE_CURSOR;
+        after(22); look_out();
+        for (int i = 0; i < 20; i++) assert(!after(11).buttons && !pad().l2);
+        assert(!d1_vr_carry_layout(0) && d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, shows[3]));
+        assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH | D1_XRIN_ON_FOOT, name) && !strcmp(name, shows[0]));
+        fake_all_up(); after(33);
+        press(left ? GRIP_R : GRIP_L); assert(after(11).buttons == D1VP_L1); release(left ? GRIP_R : GRIP_L); after(22);
+        press(grenade); assert(after(11).buttons == D1VP_L2 && pad().l2 == 255);
+        fake_push(lever, 0, -1); assert(after(11).ry == 255); fake_push(lever, 0, 0); after(11);
+        g_ui = D1_UI_MODE_NONE;  // and back: the trigger that is still down throws nothing
+        after(33); look_out(); for_ms(300); assert(!g_all && d1_vr_carry_layout(0)); release(grenade); for_ms(100);
+        look_out(); press(grenade); for_ms(200); assert(g_all == D1VP_L1); fake_all_up(); for_ms(200);
+        // the headset's own menu, closed with a hand on the gun: that grip holds nothing up
+        K.at[left].position = (XrVector3f){left ? -0.14f : 0.14f, -0.40f, -0.54f}; after(200);
+        press(left ? GRIP_R : GRIP_L); after(100);
+        K.sync = XR_SESSION_NOT_FOCUSED; frame(); K.sync = XR_SUCCESS; after(33);
+        press(fire); assert(after(33).buttons == D1VP_R2); fake_all_up(); after(100);
+        press(left ? GRIP_L : GRIP_R); after(100);  // nor one that holds nothing
+        K.sync = XR_SESSION_NOT_FOCUSED; frame(); K.sync = XR_SUCCESS; after(33);
+        press(fire); assert(after(33).buttons == D1VP_R2); fake_all_up(); after(100);
+    }
+    // a sword, a vehicle, no picture for a while, a gun that can't be read: the first one. A hitch: nothing changes
+    for (int how = 0; how < 6; how++) {
+        play(0);
+        g_away = how == 0 ? 1 : how == 1 ? 2 : 0;
+        if (how == 2 || how == 3) g_no_picture = 1;
+        if (how == 4) g_gun.known = 0;
+        after(how == 2 ? 700 : how == 5 ? 7000 : how == 3 ? 1500 : how == 4 ? 5500 : 33);
+        assert(d1_vr_carry_layout(0) == (how == 2 || how == 5));
+        if (!d1_vr_carry_layout(0)) { press(GRIP_L); assert(after(22).buttons == D1VP_L1); release(GRIP_L); after(100); press(TRIGGER_L); assert(after(22).buttons == D1VP_L2); }
+        g_away = g_no_picture = 0;
+        g_gun.known = 1;
+    }
+    // asked for, or meant otherwise
+    static const struct { const char *layout, *aim, *carry; int hands, told; } set[] = {{"hands", "", "", 1, 0}, {"buttons", "", "", 0, 0}, {"", "head", "", 0, 0}, {"", "", "0", 0, 0}, {"fists", "", "", 1, 1}};
+    for (unsigned i = 0; i < sizeof set / sizeof *set; i++) {
+        env("D1_VR_LAYOUT", set[i].layout); env("D1_VR_AIM", set[i].aim); env("D1_VR_CARRY", set[i].carry);
+        play(0);
+        assert(d1_vr_carry_layout(0) == set[i].hands && said("neither hands nor buttons") == set[i].told);
+    }
+    env("D1_VR_LAYOUT", ""); env("D1_VR_AIM", ""); env("D1_VR_CARRY", "");
+    g_when = 777;
+    atomic_store(&g_ready, 0);
+    V.id = 0;
+    env("D1_VR", "");
+    fresh();
+    assert(!d1_vr_carry_layout(0));
+}
+
 static void test_without(void) {
     PadState p;
     memset(&K, 0, sizeof K);
@@ -570,6 +999,9 @@ int main(void) {
     test_kinds();
     test_hands();
     test_left_handed();
+    test_shows();
+    test_weapons();
+    test_hands_layout();
     test_without();
     puts("xr_input_test: ok");
     return 0;

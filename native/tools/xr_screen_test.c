@@ -78,7 +78,7 @@ PFN_vkAllocateMemory vkAllocateMemory;
 PFN_vkFreeMemory vkFreeMemory;
 PFN_vkBindImageMemory vkBindImageMemory;
 
-enum { WINDOW = 1, GAME = 3, MID = 4, SWAP = 16 };  // MID and up: one for each screen; SWAP: four apart
+enum { WINDOW = 1, PANEL = 2, GAME = 3, MID = 4, SWAP = 16 };  // MID and up: one for each screen; SWAP: four apart
 static VkImageLayout g_layout[64];
 static VkImageCreateInfo g_mid_ci;
 static int g_mids, g_mems, g_blits, g_copies, g_idles, g_next_mid;
@@ -95,6 +95,7 @@ static void VKAPI_CALL f_barrier(VkCommandBuffer cb, VkPipelineStageFlags a, VkP
         *l = ib[i].newLayout;
     }
 }
+static int g_panels;
 static void VKAPI_CALL f_blit(VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, u32 n, const VkImageBlit* r, VkFilter f) {
     (void)cb, (void)n, (void)f;
     if ((uintptr_t)d == WINDOW) {  // the left eye, for the PC's window
@@ -103,6 +104,12 @@ static void VKAPI_CALL f_blit(VkCommandBuffer cb, VkImage s, VkImageLayout sl, V
         g_shown = r[n - 1];
         g_shown_n = n;
         g_window++;
+        return;
+    }
+    if ((uintptr_t)s == PANEL) {  // the interface's own picture, right into the headset's
+        assert((uintptr_t)d >= SWAP && sl == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && g_layout[PANEL] == sl && g_layout[(uintptr_t)d] == dl);
+        assert(r->srcOffsets[1].x == 1600 && r->srcOffsets[1].y == 900 && r->dstOffsets[1].x == 1600 && r->dstOffsets[1].y == 900);
+        g_panels++;
         return;
     }
     assert((uintptr_t)d >= MID && (uintptr_t)d < SWAP && g_layout[(uintptr_t)s] == sl && g_layout[(uintptr_t)d] == dl);
@@ -118,9 +125,23 @@ static void VKAPI_CALL f_copy(VkCommandBuffer cb, VkImage s, VkImageLayout sl, V
     g_copies++;
 }
 static int g_clears;
+// The weapon logic (src/d1vrcarry.c has its own test, tools/vr_carry_test.c)
+static D1VrCarryMark g_hint[D1VC_MARKS];
+static int g_hints, g_recentred, g_with_head;
+void d1_vr_carry_start(int left) { (void)left; }
+void d1_vr_carry_frame(const D1VrHead* head, D1VrHands hands[2], const u8 on[2], float* l1, float* r1, float* l2, float* r2, D1VrCarried* out) {
+    (void)hands, (void)on, (void)l1, (void)r1, (void)l2, (void)r2;
+    memset(out, 0, sizeof *out);
+    g_with_head = head != NULL;
+}
+void d1_vr_carry_rest(void) {}
+int d1_vr_carry_layout(int on_foot) { (void)on_foot; return 0; }
+void d1_vr_carry_recentred(void) { g_recentred++; }
+int d1_vr_carry_aim(s64 time, D1VrPose* aim) { (void)time, (void)aim; return 0; }
+int d1_vr_carry_marks(const D1VrHead* head, D1VrCarryMark out[D1VC_MARKS]) { assert(head); memcpy(out, g_hint, sizeof g_hint); return g_hints; }
 static void VKAPI_CALL f_clear(VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue* c, u32 n, const VkImageSubresourceRange* r) {
     (void)cb, (void)c, (void)r;
-    assert((uintptr_t)im >= SWAP && g_layout[(uintptr_t)im] == l && l == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && n == 1);
+    assert((uintptr_t)im >= MID && (uintptr_t)im < SWAP && g_layout[(uintptr_t)im] == l && l == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && n == 1);
     g_clears++;
 }
 static VkResult VKAPI_CALL f_idle(VkDevice d) { (void)d; g_idles++; return VK_SUCCESS; }
@@ -154,7 +175,14 @@ static struct {
     int space_moved;    // the player recentred in the headset's own menu
     int in_frame;       // the headset's thread is at its frame: from xrWaitFrame to xrEndFrame
     float moves;        // how far the head goes in a headset frame, x
-    XrCompositionLayerQuad quad, mark;
+    XrCompositionLayerQuad quad, mark, hint;  // mark: the last layer; hint: the first after the picture
+    XrCompositionLayerCylinderKHR bent;
+    int curved;         // the last frame's screen was a cylinder
+    XrTime now, step;   // of the frame, and how much later the next one is
+    XrTime moves_at;    // of space_moved
+    int panel;          // the interface's: 1 flat, 2 bent
+    XrCompositionLayerQuad panel_flat;
+    XrCompositionLayerCylinderKHR panel_bent;
     XrCompositionLayerProjectionView view[2];
     int stereo;         // the last frame's layer was a pair
     XrTime asked;       // of xrLocateViews
@@ -165,7 +193,9 @@ static struct {
 static int released(void) { return F.released[0] + F.released[1] + F.released[2] + F.released[3]; }
 static int acquired(void) { return F.acquired[0] + F.acquired[1] + F.acquired[2] + F.acquired[3]; }
 static XrResult XRAPI_CALL f_CreateInstance(const XrInstanceCreateInfo* ci, XrInstance* out) {
-    assert(ci->enabledExtensionCount == 1 + (u32)K.has_plus && !strcmp(ci->enabledExtensionNames[0], "XR_KHR_vulkan_enable2"));
+    int curve = K.has_curve && (!getenv("D1_VR_CURVE") || strcmp(getenv("D1_VR_CURVE"), "0"));
+    assert(ci->enabledExtensionCount == 1 + (u32)K.has_plus + (u32)curve && !strcmp(ci->enabledExtensionNames[0], "XR_KHR_vulkan_enable2"));
+    assert(!curve || !strcmp(ci->enabledExtensionNames[1 + K.has_plus], "XR_KHR_composition_layer_cylinder"));
     assert(!K.has_plus || !strcmp(ci->enabledExtensionNames[1], "XR_META_touch_controller_plus"));
     if (F.no_runtime) return XR_ERROR_RUNTIME_UNAVAILABLE;
     *out = H(XrInstance, 1);
@@ -190,7 +220,8 @@ static XrResult XRAPI_CALL f_PollEvent(XrInstance i, XrEventDataBuffer* b) {
     (void)i;
     if (F.space_moved) {
         F.space_moved = 0;
-        b->type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING;
+        XrEventDataReferenceSpaceChangePending e = {.type = XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING, .changeTime = F.moves_at};
+        memcpy(b, &e, sizeof e);
         return XR_SUCCESS;
     }
     if (!F.nev) return XR_EVENT_UNAVAILABLE;
@@ -275,14 +306,15 @@ static XrResult XRAPI_CALL f_WaitFrame(XrSession s, const XrFrameWaitInfo* w, Xr
     F.in_frame = 1;
     F.asked = 0;
     f->shouldRender = XR_TRUE;
-    f->predictedDisplayTime = 1234;
+    F.now += F.step;
+    f->predictedDisplayTime = 1234 + F.now;
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL f_BeginFrame(XrSession s, const XrFrameBeginInfo* b) { (void)s, (void)b; queue_call(); return XR_SUCCESS; }
 static XrResult XRAPI_CALL f_EndFrame(XrSession s, const XrFrameEndInfo* e) {
     (void)s;
     queue_call();  // (Virtual Desktop waits for the headset in here)
-    assert(e->displayTime == 1234);
+    assert(e->displayTime == 1234 + F.now);
     // whatever the game draws while it waits has somewhere to go: else only every other headset frame gets a new picture
     assert(F.wait != XR_SUCCESS || ((!xr.flat.sc || xr.flat.state != IMG_NONE) && (!xr.eyes.sc || xr.eyes.state != IMG_NONE)));
     F.in_frame = 0;
@@ -290,8 +322,22 @@ static XrResult XRAPI_CALL f_EndFrame(XrSession s, const XrFrameEndInfo* e) {
     F.layers = (int)e->layerCount;
     F.stereo = e->layerCount && e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
     if (F.stereo) memcpy(F.view, ((const XrCompositionLayerProjection*)e->layers[0])->views, sizeof F.view);
-    else if (e->layerCount) F.quad = *(const XrCompositionLayerQuad*)e->layers[0];
-    if (e->layerCount > 1) F.mark = *(const XrCompositionLayerQuad*)e->layers[1];
+    else if (e->layerCount) {
+        F.curved = e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR;
+        assert(F.curved ? K.has_curve : e->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_QUAD);  // never one the runtime wasn't asked for
+        if (F.curved) F.bent = *(const XrCompositionLayerCylinderKHR*)e->layers[0];
+        else F.quad = *(const XrCompositionLayerQuad*)e->layers[0];
+    }
+    // over the world the interface's panel, over that the marks
+    const XrCompositionLayerQuad* over = e->layerCount > 1 ? (const void*)e->layers[1] : NULL;
+    const XrCompositionLayerCylinderKHR* over_bent = (const void*)over;
+    F.panel = !over || !xr.hud.sc ? 0 : over->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR ? 2 : over->subImage.swapchain == xr.hud.sc;
+    if (F.panel == 1) F.panel_flat = *over;
+    if (F.panel == 2) { assert(K.has_curve && over_bent->subImage.swapchain == xr.hud.sc); F.panel_bent = *over_bent; }
+    u32 first = 1 + !!F.panel;
+    if (e->layerCount > first) F.mark = *(const XrCompositionLayerQuad*)e->layers[e->layerCount - 1];
+    if (e->layerCount > first + 1) F.hint = *(const XrCompositionLayerQuad*)e->layers[first];
+    for (u32 i = first; i < e->layerCount; i++) assert(((const XrCompositionLayerQuad*)e->layers[i])->subImage.swapchain == xr.mark.sc);
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL f_LocateViews(XrSession s, const XrViewLocateInfo* li, XrViewState* st, u32 cap, u32* n, XrView* v) {
@@ -420,6 +466,7 @@ static void session(void) {
 static void event(XrSessionState s) { F.events[F.nev++] = s; }
 static int g_plain;
 static int g_eyes;  // the game's picture has one for each eye
+static int g_with_panel;
 static int present_tag(u32 w, u32 h, u32 tag) {  // as vk.c does: a window half the size of the game's picture
     pthread_mutex_lock(&g_lock);
     g_locked = 1;
@@ -427,6 +474,8 @@ static int present_tag(u32 w, u32 h, u32 tag) {  // as vk.c does: a window half 
     g_layout[GAME] = VK_IMAGE_LAYOUT_GENERAL;
     D1XrPicture p = {.win = H(VkImage, WINDOW), .win_size = {w, h}, .pic = H(VkImage, GAME), .layout = VK_IMAGE_LAYOUT_GENERAL,
                      .w = w * 2, .h = h * 2, .tag = tag, .plain = g_plain, .eyes = g_eyes};
+    g_layout[PANEL] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    if (tag && g_with_panel && (g_eyes || d1_vr_eye(tag))) p.hud = H(VkImage, PANEL), p.hud_w = 1600, p.hud_h = 900, p.hud_width = 2 * 1.4f * tanf(0.5235988f), p.hud_dist = 1.4f;
     int r = d1_xr_record(H(VkCommandBuffer, 9), &p);
     assert(g_layout[WINDOW] == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && g_layout[GAME] == VK_IMAGE_LAYOUT_GENERAL);  // as vk.c goes on with them
     d1_xr_submitted();
@@ -530,6 +579,7 @@ static void test_stereo(void) {
     fresh();
     env("D1_VR", "2");
     env("D1_VR_DOT", "0");  // test_mark has it
+    env("D1_VR_HINTS", "0");
     session();
     d1_vr_ready(1);
     D1VrHead h;
@@ -553,6 +603,8 @@ static void test_stereo(void) {
     assert(g_blit_from == H(VkImage, GAME) && g_blit.srcOffsets[1].x == 1920 && g_blit.dstOffsets[0].x == 0);
     assert(present_tag(960, 540, r) && released() == flat && g_blits == 2);
     assert(F.chain.width == 2048 && F.chain.height == 576 && g_blit.dstOffsets[0].x == 1024 && g_blit.dstOffsets[1].x == 2048);  // side by side, as large as fits
+    assert(headset_frame() && released() == flat + 1 && !F.layers && xr.blink.until > xr_now());  // dark for a blink first
+    xr.blink.until = 0;
     assert(headset_frame() && released() == flat + 1 && F.stereo && F.layers == 1);
     // shown from where it was drawn, not from where the head is now; each eye its own half, at the angles really drawn
     assert(fabsf(F.view[0].pose.position.x - 0.07f) < 1e-6f && fabsf(F.view[1].pose.position.x - 0.13f) < 1e-6f);
@@ -610,9 +662,13 @@ static void test_stereo(void) {
     assert(fabsf(F.view[0].pose.position.x - 0.47f) < 1e-6f);
     // a menu: after a few flat pictures the flat screen, and stereo again with the next pair
     assert(!present(960, 540) && !present(960, 540) && headset_frame() && F.stereo);
-    assert(present(960, 540) && headset_frame() && !F.stereo && F.layers == 1);
+    assert(present(960, 540) && headset_frame() && !F.layers);
+    xr.blink.until = 0;
+    assert(headset_frame() && !F.stereo && F.layers == 1);
     l = draw(); r = draw();
-    assert(!present_tag(960, 540, l) && headset_frame() && !F.stereo && present_tag(960, 540, r) && headset_frame() && F.stereo);
+    assert(!present_tag(960, 540, l) && headset_frame() && !F.stereo && F.layers == 1 && present_tag(960, 540, r) && headset_frame() && !F.layers);
+    xr.blink.until = 0;
+    assert(headset_frame() && F.stereo);
     // an eye the game didn't draw as told has no projection: its pair isn't shown
     D1VrCam c = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
     float shift[3];
@@ -684,9 +740,11 @@ static void test_controllers(void) {
     hold_stick_click();  // the headset doesn't know where it is: the screen stays
     assert(headset_frame() && fabsf(q->position.x - (1 - 2.5f)) < 1e-4f);
     F.untracked = 0;
-    // the headset's own recentre moves the room itself
+    // the headset's own recentre moves the room itself: the player is in its middle then
+    F.head = F.yaw = 0;
     F.space_moved = 1;
-    assert(pump_events() && headset_frame() && q->position.x == 0 && q->position.z == -2.5f && q->orientation.w == 1);
+    g_recentred = 0;
+    assert(pump_events() && headset_frame() && q->position.x == 0 && q->position.z == -2.5f && q->orientation.w == 1 && g_recentred == 1);
 
     // a runtime without actions: the game is in the headset all the same
     d1_xrin_stop();
@@ -700,12 +758,105 @@ static void test_controllers(void) {
     screen_free(&xr.flat);
 }
 
+// The screen bent round the player: where the flat one is, as wide to the eye; and both come along when the player turns away
+static void frames(float seconds) { for (float t = 0; t < seconds; t += 1 / 90.0f) assert(headset_frame()); }
+static float screen_yaw(void) {
+    const XrPosef* p = F.curved ? &F.bent.pose : &F.quad.pose;
+    assert(!p->orientation.x && !p->orientation.z);
+    return 2 * atan2f(p->orientation.y, p->orientation.w);
+}
+static void test_curve(void) {
+    static const struct { int offered; const char* curve; int bent; } how[] = {{1, "", 1}, {0, "", 0}, {1, "0", 0}, {1, "1", 1}};
+    for (int k = 0; k < 4; k++) {
+        env("D1_VR_CURVE", how[k].curve);
+        fresh();
+        K.has_curve = how[k].offered;
+        K.has_plus = k & 1;
+        F.step = 11111111;
+        F.head = 0.3f;
+        F.yaw = 0.5f;  // where the player looks when it comes up, not where the room began
+        session();
+        assert(xr.curve == how[k].bent && said("is flat") == (!how[k].offered && k == 1));
+        event(XR_SESSION_STATE_READY);
+        assert(pump_events() && headset_frame() && !present(960, 540) && headset_frame() && present(960, 540) && headset_frame() && F.layers == 1);
+        assert(F.curved == how[k].bent && fabsf(screen_yaw() - 0.5f) < 1e-4f);
+        if (F.curved) {
+            const XrCompositionLayerCylinderKHR* b = &F.bent;
+            assert(fabsf(b->pose.position.x - 0.3f) < 1e-5f && b->pose.position.y == 0 && fabsf(b->pose.position.z) < 1e-5f);  // about the player
+            assert(b->radius == 2.5f && fabsf(b->centralAngle - 2 * atanf(1.5f / 2.5f)) < 1e-6f && fabsf(b->aspectRatio - 16 / 9.0f) < 1e-5f);
+            assert(b->subImage.swapchain == xr.flat.sc && b->subImage.imageRect.extent.width == 960 && b->subImage.imageRect.extent.height == 540 && !b->layerFlags);
+        } else {
+            const XrVector3f* p = &F.quad.pose.position;
+            assert(fabsf(p->x - (0.3f - 2.5f * sinf(0.5f))) < 1e-4f && fabsf(p->z + 2.5f * cosf(0.5f)) < 1e-4f && F.quad.size.width == 3);
+        }
+        F.yaw = 0.9f;                  // looking about, up to the screen's edge
+        frames(2);
+        assert(fabsf(screen_yaw() - 0.5f) < 1e-4f && !said("comes round"));
+        F.yaw = 2.4f;                  // turned away: it waits, and comes
+        frames(0.4f);
+        assert(fabsf(screen_yaw() - 0.5f) < 1e-4f);
+        frames(2.5f);
+        assert(fabsf(screen_yaw() - 2.4f) < 0.06f && said("comes round"));
+        if (F.curved) assert(fabsf(F.bent.pose.position.x - 0.3f) < 0.01f);
+        // the headset's own recentre is told before it happens: only then the head's new pose counts
+        F.space_moved = 1;
+        F.moves_at = 1234 + F.now + 5 * F.step;
+        assert(pump_events());
+        float before = screen_yaw();
+        for (int i = 0; i < 4; i++) { assert(headset_frame()); assert(fabsf(screen_yaw() - before) < 1e-3f); }
+        F.yaw = 0.1f;
+        F.head = 0;
+        assert(headset_frame() && fabsf(screen_yaw() - 0.1f) < 1e-4f);
+        // taken off and put on again, turned round
+        event(XR_SESSION_STATE_STOPPING);
+        event(XR_SESSION_STATE_READY);
+        F.yaw = -2;
+        assert(pump_events() && headset_frame() && fabsf(screen_yaw() + 2) < 1e-4f);
+        screen_free(&xr.flat);
+    }
+    // a wide one: its edge is 50 degrees to the side, and looking there is looking at it
+    env("D1_VR_CURVE", "");
+    env("D1_VR_SCREEN_WIDTH", "6");
+    fresh();
+    K.has_curve = 1;
+    F.step = 11111111;
+    session();
+    event(XR_SESSION_STATE_READY);
+    assert(pump_events() && headset_frame() && !present(960, 540) && headset_frame() && present(960, 540) && headset_frame());
+    F.yaw = 0.8f;
+    frames(3);
+    assert(F.curved && screen_yaw() == 0);
+    F.yaw = 1;
+    frames(3);
+    assert(fabsf(screen_yaw() - 1) < 0.06f);
+    screen_free(&xr.flat);
+    env("D1_VR_SCREEN_WIDTH", "");
+    // it can stay where it is; recentring brings it all the same
+    env("D1_VR_FOLLOW", "0");
+    env("D1_VR_CURVE", "");
+    fresh();
+    K.has_curve = 1;
+    K.holds = FAKE_TOUCH;
+    F.step = 11111111;
+    session();
+    event(XR_SESSION_STATE_READY);
+    assert(pump_events() && headset_frame() && !present(960, 540) && headset_frame() && present(960, 540) && headset_frame());
+    F.yaw = 2;
+    frames(3);
+    assert(F.curved && screen_yaw() == 0);
+    hold_stick_click();
+    assert(fabsf(screen_yaw() - 2) < 1e-4f);
+    screen_free(&xr.flat);
+    env("D1_VR_FOLLOW", "");
+}
+
 // Where the gun points: a second layer over the pair, and only over the pair
 static void test_mark(void) {
     screen_free(&xr.flat);
     env("D1_VR", "2");
     for (int off = 0; off < 2; off++) {
         env("D1_VR_DOT", off ? "0" : "");
+        env("D1_VR_HINTS", off ? "0" : "");
         fresh();
         d1_vr_hand_source(d1_xrin_hands);
         session();
@@ -721,31 +872,146 @@ static void test_mark(void) {
             present_tag(960, 540, r);
             assert(headset_frame());
         }
-        assert(F.stereo && F.layers == 1 && g_clears == !off);  // filled once; the gun isn't in the hand yet
-        d1_vr_gun(1, 0, 10);
+        assert(F.stereo && F.layers == 1 && g_clears == (off ? 0 : MARK_KINDS));  // filled once; the gun isn't in the hand yet
+        d1_vr_gun(1, (D1VrKick){0, 0}, 10);
         assert(headset_frame() && F.stereo && F.layers == 1 + !off);
         if (off) continue;
         // 10 metres from the muzzle, which is 30 cm before the hand; the aim pose is 5 cm before the grip
         assert(fabsf(F.mark.pose.position.x - 0.2f) < 1e-5f && fabsf(F.mark.pose.position.y + 0.3f) < 1e-5f && fabsf(F.mark.pose.position.z + 10.75f) < 1e-4f);
         assert(F.mark.size.width > 0.05f && F.mark.size.width < 0.08f && F.mark.eyeVisibility == XR_EYE_VISIBILITY_BOTH && F.mark.layerFlags);
         K.at[1].position.x = 0.5f;  // with the newest hand, not the one of the last picture
-        assert(headset_frame() && fabsf(F.mark.pose.position.x - 0.5f) < 1e-5f && g_clears == 1);
+        assert(headset_frame() && fabsf(F.mark.pose.position.x - 0.5f) < 1e-5f && g_clears == MARK_KINDS);
+        // what the hands reach for: a magazine and a holster, each in its colour, and where the gun points over them
+        assert(F.mark.subImage.imageRect.offset.x == 1 && g_with_head);
+        g_hint[0] = (D1VrCarryMark){.at = {{1, 2, 3}, {0, 0, 0, 1}}, .w = 0.03f, .h = 0.1f, .look = D1VC_MAGAZINE_NEAR};
+        g_hint[1] = (D1VrCarryMark){.at = {{0, 0, 0}, {0, 0, 0, 1}}, .w = 0.05f, .h = 0.05f, .look = D1VC_PLACE};
+        g_hints = 2;
+        assert(headset_frame() && F.layers == 4 && F.mark.subImage.imageRect.offset.x == 1 && F.hint.pose.position.z == 3 && F.hint.size.height == 0.1f);
+        assert(F.hint.subImage.imageRect.offset.x == (1 + D1VC_MAGAZINE_NEAR) * MARK_PX + 1 && F.hint.subImage.imageRect.extent.width == MARK_PX - 2);
+        g_hints = 0;
         K.at[1].orientation.w = 0;
         assert(headset_frame() && F.layers == 1);  // the hand isn't seen
         K.at[1].orientation.w = 1;
-        d1_vr_gun(0, 0, 0);
+        d1_vr_gun(0, (D1VrKick){0, 0}, 0);
         assert(headset_frame() && F.layers == 1);  // the head aims
-        d1_vr_gun(1, 0, 0);
+        d1_vr_gun(1, (D1VrKick){0, 0}, 0);
         assert(headset_frame() && F.layers == 1);  // sprinting: the gun is in the hand, but doesn't aim
-        d1_vr_gun(1, 0, 10);
+        d1_vr_gun(1, (D1VrKick){0, 0}, 10);
+        F.yaw = 1.2f;                              // (the player has turned round in the room meanwhile)
         for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
-        assert(!F.stereo && F.layers == 1);        // a menu
+        assert(!F.layers);                         // a menu: dark for a blink, the mark with it
+        xr.blink.until = 0;
+        assert(headset_frame() && !F.stereo && F.layers == 1);
+        assert(fabsf(screen_yaw() - 1.2f) < 1e-4f);  // and it comes up before them
+        for (int i = 0; i < 4; i++) {
+            u32 l = draw(), r = draw();
+            present_tag(960, 540, l);
+            present_tag(960, 540, r);
+            assert(headset_frame());
+        }
+        assert(xr.stereo);
+        F.yaw = -1;                                // the next one too, not where the last one was
+        for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
+        xr.blink.until = 0;
+        assert(headset_frame() && !F.stereo && F.layers == 1 && fabsf(screen_yaw() + 1) < 1e-4f);
     }
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
     screen_free(&xr.mark);
     d1_vr_hand_source(NULL);
     env("D1_VR_DOT", "");
+    env("D1_VR_HINTS", "");
+}
+
+// The interface's panel: over the pair it was drawn for, see-through, before the player and coming along; the marks over it
+static float panel_yaw(void) {
+    assert(F.panel);
+    const XrQuaternionf* q = F.panel == 2 ? &F.panel_bent.pose.orientation : &F.panel_flat.pose.orientation;
+    return atan2f(2 * (q->x * q->z + q->w * q->y), 1 - 2 * (q->x * q->x + q->y * q->y));
+}
+static void pairs(int n) {
+    for (int i = 0; i < n; i++) {
+        u32 l = draw(), r = draw();
+        present_tag(960, 540, l);
+        present_tag(960, 540, r);
+        assert(headset_frame());
+    }
+}
+static void test_panel(void) {
+    env("D1_VR", "2");
+    env("D1_VR_DOT", "");
+    env("D1_VR_HINTS", "0");
+    for (int curve = 0; curve < 2; curve++) {
+        fresh();
+        K.has_curve = curve;
+        K.holds = FAKE_TOUCH;
+        K.at[1] = (XrPosef){{0, 0, 0, 1}, {0.2f, -0.3f, -0.4f}};
+        d1_vr_hand_source(d1_xrin_hands);
+        session();
+        d1_vr_ready(1);
+        event(XR_SESSION_STATE_READY);
+        assert(pump_events() && headset_frame() && !draw());
+        F.step = 11111111;
+        F.yaw = 0.4f;
+        g_with_panel = 0;
+        pairs(4);
+        assert(F.stereo && F.layers == 1 && !F.panel && !xr.hud.sc);  // none drawn: none made
+        g_with_panel = 1;
+        g_panels = 0;
+        pairs(4);
+        assert(F.stereo && F.layers == 2 && F.panel == 1 + curve && g_panels >= 2 && said("the interface hangs before the player"));
+        assert(fabsf(panel_yaw() - 0.4f) < 1e-4f);
+        const float down = 8 * 0.017453292f;
+        if (curve) {
+            const XrCompositionLayerCylinderKHR* p = &F.panel_bent;
+            assert(p->layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT && p->radius == 1.4f && fabsf(p->centralAngle - 1.0471976f) < 1e-5f && fabsf(p->aspectRatio - 16 / 9.0f) < 1e-5f);
+            assert(fabsf(p->pose.position.x) < 1e-5f && !p->pose.position.y && p->subImage.imageRect.extent.width == 1600);  // about the head
+        } else {
+            const XrVector3f* p = &F.panel_flat.pose.position;
+            assert(F.panel_flat.layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT && fabsf(p->y + 1.4f * sinf(down)) < 1e-4f);
+            assert(fabsf(p->x + 1.4f * cosf(down) * sinf(0.4f)) < 1e-4f && fabsf(F.panel_flat.size.width / F.panel_flat.size.height - 16 / 9.0f) < 1e-4f);
+        }
+        d1_vr_gun(1, (D1VrKick){0, 0}, 10);
+        assert(headset_frame() && F.layers == 3 && F.panel && fabsf(F.mark.pose.position.x - 0.2f) < 1e-5f);  // the mark over it
+        // looking about it stays; turned away it comes, and with a new pair or without
+        F.yaw = 0.7f;
+        pairs(100);
+        assert(fabsf(panel_yaw() - 0.4f) < 1e-4f);
+        F.yaw = 1.8f;
+        for (int i = 0; i < 260; i++) assert(headset_frame());
+        assert(fabsf(panel_yaw() - 1.8f) < 0.06f && said("turned away from the interface"));
+        // the headset still reads all of its images: the last picture stays up
+        F.wait = XR_TIMEOUT_EXPIRED;
+        assert(headset_frame() && headset_frame() && F.panel);
+        F.wait = XR_SUCCESS;
+        assert(headset_frame());
+        // a pair without one (the game shows none, or draws it into the picture again)
+        g_with_panel = 0;
+        pairs(2);
+        assert(F.stereo && !F.panel);
+        g_with_panel = 1;
+        pairs(2);
+        assert(F.panel);
+        // a menu is all on the flat screen; after it the panel is where the player looks by then
+        for (int i = 0; i < 4; i++) { present(960, 540); assert(headset_frame()); }
+        xr.blink.until = 0;
+        assert(headset_frame() && !F.stereo && F.layers == 1 && !F.panel);
+        F.yaw = -2;
+        pairs(3);
+        xr.blink.until = 0;
+        assert(headset_frame() && F.stereo && F.panel && fabsf(panel_yaw() + 2) < 1e-4f);
+        F.yaw = 1;
+        hold_stick_click();  // recentred
+        assert(F.panel && fabsf(panel_yaw() - 1) < 1e-4f);
+        screen_free(&xr.flat);
+        screen_free(&xr.eyes);
+        screen_free(&xr.hud);
+        screen_free(&xr.mark);
+        d1_vr_gun(0, (D1VrKick){0, 0}, 0);
+    }
+    g_with_panel = 0;
+    d1_vr_hand_source(NULL);
+    env("D1_VR_HINTS", "");
 }
 
 // D1_VR=3: each present has the whole pair, one eye in each layer of the game's picture
@@ -753,6 +1019,7 @@ static void test_both(void) {
     fresh();
     env("D1_VR", "3");
     env("D1_VR_DOT", "0");  // (its picture would count among the released)
+    env("D1_VR_HINTS", "0");
     session();
     d1_vr_both_eyes(1, "");
     d1_vr_ready(1);
@@ -786,6 +1053,25 @@ static void test_both(void) {
     F.wait = XR_SUCCESS;
     xr.window = WIN_LEFT;
     assert(headset_frame());
+    // the world still has holes: flat, and in stereo with the first frame after that
+    for (int i = 0; i < 5; i++) {  // (the headset's thread makes the flat screen when the first such picture asks for it)
+        u32 tag = draw();
+        atomic_store(&g_settling, 1);
+        present_tag(960, 540, tag);
+        assert(headset_frame() && F.stereo == (i < 2));
+    }
+    xr.blink.until = 0;  // (dark for a blink at the change)
+    assert(headset_frame() && !F.stereo && F.layers == 1);
+    atomic_store(&g_settling, 0);
+    assert(present_tag(960, 540, draw()) && headset_frame() && !F.layers);
+    xr.blink.until = 0;
+    assert(headset_frame() && F.stereo && F.layers == 1);
+    // the interface's panel comes with each of them
+    g_with_panel = 1;
+    for (int i = 0; i < 4; i++) assert(present_tag(960, 540, draw()) && headset_frame());
+    assert(F.stereo && F.layers == 2 && F.panel);
+    g_with_panel = 0;
+    assert(present_tag(960, 540, draw()) && headset_frame() && F.layers == 1);
     // the renderer has no picture for each eye after all (its first frames): flat, not half a pair
     g_eyes = 0;
     for (int i = 0; i < 2; i++) assert(!present_tag(960, 540, draw()));
@@ -793,8 +1079,10 @@ static void test_both(void) {
     assert(headset_frame() && !F.stereo && !F.untracked);
     d1_vr_both_eyes(0, "");
     env("D1_VR_DOT", "");
+    env("D1_VR_HINTS", "");
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
+    screen_free(&xr.hud);
     env("D1_VR", "1");
 }
 
@@ -827,7 +1115,9 @@ int main(void) {
     test_picture(1);  // a runtime that uses the queue functions we give it
     test_stereo();
     test_controllers();
+    test_curve();
     test_mark();
+    test_panel();
     test_both();
     test_choices();
     puts("xr_screen_test: ok");

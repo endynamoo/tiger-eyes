@@ -127,6 +127,12 @@ uint32_t gcn_vbuf_format(const uint32_t d[4]);  // NULL for an unresolved V#
 // dword `at` of the stage's block, whose guest address is in push constants.
 #define GCN_MAX_FLAT 96
 #define GCN_MAX_FLAT_VSHARP 64
+// PS, eyes: a constant that is measured from the camera, as the place worked out from a pixel and its depth is. With the
+// camera at another point, d further on, dword dw of buffer buf changes with it so that all sums stay what they were:
+// POINT: by sign * d[axis]; ROW: by d . the same column of the three rows before it; PLANE: by d . the three dwords before it.
+enum { GCN_EYE_POINT, GCN_EYE_ROW, GCN_EYE_PLANE };
+typedef struct { uint8_t buf, kind; int8_t axis, sign; uint16_t dw; } GcnEyeRule;  // buf: user SGPR of its V#, or 16 + i: flat_vsharp[i]
+#define GCN_MAX_EYE_RULES 64
 typedef struct {
     GcnRef ref;
     uint16_t dwords, at;
@@ -144,6 +150,12 @@ typedef struct {
     uint32_t outputs;       // VS: param locations written; PS: MRTs written
     int writes_depth;
     int kills;              // PS: it can discard pixels
+    int eye_place;          // PS, eyes: 0: works out no place from the depth; 1: it does, and eye_rules are all that must move with the camera; 2: not understood
+    uint8_t eye_buf;        // the matrix it does that with: its buffer, as in GcnEyeRule, and first row
+    uint16_t eye_row;
+    int neye_rules;
+    GcnEyeRule eye_rules[GCN_MAX_EYE_RULES];
+    const char* eye_why;    // what was not understood
     GcnFlat flat[GCN_MAX_FLAT];
     int nflat;
     uint32_t flat_dwords;

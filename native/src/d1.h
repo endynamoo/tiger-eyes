@@ -100,12 +100,12 @@ void d1_tele_note_tick_hook(void);  // d1tele.c: notes an existing Game:Main tic
 int d1_tele_tick(void);             // d1tele.c: applies any queued teleport on Game:Main
 int d1_tele_status(char* out, int n);
 int d1_guard_fault(u64 rip, u64* rax);  // from the crash handlers: 1 when the fault is handled and the game goes on
-void d1_prompts_install(void);      // d1prompts.c: keys and mouse buttons in the game's prompts
-void d1_prompts_input(int pad);     // which was used last: 0 keyboard or mouse, 1 the controller
+void d1_prompts_install(void);      // d1prompts.c: keys, mouse buttons and a headset's controllers in the game's prompts
+void d1_prompts_input(int device);  // which was used last: 0 keyboard or mouse, 1 a gamepad, 2 the headset's controllers
 int d1_prompts_available(void);
 int d1_prompts_interact_visible(void); // 1 while a hold-Square world/Ghost prompt texture is on screen
 int d1_prompts_orbit_visible(void);    // 1 while Ghost Nav Mode's hold-Triangle Go to Orbit texture is on screen
-int d1_prompts_classify(const u8* rgba, int n);         // which pad button an n*n texture shows, or -1
+int d1_prompts_classify(const u8* rgba, int n);         // which pad button an n*n texture shows (up to 0xBF), or -1
 int d1_prompts_button(int button);                      // the picture to show for it now, or -1: the game's own
 void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
 void d1_prompts_report(void);      // logs the symbols drawn as text (with a frame capture)
@@ -365,6 +365,7 @@ const char* const* d1_window_vk_extensions(u32* n);
 int d1_window_vk_surface(void* instance, void* surface_out);
 
 // renderer front end (render.c)
+int d1_draw_flip(u64 addr);  // draw.c: 1: no whole new picture there, keep showing the last one
 void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* drawinfo);
 int d1_render_cp_write(u64 addr, const void* src, u64 len);  // 1: the renderer queued the write itself
 int d1_render_ce_dump(u64 addr, const void* src, u64 len); // 1: a private copy was kept for the draws

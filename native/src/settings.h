@@ -97,9 +97,11 @@ typedef struct {
     int volume;                   // 0..100
     int stats;                    // 0 off, 1 FPS, 2 full
     int prompts;                  // button prompts: 0 whichever was used last, 1 keyboard and mouse, 2 controller
+    int vr_icons;                 // a headset's controllers in the prompts: 0 those in the hands, 1 Touch, 2 Index, 3 the game's own (D1_VR_ICONS)
     u16 keys[D1_NACT][2];         // bind codes (SDL scancodes or D1_BIND_*)
     u64 follow;                   // bit per action: not set by the player, keys from d1_keys_follow (not saved)
 } D1Settings;
+enum { D1_VR_ICONS_GAME = 3 };
 extern D1Settings g_set;
 
 void d1_settings_load(void);  // once at start (environment variables still win where set)

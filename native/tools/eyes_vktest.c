@@ -85,7 +85,13 @@ NOTHING(d1vk_geo_submit, u64 a, u64 b) NOTHING(d1vk_geo_use, u64 a, u64 n) NOTHI
 NOTHING(d1_prompts_button_draw, int i, u8* p, int n) NOTHING(d1_ftl_gpu_time, u64 a, u64 b) NOTHING(d1_ftl_qsubmit, u64 a)
 NOTHING(d1_ws_add, const char* w, u64 a, u64 t) NOTHING(d1_gpu_frame_stats, void) NOTHING(d1_kernel_wait_stats, void) NOTHING(d1_vk_stats, void)
 int d1_vk_guest_dev(u64 a, u64 n, u64* dev) { return -1; }
-int d1_vk_guest_buffer(u64 a, u64 n, VkBuffer* b, u64* off) { return -1; }
+static int g_copies;  // the guest's memory can be written by the GPU (layers)
+int d1_vk_guest_buffer(u64 a, u64 n, VkBuffer* b, u64* off) {
+    if (!g_copies || a < GUEST || a + n > GUEST + GUEST_SIZE) return -1;
+    *b = T.guest;
+    *off = a - GUEST;
+    return 0;
+}
 NONE(int, d1_capture_active, void)
 void d1_gpu_gone(const char* what, int r) { printf("FAIL: %s: %d\n", what, r); exit(1); }
 void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* di);
@@ -101,9 +107,9 @@ static void VOP3(int op, int vd, int s0, int s1, int s2) { I(0xD0000000u | op <<
 static void VINTRP(int op, int vd, int attr, int chan, int vs) { I(0xC8000000u | vd << 18 | op << 16 | attr << 10 | chan << 8 | vs); }
 static void MIMG(int op, int dmask, int vd, int va, int srsrc, int ssamp) { I(0xF0000000u | op << 18 | dmask << 8); I(va | vd << 8 | (srsrc / 4) << 16 | (u32)(ssamp / 4) << 21); }
 static void EXP(int tgt, int done, int v0, int v1, int v2, int v3) { I(0xF8000000u | 1 << 12 | done << 11 | tgt << 4 | 15); I((u32)v0 | v1 << 8 | v2 << 16 | (u32)v3 << 24); }
-enum { VG = 256, K0 = 128, K1 = 129, F1 = 242, FM1 = 243, F4 = 246, MOV = 1, F2I = 8, U2F = 6, RCP = 42, MUL = 8, MAC = 31 };
+enum { VG = 256, K0 = 128, K1 = 129, F1 = 242, FM1 = 243, F4 = 246, MOV = 1, F2I = 8, U2F = 6, RCP = 42, RSQ = 46, ADD = 3, SUB = 4, MUL = 8, MAC = 31 };
 
-enum { VS_GEO, VS_FULL, PS_COLOUR, PS_LIGHT, PS_COPY, PS_SAMPLE, NSH };
+enum { VS_GEO, VS_FULL, PS_COLOUR, PS_LIGHT, PS_SHINE, PS_FACE, PS_COPY, PS_SAMPLE, PS_GLASS, PS_NOTHING, NSH };
 static u64 g_sh[NSH];
 static u64 g_at = GUEST;
 static void* guest(u64 n, u64* a) {
@@ -144,6 +150,7 @@ static void shaders(void) {
             EXP(0, 1, 4, 5, 6, 7);
             break;
         case PS_LIGHT:  // s[0:7] depth, s[8:11] constants: rows 3..6 lead from a pixel and its depth to a place
+        case PS_SHINE:  // the same, and what a light does with it
             VOP1(F2I, 12, VG + 2); VOP1(F2I, 13, VG + 3); VOP1(MOV, 14, K0);
             MIMG(1, 1, 6, 12, 0, 0);  // image_load_mip v6
             SMRD(12, 16, 8, 12);
@@ -152,7 +159,24 @@ static void shaders(void) {
             mac_rows(16);
             VOP1(RCP, 12, VG + 11);
             for (int i = 8; i < 11; i++) VOP2(MUL, i, VG + 12, i);
-            EXP(0, 1, 8, 9, 10, 6);
+            if (s == PS_LIGHT) { EXP(0, 1, 8, 9, 10, 6); break; }
+            SMRD(12, 32, 8, 28); SMRD(11, 48, 8, 44);  // rows 7..12
+            SOPP(12, 0);
+            VOP2(SUB, 4, 32, 8);  // from a light at row 7
+            VOP1(MOV, 5, 39);     // over a plane, row 8, and across a shadow map, rows 9..12
+            for (int k = 0; k < 3; k++) { VOP2(MAC, 5, 36 + k, 8 + k); VOP2(MAC, 5, 40 + 4 * k, 8 + k); }
+            VOP2(ADD, 5, 52, 5);
+            VOP2(MUL, 11, VG + 8, 8); VOP2(MAC, 11, VG + 9, 9); VOP2(MAC, 11, VG + 10, 10);  // and which way it is looked at
+            VOP1(RSQ, 11, VG + 11);
+            VOP2(MUL, 6, VG + 8, 11); VOP2(MUL, 7, VG + 9, 11);
+            EXP(0, 1, 4, 5, 6, 7);
+            break;
+        case PS_FACE:  // s[0:3] the view's constants: from a place to the camera
+            for (int i = 0; i < 4; i++) { VINTRP(0, 4 + i, 0, i, 0); VINTRP(1, 4 + i, 0, i, 1); }
+            SMRD(10, 16, 0, 28);
+            SOPP(12, 0);
+            for (int i = 0; i < 4; i++) VOP2(SUB, 4 + i, 16 + i, 4 + i);
+            EXP(0, 1, 4, 5, 6, 7);
             break;
         case PS_COPY:
             VOP1(F2I, 12, VG + 2); VOP1(F2I, 13, VG + 3); VOP1(MOV, 14, K0);
@@ -164,6 +188,12 @@ static void shaders(void) {
             MIMG(32, 15, 4, 12, 0, 8);
             EXP(0, 1, 4, 5, 6, 7);
             break;
+        case PS_GLASS: case PS_NOTHING: {  // half red and all green, half see-through; and nothing at all
+            static const int glass[4] = {240, F1, K0, 240};
+            for (int i = 0; i < 4; i++) VOP1(MOV, 4 + i, s == PS_GLASS ? glass[i] : K0);
+            EXP(0, 1, 4, 5, 6, 7);
+            break;
+        }
         }
         SOPP(1, 0);
     }
@@ -179,6 +209,7 @@ static void run(u32 kind, void* body) {
     case DM_CTX: { const u32* m = body; memcpy(g_rctx + m[0], m + 2, m[1] * 4); break; }
     case DM_FLUSH: d1_draw_flush_why(*(int*)body); break;
     case DM_REGION: d1_draw_region(*(u32*)body); break;
+    case DM_DMA: { const u64* m = body; assert(d1_draw_dma(m[0], m[1], m[2], 0, 0)); break; }
     }
 }
 static void setf(u32* r, float v) { memcpy(r, &v, 4); }
@@ -307,7 +338,7 @@ static const char* device(void) {
     memset(zero, 0, PAGE);
     T.table = buffer((u64)GCN_MEM_PAGES * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, (void**)&T.table_map, &T.table_dev);
     for (u64 p = 0; p < GCN_MEM_PAGES; p++) T.table_map[p] = T.zero_dev - p * PAGE;
-    T.guest = buffer(GUEST_SIZE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, (void**)&T.guest_map, &T.guest_dev);
+    T.guest = buffer(GUEST_SIZE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void**)&T.guest_map, &T.guest_dev);
     d1vk_set_extra_map(GUEST, GUEST_SIZE, T.guest_dev);
 #ifdef _WIN32
     if (VirtualAlloc((void*)(uintptr_t)GUEST, GUEST_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void*)(uintptr_t)GUEST) return "its addresses are taken";
@@ -392,14 +423,16 @@ static Eyes camera(void) {
     for (int i = 0; i < 2; i++) {
         double side[3] = {i ? 0.032 : -0.032, 0, 0}, o[3];
         qturn(q, side, o);
-        for (int k = 0; k < 3; k++) g_head.eye[i].pos[k] = (float)(o[k] + (k == 0 ? 0.05 : k == 1 ? 0.02 : -0.03));
+        for (int k = 0; k < 3; k++) g_head.eye[i].pos[k] = (float)o[k];
         memcpy(g_head.eye[i].q, q, sizeof q);
         float t[4] = {i ? -0.839f : -1.376f, i ? 1.376f : 0.839f, 0.966f, -1.28f};
         memcpy(g_head.tan[i], t, sizeof t);
     }
     D1VrCam game = {{120, -340, 25}, {(float)cos(e.yaw), (float)sin(e.yaw), 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
     for (int i = 0; i < 3; i++) e.at[i] = game.pos[i];
-    for (int f = 0; f < 2; f++) {  // the projection is learnt from the first one
+    for (int f = 0; f < 3; f++) {  // the projection is learnt from the first one, and the second says where the head starts:
+        static const float moved[3] = {0.05f, 0.02f, -0.03f};
+        for (int i = 0; f == 2 && i < 2; i++) for (int k = 0; k < 3; k++) g_head.eye[i].pos[k] += moved[k];
         float shift[3];
         e.cam = game;
         e.tag = d1_vr_view(&e.cam, 0, 0, 1, &aim, shift);
@@ -474,6 +507,20 @@ static void world(const Eyes* e) {
         }
 }
 
+// The next frame's camera, by a head that all but holds still: a headset's poses differ in their last digits all the same
+static void next_camera(const Eyes* e, int n) {
+    for (int i = 0; i < 2; i++)
+        for (int k = 0; k < 3; k++) g_head.eye[i].pos[k] += (float)((n * 7 + i * 3 + k) % 5 - 2) * 3e-7f;
+    D1VrCam c = {{(float)e->at[0], (float)e->at[1], (float)e->at[2]}, {(float)cos(e->yaw), (float)sin(e->yaw), 0}, {0, 0, 1}, 1.2f, 1.0f}, aim;
+    float shift[3], m[16] = {0};
+    u32 tag = d1_vr_view(&c, 0, 0, 1, &aim, shift);
+    m[0] = 1 / tanf(c.fov / 2);
+    m[5] = m[0] * 16 / 9;
+    m[10] = e->m[10]; m[11] = -1; m[14] = e->m[14];
+    assert(tag && d1_vr_frustum(tag, m, 0));
+    d1_vr_projection(tag, c.fov, m);
+}
+
 static void submit(void) {  // everything drawn so far, and the GPU done with it
     memcpy(T.guest_map, (void*)(uintptr_t)GUEST, GUEST_SIZE);
     dq_drain(d1_split);
@@ -520,7 +567,7 @@ static int check(void) {
     double vworld[3][3];
     for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) vworld[k][i] = vt[k][0] * vol.m[0][i] + vt[k][1] * vol.m[1][i] + vt[k][2] * vol.m[2][i] + vol.m[3][i];
 
-    Surf shadow = surf(SHADOW, SHADOW, 1), colour = surf(W, H, 0), depth = surf(W, H, 1), light = surf(W, H, 0), post = surf(W, H, 0), sum = surf(8, 8, 0), volt = surf(W, H, 0);
+    Surf shadow = surf(SHADOW, SHADOW, 1), colour = surf(W, H, 0), depth = surf(W, H, 1), light = surf(W, H, 0), shine = surf(W, H, 0), face = surf(W, H, 0), post = surf(W, H, 0), sum = surf(8, 8, 0), volt = surf(W, H, 0);
     u64 draws0 = D.draws, sent0 = g_sent, pairs0 = E.pairs;
     for (int frame = 0; frame < 3; frame++) {  // the first one makes the targets; the others must find them so
         // shadow map
@@ -541,6 +588,13 @@ static int check(void) {
         into(&light, NULL);
         tsharp(&g_shr[0x0C], depth); vsharp(&g_shr[0x14], cb_light, 16);
         draw(VS_FULL, PS_LIGHT, 3);
+        into(&shine, NULL);
+        tsharp(&g_shr[0x0C], depth); vsharp(&g_shr[0x14], cb_light, 16);
+        draw(VS_FULL, PS_SHINE, 3);
+        into(&face, &depth);
+        g_ctx[0x200] = 2 | 2 << 4;
+        vsharp(&g_shr[0x4C], cb_view, 13); vsharp(&g_shr[0x50], g_places, NTRI * 3); vsharp(&g_shr[0x0C], cb_view, 13);
+        draw(VS_GEO, PS_FACE, NTRI * 3);
         // a light's volume, cut to the rectangle the middle of the head sees it in
         into(&volt, NULL);
         double x0 = W, x1 = 0;
@@ -566,18 +620,19 @@ static int check(void) {
     }
     // one recorded draw for each of the game's, whatever number of pictures it makes
     if (D.skipped) printf("skipped: %s\n", D.skip_reason);
-    assert(g_sent - sent0 == 3 * 8 && D.draws - draws0 == 3 * 8 && !D.skipped);
+    assert(g_sent - sent0 == 3 * 10 && D.draws - draws0 == 3 * 10 && !D.skipped);
     // what the player sees is there for both eyes; the shadow map and the summary once
     u32 pics = g_one ? 1 : 2;
     assert(eye_layers(target(colour)) == pics && eye_layers(target(depth)) == pics && eye_layers(target(light)) == pics && eye_layers(target(post)) == pics && eye_layers(target(volt)) == pics);
     assert(eye_layers(target(shadow)) == 1 && eye_layers(target(sum)) == 1);
     if (g_one) assert(!D.eyes && !E.nview && !E.pairs && !E.views && !D.eye_draws && !D.eye_passes && !D.eye_made && VIEW_2D == VK_IMAGE_VIEW_TYPE_2D);
-    else assert(E.nview == 1 && E.pairs > pairs0);
+    else assert(E.nview == 1 && E.pairs > pairs0 && E.owns == 3 && E.moves && E.unlike == 3);
+    r = (void*)(uintptr_t)cb_light;
 
     int bad = 0, seen = 0, vseen = 0, differ = 0;
     float (*left)[4] = picture(colour, 0), (*lsum)[4] = picture(sum, 0), (*lpost)[4] = picture(post, 0);
     for (int eye = 0; eye < (int)pics; eye++) {
-        float (*pc)[4] = picture(colour, eye), (*pl)[4] = picture(light, eye), (*pp)[4] = picture(post, eye), (*pv)[4] = picture(volt, eye);
+        float (*pc)[4] = picture(colour, eye), (*pl)[4] = picture(light, eye), (*pp)[4] = picture(post, eye), (*pv)[4] = picture(volt, eye), (*ps)[4] = picture(shine, eye), (*pf)[4] = picture(face, eye);
         const float* pd = (const float*)picture(depth, eye);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
@@ -608,6 +663,18 @@ static int check(void) {
                     err = fmax(err, fabs(pc[i][j] - at));
                     lerr = fmax(lerr, fabs(pl[i][j] - (at - e.cam.pos[j])));
                 }
+                // lit as this eye sees it: the light where it was, the way to the camera is the way to the eye
+                double p[3], want[4], len = 0, serr = 0, ferr = 0;
+                for (int j = 0; j < 3; j++) { p[j] = o[j] + best * dir[j] - e.cam.pos[j]; len += best * dir[j] * best * dir[j]; }
+                want[0] = r[7][0] - p[0];
+                want[1] = r[8][3] + r[12][0];
+                for (int j = 0; j < 3; j++) want[1] += (r[8][j] + r[9 + j][0]) * p[j];
+                want[2] = best * dir[0] / sqrt(len);
+                want[3] = best * dir[1] / sqrt(len);
+                for (int j = 0; j < 4; j++) serr = fmax(serr, fabs(ps[i][j] - want[j]) / (j < 2 ? (1e-3 + 2e-3 * best) * (j ? 30 : 2) : 2e-3));
+                for (int j = 0; j < 3; j++) ferr = fmax(ferr, fabs(pf[i][j] + best * dir[j]));
+                if ((serr > 1 || ferr > 2e-3 * best + 1e-3) && bad++ < 8)
+                    printf("eye %d, %d %d at %.2f: lit wrongly: %g %g %g %g, not %g %g %g %g; the way to the eye is %g off\n", eye, x, y, best, ps[i][0], ps[i][1], ps[i][2], ps[i][3], want[0], want[1], want[2], want[3], ferr);
                 seen++;
                 if (eye && fabsf(pc[i][0] - left[i][0]) + fabsf(pc[i][1] - left[i][1]) > 1e-3f) differ++;
                 double tol = 2e-3 * best + 1e-3;
@@ -626,6 +693,168 @@ static int check(void) {
     else assert(seen > W * H && vseen > 2000 && differ > W * H / 8);
     printf(bad ? "FAIL: %d wrong\n" : g_one ? "PASS: without VR one picture, and nothing made twice\n" : "PASS: both eyes from one frame, each draw recorded once\n", bad);
     return bad != 0;
+}
+
+// The game draws the ground in layers: the first one with its depth, the next ones where the depth is EQUAL. Their
+// constants are the same but come in different buffers, and the game is at work on the next frames meanwhile. Each layer has
+// to land on the last bit where the first one did, or it is gone for that frame. copied: the upper layer's constants get into
+// their buffer by a copy among the GPU's commands, and until that has run another view's are in it.
+static int layers(int copied) {
+    Eyes e = camera();
+    world(&e);
+    double right[3], c2w[4][4] = {{0}};
+    const float *f = e.cam.fwd, *u = e.cam.up;
+    CROSS(right, f, u);
+    for (int i = 0; i < 3; i++) { c2w[0][i] = right[i]; c2w[1][i] = u[i]; c2w[2][i] = -f[i]; c2w[3][i] = e.cam.pos[i]; }
+    c2w[3][3] = 1;
+    EyeM4 cam = mat(c2w), view = rigid_inverse(cam), proj = {{{e.m[0], 0, 0, 0}, {0, e.m[5], 0, 0}, {0, 0, -1 - (double)e.m[10], -1}, {0, 0, -(double)e.m[14], 0}}}, vp = eye_mul(&view, &proj);
+    Surf ground = surf(W, H, 0), depth = surf(W, H, 1), upper = surf(W, H, 0);
+    int lost = 0, all = 0;
+    for (int n = 0; n < 12; n++) {
+        u64 cb[3];
+        float (*r[3])[4];
+        for (int i = 0; i < 3; i++) { r[i] = guest(13 * 16, &cb[i]); put(r[i], vp); put(r[i] + 4, cam); }
+        if (copied) for (int k = 0; k < 4; k++) { r[1][3][k] += 0.7f * r[1][0][k]; r[1][7][k] += 0.7f * r[1][4][k]; }
+        into(NULL, &depth);
+        g_ctx[0] = 1;
+        draw(VS_FULL, -1, 3);
+        into(&upper, NULL);
+        draw(VS_FULL, PS_COLOUR, 3);  // -1..1 everywhere
+        into(&ground, &depth);
+        vsharp(&g_shr[0x4C], cb[0], 13); vsharp(&g_shr[0x50], g_places, NTRI * 3);
+        draw(VS_GEO, PS_COLOUR, NTRI * 3);
+        dq_drain(d1_split);
+        next_camera(&e, n);
+        if (copied) {
+            assert(d1_split_dma(cb[1], cb[2], 13 * 16));
+            memcpy(dq_put(d1_split, DM_DMA, 24), (u64[3]){cb[1], cb[2], 13 * 16}, 24);
+        }
+        into(&upper, &depth);
+        g_ctx[0x200] = 2 | 2 << 4;  // where the depth is EQUAL, and it stays
+        vsharp(&g_shr[0x4C], cb[1], 13); vsharp(&g_shr[0x50], g_places, NTRI * 3);
+        draw(VS_GEO, PS_COLOUR, NTRI * 3);
+        submit();
+        memcpy(r[1], r[2], 13 * 16);  // (the GPU's copy went into the mirror of this memory)
+        for (int eye = 0; eye < 2; eye++) {
+            const float* d = (const float*)picture(depth, eye);
+            float (*p)[4] = picture(upper, eye);
+            int gone = 0, there = 0;
+            for (int i = 0; i < W * H; i++) if (d[i] > 0) { there++; gone += fabsf(p[i][0]) < 2; }
+            all += there; lost += gone;
+            if (gone) printf("frame %d, eye %d: the upper layer is missing in %d of %d pixels\n", n, eye, gone, there);
+        }
+    }
+    assert(all > W * H);
+    printf("%s: layers of the same shape lie on each other in every frame%s\n", lost ? "FAIL" : "PASS", copied ? ", with constants still to be copied, too" : "");
+    return lost != 0;
+}
+
+// The interface's own picture (d1hud.c) lies on nothing: its alpha says how much it covers, though the game doesn't write one for
+// it, or a useless one. Any other picture gets what the game says.
+static int see_through(void) {
+    Surf own = surf(256, 128, 0), any = surf(256, 128, 0);
+    d1_draw_see_through(own.a, own.a + 0x10000);
+    const u32 over = 1u << 30 | 4 | 5 << 8, light = 1u << 30 | 4 | 1 << 8;
+    const struct { Surf* s; u32 mask, blend[3]; float want[4]; } way[] = {
+        {&own, 0x7, {over, over}, {0.375f, 0.75f, 0, 0.75f}},          // two of them one over the other let a quarter through
+        {&own, 0xf, {over, over}, {0.375f, 0.75f, 0, 0.75f}},
+        {&own, 0x7, {over, light}, {0.5f, 1, 0, 0.5f}},                // light covers nothing
+        {&any, 0x7, {over, over}, {0.375f, 0.75f, 0, 0}},
+        {&any, 0xf, {over, over}, {0.375f, 0.75f, 0, 0.375f}}};
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof way / sizeof *way; i++) {
+        into(way[i].s, NULL);
+        draw(VS_FULL, PS_NOTHING, 3);
+        for (int k = 0; k < 2; k++) {
+            into(way[i].s, NULL);
+            g_ctx[0x08E] = way[i].mask;
+            g_ctx[0x1E0] = way[i].blend[k];
+            draw(VS_FULL, PS_GLASS, 3);
+        }
+        submit();
+        float (*p)[4] = picture(*way[i].s, 0);
+        for (int c = 0; c < 4; c++)
+            if (fabsf(p[256 * 64 + 100][c] - way[i].want[c]) > 0.005f) {
+                bad = 1;
+                printf("see-through %u, part %d: %g for %g\n", i, c, p[256 * 64 + 100][c], way[i].want[c]);
+            }
+    }
+    VkImage img;
+    VkImageView view;
+    u32 w, h;
+    d1_draw_lock();
+    if (d1_draw_display_image(own.a, &img, &view, &w, &h) || !view || w != 256 || h != 128 || d1_draw_display_eyes(own.a)) bad = 1;  // one picture for both eyes
+    d1_draw_unlock();
+    d1_draw_see_through(0, 0);
+    printf(bad ? "FAIL: the interface's own picture\n" : "PASS: the interface's own picture knows how much it covers\n");
+    return bad;
+}
+
+// Pipelines are built while the game goes on, and draws whose isn't there yet are left out. A picture that lost one of the
+// passes that fill it is not shown, nor one that nothing was drawn into; and where only blending or masks differ from a
+// pipeline that exists, that one is used until the right one is there. "late" is a run of its own: the others build at once.
+static atomic_int g_stall, g_built;
+static PFN_vkCreateGraphicsPipelines g_real_create;
+static VKAPI_ATTR VkResult VKAPI_CALL slow_create(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo* gp, const VkAllocationCallbacks* a, VkPipeline* p) {
+    while (atomic_load(&g_stall)) usleep(1000);
+    VkResult r = g_real_create(d, c, n, gp, a, p);
+    atomic_fetch_add(&g_built, 1);
+    return r;
+}
+static void all_built(void) {
+    atomic_store(&g_stall, 0);
+    while (pipes_open()) usleep(1000);
+    atomic_store(&g_stall, 1);
+}
+static int late(void) {
+    g_real_create = vkCreateGraphicsPipelines;
+    vkCreateGraphicsPipelines = slow_create;
+    atomic_store(&g_stall, 1);
+    Surf pic = surf(W, H, 0), other = surf(W, H, 0);
+#define PASS_INTO(s, mask, blend) (into(&(s), NULL), g_ctx[0x08E] = (mask), g_ctx[0x1E0] = (blend), draw(VS_FULL, PS_COLOUR, 3), dq_drain(d1_split))
+    PASS_INTO(pic, 0xf, 0);
+    assert(pipes_open() == 1 && d1_draw_flip(pic.a) && D.held == 1);  // nothing in it yet
+    all_built();
+    PASS_INTO(pic, 0xf, 0);
+    assert(!d1_draw_flip(pic.a) && d1_draw_flip(pic.a));  // whole; then the same again, with nothing new in it
+    PASS_INTO(other, 0xf, 0);
+    assert(!d1_draw_flip(other.a) && d1_draw_flip(pic.a));  // what pic holds was shown before other
+    PASS_INTO(pic, 0xf, 0);
+    assert(!d1_draw_flip(pic.a));
+    // another mask on the same target: made with the pipeline there is
+    u64 before = D.stand_ins;
+    PASS_INTO(pic, 0x7, 0);
+    assert(pipes_open() == 1 && D.stand_ins == before + 1 && !d1_draw_flip(pic.a));
+    all_built();
+    PASS_INTO(pic, 0x7, 0);
+    assert(D.stand_ins == before + 1 && !d1_draw_flip(pic.a));
+    // one that blends is something else than one that doesn't
+    PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
+    assert(pipes_open() == 1 && D.stand_ins == before + 1 && d1_draw_flip(pic.a));
+    PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
+    D.hole_ns -= 5000000000ull;
+    assert(!d1_draw_flip(pic.a));  // for seconds: a picture with a hole is better than none
+    all_built();
+    PASS_INTO(pic, 0xf, 1u << 30 | 1 | 1 << 8);
+    assert(!d1_draw_flip(pic.a) && !D.hole_ns && atomic_load(&g_built) == 3);
+    // and the log's account of who reads what (D1_GPU_PASSES): a pass that reads the picture before and after it is drawn again
+    if (g_gp.mode) {
+        for (int fresh = 0; fresh < 2; fresh++) {
+            PASS_INTO(pic, 0xf, 0);
+            d1_draw_flip(pic.a);
+            if (fresh) { PASS_INTO(pic, 0xf, 0); }
+            into(&other, NULL);
+            tsharp(&g_shr[0x0C], pic);
+            draw(VS_FULL, PS_COPY, 3);
+            dq_drain(d1_split);
+            assert(target(pic)->eye_read == 1u + (u64)fresh && target(pic)->eye_back == 1 && target(pic)->eye_back_ps == g_sh[PS_COPY] && !target(other)->eye_read);
+        }
+        eye_reads_log(1);
+        assert(!target(pic)->eye_read && !target(pic)->eye_drawn && !target(pic)->eye_back);
+    }
+#undef PASS_INTO
+    printf("PASS: a picture is shown when it is whole\n");
+    return 0;
 }
 
 // What the thread that records does for a draw. The frame is the check's world pass, over and over, every draw with constants of its own.
@@ -701,7 +930,9 @@ int main(int argc, char** argv) {
     g_loud = getenv("LOUD") != NULL;
     g_one = argc > 1 && !strcmp(argv[1], "one");
     env("D1_VR", g_one ? "" : "3");
-    env("D1_SYNC_PIPELINES", "1");
+    int is_late = argc > 1 && !strcmp(argv[1], "late");
+    if (!is_late) env("D1_SYNC_PIPELINES", "1");
+    else env("D1_GPU_PASSES", "1");
     env("D1_NO_PIPELINE_CACHE", "1");
     const char* no = device();
     if (no) { printf("SKIP: %s\n", no); return 0; }
@@ -712,7 +943,14 @@ int main(int argc, char** argv) {
     d1_vr_ready(1);
     assert(!dq_start(&g_q, 4u << 20, run) && d1_draw_split(&g_q));
     if (argc > 1 && !strcmp(argv[1], "bench")) { bench(); return 0; }
+    if (is_late) _exit(late());
     int bad = check();
+    bad |= see_through();
+    if (!g_one) {
+        bad |= layers(0);
+        g_copies = 1;
+        bad |= layers(1);
+    }
     if (g_loud) d1_draw_stats();
     fflush(stdout);
     _exit(bad);

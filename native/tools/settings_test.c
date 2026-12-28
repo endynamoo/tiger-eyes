@@ -129,6 +129,28 @@ int main(void) {
     assert(g_set.fps == 60);
     for (int i = 0; i < 6; i++) unsetenv(both[i]);
 
+    // whose buttons the prompts show in a headset
+    static const struct { const char* env; int icons; } whose[] = {{"touch", 1}, {"Index", 2}, {"game", D1_VR_ICONS_GAME}, {"auto", 0}, {"wands", 0}};
+    for (int i = 0; i < 5; i++) {
+        setenv("D1_VR_ICONS", whose[i].env, 1);
+        d1_settings_load();
+        assert(g_set.vr_icons == whose[i].icons);
+    }
+    g_set.vr_icons = 2;  // F10's stays while the environment says the same
+    d1_settings_save();
+    d1_settings_load();
+    assert(g_set.vr_icons == 2);
+    unsetenv("D1_VR_ICONS");
+    d1_settings_load();
+    g_set.vr_icons = 1;
+    d1_settings_save();
+    d1_settings_load();
+    assert(g_set.vr_icons == 1);
+    g_set.vr_icons = 0;
+    d1_settings_save();
+    d1_settings_load();
+    assert(g_set.vr_icons == 0);
+
     // frame pacing and the second mouse read: from the environment, kept from F10, and an unknown value is off
     static const struct { const char* env; int pace; } paces[] = {{"2", 2}, {"0", 0}, {"3", 3}, {"3x", 0}, {"1", 1}, {"20", 0}, {"9", 0}};
     for (int i = 0; i < 7; i++) {

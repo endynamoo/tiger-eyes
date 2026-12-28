@@ -230,7 +230,8 @@ void d1_input_rumble_stop(void) {
 }
 
 // A controller is being used: it becomes the active device, whose buttons the game's prompts show. edge: something was pressed just now.
-static void pad_in_use(int* want, int edge, int held) {
+// device: 1 a gamepad, 2 the headset's controllers, as d1_prompts_input() has it.
+static void pad_in_use(int device, int* want, int edge, int held) {
     if (edge) *want = 1;
     if (!held) *want = 0;
     u64 now = ms_now();
@@ -240,9 +241,12 @@ static void pad_in_use(int* want, int edge, int held) {
         d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
         if (d1_input_active_device() == D1_INPUT_DEV_GAMEPAD) {
             *want = 0;
-            d1_prompts_input(1);
+            d1_prompts_input(device);
+            return;
         }
     }
+    // for as long as the headset's controllers are held, no gamepad made out of them takes the prompts
+    if (device == 2 && held && d1_input_active_device() == D1_INPUT_DEV_GAMEPAD) d1_prompts_input(device);
 }
 
 // The headset's controllers (d1xrinput.c), beside whatever else is used.
@@ -255,7 +259,7 @@ static void poll_vr(PadState* s) {
     was = v;
     d1vp_mix(s, &v);
     if (held && !seen++) d1_log("[input] first input from the headset's controllers reached the game (buttons %06x)", v.buttons);
-    pad_in_use(&want, edge, held);
+    pad_in_use(2, &want, edge, held);
 }
 
 static void poll_pad(PadState* s) {
@@ -330,7 +334,7 @@ static void poll_pad(PadState* s) {
     else if (r2 < 60) g_pad_prev_trig[1] = 0;
     if (l2 > s->l2) s->l2 = l2;
     if (r2 > s->r2) s->r2 = r2;
-    pad_in_use(&g_pad_want_switch, pad_edge, pad_held);
+    pad_in_use(1, &g_pad_want_switch, pad_edge, pad_held);
 }
 
 // Keyboard and mouse (settings.c has the layout; d1mouse.c feeds the mouse to the game's own look

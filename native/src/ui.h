@@ -41,12 +41,25 @@ int d1_camera_facing(float fwd[3]);        // d1interp.c: where the game's camer
 int d1_camera_place(float pos[3]);         // and where it stands
 D1MouseUiMode d1_mouse_ui_mode(void);
 int d1_mouse_film(void);  // a film is on the screen
+float d1_cui_number(u64 widget, int i);  // of the game's interface: 1 x, 2 y, 3 width, 4 height, as they are now
 int d1_mouse_menu(void);
 // d1hud.c: the screen the interface is laid out for. The render size, except in a picture that isn't 16:9: then a band in its middle.
 int d1_ui_width(void);
 int d1_ui_height(void);
 int d1_ui_band(u32 w, u32 h, u32* top, u32* high);  // 1: of a finished picture of this size, the lines the flat screen shows
 void d1_hud_boot(void);
+// The interface's own picture for a frame in stereo (its colours already carry the see-through), and how it hangs before the player:
+// width at that distance, metres. 0: that frame has none.
+typedef struct { u64 addr; u32 w, h; float width, dist; } HudPicture;
+int d1_hud_picture(u32 tag, HudPicture* out);
+void d1_hud_no_layer(const char* why);  // from here on all of it is in the eyes' pictures
+void d1_draw_see_through(u64 from, u64 to);  // draw.c: a picture drawn at these addresses lies on nothing, and its alpha has to say so
+// A menu, a film or the panel has the screen: the world isn't what is seen, and the controls aren't the Guardian's. A prompt ("Super Charged ...
+// Dismiss") is a strip at the bottom of the world's picture and stays there until it is dismissed: it takes nothing away.
+static inline int d1_ui_over_world(void) {
+    D1MouseUiMode ui = d1_mouse_ui_mode();
+    return ui == D1_UI_MODE_CURSOR || ui == D1_UI_MODE_MODAL || (ui == D1_UI_MODE_PROMPT && d1_mouse_film()) || d1_ui_open();
+}
 int d1_fov_available(void);
 void d1_mouse_cursor_norm(float* nx, float* ny);
 void d1_mouse_sync_cursor_norm(float nx, float ny);

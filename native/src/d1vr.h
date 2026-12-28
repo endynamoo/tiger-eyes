@@ -13,14 +13,18 @@ void d1_vr_between(const D1VrPose* a, const D1VrPose* b, float t, D1VrPose* out)
 typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov; } D1VrCam;  // the game's axes and its own unit of angle
 
 // Both hands at one moment (d1_xrin_hands, d1xrinput.h), in the space the head's poses are in and predicted as far ahead.
+enum { D1VR_EMPTY, D1VR_GUN, D1VR_GUN_TOO, D1VR_MAGAZINE };  // what a hand holds: GUN_TOO: the second hand on the gun
 typedef struct {
     D1VrPose grip, aim;      // where the hand is; where it points: -z along the ray, y up
+    D1VrPose shown;          // where the hand is to be drawn: as grip, but on the gun or with the magazine it holds (d1carry.c)
+    int holds;
     float squeeze, trigger;  // 0 to 1, as they are: the game's pad has its own (d1vrpad.h)
     int placed, seen;        // both poses are good; the headset's cameras see the hand (else the place is a guess)
 } D1VrHand;
 typedef struct {
     D1VrHand hand[2];  // left, right
-    int gun;           // the one that has the gun: 1, or 0 with D1_VR_HAND=left
+    int gun;           // the one that has the gun: 1, or 0 with D1_VR_HAND=left; the weapon logic (d1vrcarry.h) may hand it over
+    float kick;        // how much of the weapon's kick is seen, 1: the game's own
     s64 time;          // what the poses are for, on the headset's clock (XrTime)
 } D1VrHands;
 
@@ -36,6 +40,10 @@ int d1_vr_wanted(void);        // D1_VR=2 or 3
 int d1_vr_both_wanted(void);
 void d1_vr_both_eyes(int can, const char* why);
 int d1_vr_both(void);
+// How much of what the frames need is still being made (draw.c: pipelines, whose draws are left out meanwhile). When the
+// player arrives somewhere the headset stays on the flat screen until little is missing: d1_vr_settling.
+void d1_vr_waits_for(int (*missing)(void));
+int d1_vr_settling(void);
 // The newest frames' cameras for the renderer, newest first: how many. Only with d1_vr_both().
 int d1_vr_cams(EyeCams* out, int max);
 int d1_vr_eye_size(u32* w, u32* h);  // D1_VR_EYE: the size of an eye's picture, for the game to draw at. 0: none asked for
@@ -66,34 +74,65 @@ void d1_vr_packet(u64 packet, u32 tag);
 void d1_vr_record(u64 record, u64 packet);
 u32 d1_vr_flip(u64 record);
 int d1_vr_packet_stereo(u64 packet);  // that frame is one of a pair
+u32 d1_vr_packet_tag(u64 packet);     // its tag, or 0
+int d1_vr_gun_held(void);             // the hand aims, not the head
 int d1_vr_showing(void);              // the view built last was
 // How far that frame's eye is from the middle of the head, as a part of the picture's half width a metre ahead: what a thing
 // drawn flat has to be moved by to stand at a distance (divide by it). To the right for the left eye. 0: not a stereo frame.
 // packet 0: the view built last
 float d1_vr_packet_apart(u64 packet);
+void d1_vr_effects_boot(void);        // d1vrfx.c: the game's picture effects and camera shake, left out of stereo frames
 
 // Aim follows the head (d1mouse.c), once a look pass: what to add to the look angles, radians, left and up positive.
 // ref_yaw: as above, the caller's to keep: head is what it moves by. turn: the stick's. 0: no headset, nothing to add.
-typedef struct { float head, turn, pitch; } D1VrLook;  // (turn: smooth, or D1_VR_SNAP degrees at once)
-int d1_vr_look(int have_ref, float* ref_yaw, float game_pitch, float dt, float stick_x, D1VrLook* out);
+// steer: what brings the game's look back to where the player really looks, after something else has turned it.
+typedef struct { float head, turn, pitch, steer; } D1VrLook;  // (turn: smooth, or D1_VR_SNAP degrees at once)
+typedef struct {
+    int have_ref, turns;   // ref_yaw is one; the game takes turns now (a cutscene, a stun: it doesn't, and then the player doesn't turn either)
+    int have_yaw, rides;   // yaw is known; a vehicle turns the player
+    float yaw, pitch;      // the game's look before this pass, pitch with what is on its way to it; up positive
+    float mouse;           // what the mouse adds in this pass
+} D1VrGameLook;
+int d1_vr_look(const D1VrGameLook* game, float* ref_yaw, float dt, float stick_x, D1VrLook* out);
+// The way the player's body faces: the room's own yaw in the game. It is kept here and only the player turns it: with the stick, the mouse, or
+// by being put somewhere else. What the game adds to its look by itself (a kick, a flinch, a pull) never gets here. otherwise: the answer
+// while no stereo picture is being drawn.
+float d1_vr_facing(float otherwise);
+void d1_vr_note_facing(float mouse);  // for the next view, with the yaw d1_mouse_vr_angles gives, in one moment; mouse: counts not taken yet, radians
+void d1_vr_aiming(int aiming);  // the aim button is held: the weapon comes from between the eyes to the one that aims
 void d1_vr_set_pitch(float pitch);  // of the latest simulated camera
 float d1_vr_head_pitch(void);       // the head's, as d1_vr_look took it last; up positive
 
 // The gun in the hand (d1vrgun.c), beside the head's view.
 int d1_vr_first_person(void);       // stereo pairs are being drawn: the player sees through the Guardian's eyes
+typedef struct { float up, left; } D1VrKick;  // of a shot, or of being hit; radians
 // Where the gun is held now, for a body turned by base: the muzzle, from the game's own camera, and the way the barrel points,
-// raised by kick (radians). Game axes and units. 0: no controller to aim with.
-typedef struct { float muzzle[3], dir[3]; } D1VrBarrel;
-int d1_vr_barrel(float base, float kick, D1VrBarrel* out);
+// moved by kick, or as much of it as the hands let through. Game axes and units. 0: no controller to aim with.
+typedef struct { float muzzle[3], dir[3]; D1VrKick kick; } D1VrBarrel;
+int d1_vr_barrel(float base, D1VrKick kick, D1VrBarrel* out);
 float d1_vr_scale(void);            // game units in a metre
-// Once a simulation tick: is the gun in the hand, how far has recoil raised it, and how far along the barrel (metres) is what a shot
+// Once a simulation tick: is the gun in the hand, how far has it been kicked, and how far along the barrel (metres) is what a shot
 // would hit; 0: the gun isn't what aims now.
-void d1_vr_gun(int in_hand, float kick, float far);
+void d1_vr_gun(int in_hand, D1VrKick kick, float far);
 // The headset's thread's: a mark at that place. aim: where the gun's hand points at the moment shown; head: where it is seen from.
 // size: its edge, metres. 0: none now.
 int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* size);
-void d1_vr_gun_part(u32 slot, u32 nodes, const float pos[3]);  // a part of the first-person model, from the eye, camera axes: for the log
+// A part of the first-person model, as the game has it: its root and its first bone, from the eye, camera axes (x ahead, y left, z up);
+// ahead: the way that bone's x axis points. The weapon is the part whose first bone is somewhere before the player: that bone goes into the
+// hand. (The arms' root and first bone are at the feet.) 1: the first time this part is seen.
+int d1_vr_gun_part(u32 slot, u32 nodes, const float root[3], const float bone[3], const float ahead[3]);
 float d1_vr_game_pitch(void);
+
+// The player in a frame's world, for the body under the headset (d1body.c). Game axes and units, places in the world.
+typedef struct {
+    float base, scale;                  // the body's yaw (the head's own turning is not in it); game units in a metre
+    float eye[3], ahead[3], up[3];      // the middle of the head
+    int gun, armed;                     // the hand that has the gun, and whether the first-person model lies in it
+    // left, right. at: where the hand is to be seen, on the gun or with the magazine it holds; ahead, up: where the controller points.
+    // holds: 1 the gun, 0 not; -1: nobody knows (D1_VR_CARRY=0)
+    struct { int placed, holds; float at[3], ahead[3], up[3], squeeze, trigger; } hand[2];
+} D1VrBody;
+int d1_vr_body(u32 tag, D1VrBody* out);  // the frame with this tag. 0: not a stereo frame, or too old
 
 static inline int d1_vr_eye(u32 tag) { return (int)(tag & 1u); }       // 0 left, 1 right
 static inline u32 d1_vr_pair(u32 tag) { return tag >> 1; }             // from 1

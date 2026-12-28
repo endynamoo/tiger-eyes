@@ -3,6 +3,7 @@
 // Exercise the actual extract/prepare callbacks using only synthetic host records.
 #include "../src/d1interp.c"
 #include <assert.h>
+#include <stdarg.h>
 #include <sys/mman.h>
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -172,7 +173,14 @@ static void test_emitters(void) {
 }
 
 // what the handler's other cases call: none of them runs here
-void d1_log(const char* fmt, ...) { (void)fmt; }
+static char g_said[4096];
+void d1_log(const char* fmt, ...) {
+    size_t n = strlen(g_said);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_said + n, sizeof g_said - n, fmt, ap);
+    va_end(ap);
+}
 Module* d1_module_by_addr(u64 a) { static int m; (void)a; return g_test_module ? (Module*)&m : NULL; }
 u8* d1_near_alloc(u64 near, u32 n) {
     (void)near;
@@ -194,7 +202,8 @@ int d1_ui_open(void) { return 0; }
 static int g_menu;
 static float g_late_yaw, g_ref_yaw;
 void d1_mouse_vr_angles(float* late, float* ref) { *late = g_late_yaw; *ref = g_ref_yaw; }
-int d1_mouse_menu(void) { return g_menu; }
+D1MouseUiMode d1_mouse_ui_mode(void) { return g_menu ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; }
+int d1_mouse_film(void) { return 0; }
 u64 d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
     *a = *b = *c = *d = 0; *on = g_looking; return 0;
 }
@@ -301,6 +310,15 @@ static void test_stereo(void) {
         root = prepare(202 + (u64)e, 300, 1, 0, root, nodes);
         near3(root.ps, (float[3]){e ? -0.03f : 0.03f, 0.4f * cosf(pitch) + 0.2f * sinf(pitch), 0.4f * sinf(pitch) - 0.2f * cosf(pitch)});
     }
+    assert(strstr(g_said, "bones of part 7 to 1: 0.40,") && strstr(g_said, ",-0.20 0.40,-1.00,-0.20"));  // each part's bones, once
+    // A weapon whose root is at the feet and whose first bone is 0.5 ahead, 0.1 to the right and 1.5 up from there, pointing ahead. The player
+    // faces +y and the root is turned the other way, as one with a quarter turn in its bones would be.
+    const float s = sqrtf(0.5f);
+    Xform root = {.q = {0, 0, 0, 1}, .ps = {0, 0, -1.66f, 1}}, nodes[2] = {{.q = {0, 0, s, s}, .ps = {0.1f, 0.5f, 1.5f, 1}}, {.q = {0, 0, 0, 1}, .ps = {0, 1, 1, 1}}};
+    on_pose_owner(&(InterpRegs){.r14 = 203, .rcx = OWNER + 40 * MAX_SLOTS});
+    g_said[0] = 0;
+    prepare(203, 301, 1, 0, root, nodes);
+    assert(strstr(g_said, "root 0.000 ahead, 0.000 left, -1.660 up from the eye, first bone 0.500 -0.100 -0.160, points 1.00 "));
     D1VrPose drawn[2];
     float half[2][4];
     u64 ns;
@@ -329,6 +347,9 @@ static void test_stereo(void) {
     build_view(208, 40, 1, &seen[1]);
     near3(seen[1].fwd, (float[3]){0, cosf(pitch), sinf(pitch)});
     g_late_yaw = -1.5707963f;
+    D1VrLook turned;
+    float followed = 0;
+    d1_vr_look(&(D1VrGameLook){.have_ref = 1, .turns = 1, .mouse = g_late_yaw}, &followed, 1 / 30.0f, 0, &turned);  // the look pass that took it
     build_view(209, 40, 1, &seen[0]);
     build_view(210, 40, 1, &seen[1]);
     for (int e = 0; e < 2; e++) near3(seen[e].fwd, (float[3]){cosf(pitch), 0, sinf(pitch)});

@@ -28,6 +28,9 @@ typedef struct {
     u32 tag;
     int eyes;     // pic has a picture for each eye, as its layers 0 and 1 (D1_VR=3)
     int plain;  // the window has nothing the game's picture hasn't: no panel, no overlay
+    VkImage hud;  // the interface's own, in TRANSFER_SRC_OPTIMAL: light, times how much of it covers. Or none
+    u32 hud_w, hud_h;
+    float hud_width, hud_dist;  // metres: how it hangs before the player
 } D1XrPicture;
 // At each present, with d1vk_lock() held from the first call to the second. Never waits for the headset.
 // 1: call d1_xr_submitted() once cb is submitted.
