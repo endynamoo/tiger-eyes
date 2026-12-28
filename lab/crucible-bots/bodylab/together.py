@@ -154,8 +154,8 @@ def tell_host(control, seats, wait=60.0):
     """Has the server list them: `seats` in the fireteam in all, people and bots (0: no bots), so that a player who joins
     takes a bot's place. It takes the file when it gets to it (that can be many seconds), and a game puts nobody in its
     world whom the server does not list."""
-    with open(control, 'a', encoding='utf-8') as f:
-        f.write(f'fireteam-bots {seats}\n')
+    import session
+    session.order(control, f'fireteam-bots {seats}\n')
     end = time.time() + wait
     while os.path.exists(control):
         if time.time() > end:

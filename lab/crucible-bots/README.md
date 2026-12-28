@@ -64,7 +64,8 @@ re-deriving and review before anything here is trusted or wired into the launche
 - **Spawns** (`spawnmap.py`).
   - Learns spawn points (position and facing) from where real players respawn.
   - Bots pick spawns far from enemies and near friends.
-  - At the start of a match each bot is dropped once, so they don't all begin in one spot.
+  - At the start of a match a bot in somebody's way (an enemy within 15 m, or right in a teammate) is dropped once and comes back at one of them.
+  - New bodies are built one at a time, for whoever has been down longest: 10 s apart, 5 s with more than six bots (`CB_REBUILD_GAP`).
   - `spawnscan.py N` finds a map's spawns quickly: it drops you N times and parks an enemy bot on each
     spawn already used.
 - **`noafk.py`** turns off the inactivity kick. It also puts in a guard for a null component read
