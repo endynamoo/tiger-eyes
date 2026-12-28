@@ -37,6 +37,9 @@ typedef struct {
     /* the player's own ability boxes on the game's HUD: 0xRRGGBB, or -1 for the game's own colour,
      * which the runtime also asks for once the mod that set one is off */
     void (*ability_colour)(void*, int rgb);
+    /* the controller whose buttons the game's prompts show in place of the DualShock 4's, by its name ("Xbox 360"),
+     * or NULL for the game's own, which the runtime also asks for once the mod that chose one is off. 0: no such */
+    int (*button_icons)(void*, const char* controller);
 } D1ModHost;
 
 typedef struct {

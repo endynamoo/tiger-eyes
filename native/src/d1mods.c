@@ -39,7 +39,8 @@ static int h_send(void* u, const char* json, size_t n) { return d1_shadnet_mod_s
 static void h_capture(void* u, int on) { __atomic_store_n(&g_capture, on, __ATOMIC_RELAXED); }
 static int h_join(void* u, const char* session, const char* invitation) { return d1_invite_join(session, invitation); }
 static void h_abilities(void* u, int rgb) { d1_abilities_colour(rgb); }
-static const D1ModHost k_host = {NULL, h_rect, h_text, h_width, h_clip, h_log, h_send, h_capture, h_join, h_abilities};
+static int h_buttons(void* u, const char* controller) { return d1_prompts_pad(controller); }
+static const D1ModHost k_host = {NULL, h_rect, h_text, h_width, h_clip, h_log, h_send, h_capture, h_join, h_abilities, h_buttons};
 
 static int is_folder(const char* path) {
     int kind = d1os_kind(path);
