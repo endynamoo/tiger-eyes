@@ -17,6 +17,7 @@ void d1_log(const char* fmt, ...) { (void)fmt; }
 int d1_render_height(void) { return 1080; }
 int d1_interp_enabled(void) { return 1; }
 int d1_mem_valid(u64 addr, u64 len) { return addr >= 0x10000 && len != 0; }
+void d1_abilities_frame(u64 mgr) { (void)mgr; }  // tools/abilities_test.c
 void d1_code_poke(u64 addr, const void* bytes, u32 n) { (void)addr; (void)bytes; (void)n; }
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm)) {
     (void)va; (void)span; (void)len; (void)cb; return 0;
@@ -433,12 +434,16 @@ static void test_cui_focus_and_modals(void) {
     // Offset Infusion popup container at (100, 80) containing [Esc] Dismiss at local (40, 500) -> (140, 580).
     float bx = 100.0f, by = 80.0f, ldx = 40.0f, ldy = 500.0f;
     memcpy(&box_props[1], &bx, 4); memcpy(&box_props[2], &by, 4);
+    float shown = 1.0f; // alpha
+    memcpy(&box_props[0], &shown, 4); memcpy(&inf_dis_props[0], &shown, 4);
     w_inf_box[CUI_WIDGET_FLAGS] = 0x01;
+    *(u32*)(w_inf_box + CUI_SCREEN_FLAGS) = 0x02u; // visible (0x98ecdb)
     *(u64*)(w_inf_box + CUI_WIDGET_PROPS) = (u64)(uintptr_t)box_props;
     memcpy(&inf_dis_props[1], &ldx, 4); memcpy(&inf_dis_props[2], &ldy, 4);
     memcpy(&inf_dis_props[3], &bw, 4);  memcpy(&inf_dis_props[4], &bh, 4);
     *(u64*)w_inf_dismiss = EB + CUI_TEXT_VT;
     w_inf_dismiss[CUI_WIDGET_FLAGS] = 0x01;
+    *(u32*)(w_inf_dismiss + CUI_SCREEN_FLAGS) = 0x02u; // visible (0x98ecdb)
     *(u64*)(w_inf_dismiss + CUI_WIDGET_PROPS) = (u64)(uintptr_t)inf_dis_props;
     *(u64*)(w_inf_dismiss + CUI_TEXT_RICH) = (u64)(uintptr_t)rich_dis;
     u64 run_dis_node = (u64)(uintptr_t)(run_dis + 0x10);

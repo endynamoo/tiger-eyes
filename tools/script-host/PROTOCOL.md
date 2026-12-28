@@ -71,6 +71,7 @@ it names unlicensed paths). Where this document differs, the difference is marke
 | `squad_combat` | `…, count` | udt 6 | in-combat count |
 | `squad_tally` | `…, tally[]` | udt 6, B image `+0x20` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | the bodies lost per cell since the squad's generation began; `squad_alive` is then what was asked for less these |
 | `squad_lost` | `…, count` | udt 6, B image `+0x20`, of the squads of a public area's running event | `count_lost()`: how many are gone since the squad was placed |
+| `public_event` | `name` | a public event of a public area is due (`event_times.rs`) | `<player_objective>.is_due()`: true once, on the objective of the event whose rows' names begin with `name` (`pf_event_patrol[1]`); the script begins it |
 | `event_incident` | `…` (the event's objective)`, name_hash, count` | an incident of a public event's own (1412 `vex_block_sacrifice`) while it is on | `<player_objective>.count_incident(name)`: how often it was said since the area's run began |
 | `squad_at_area` | `…, count` | udt 6, B image `+0xC` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | `count_at_firing_area()`: how many stand at the firing area of the squad's task |
 | `squad_engaged` | `…, engaged` | udt 6, B image `+0x1A` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | `is_engaged()`: a member has seen somebody |
@@ -175,7 +176,7 @@ encounters (`enc_*`) are separate bundles, and only content lists which ones an 
 | `rows_cleared` | `items[]` | those rows back to fresh/default (hard wipe) |
 | `phase` | `index`, `name` (the phase row), `name_hash`, `decl` (the mission class), `slice`, `slice_hash` | the lifetime's mission fields (index, phase hash, bubble, resolved from content by `slice_hash`); the GAS state for that region; teleport if the slice changed |
 | `activity_flag` | `hash`, `active`, `player?` | the player rows' flags; `player`: that player's only |
-| `announce` | `name_hash`, `player?` | the host says the incident itself, to everybody: a line in the feed, an effect that waits for it (`<incident_listener>.announce(name[, player])`) |
+| `announce` | `name_hash`, `player?` | the host says the incident itself, to everybody: a line in the feed, an effect that waits for it (`<incident_listener>.announce(name[, player])`; a public area's goes to every member who is in it, and without a player alone) |
 | `event` | `bundle`, `event_id`, `state` (`started`, `stopped` or `refused`), `reason?` | the answer to `event_start` / `event_stop`; `refused` when the activity loads no such bundle |
 | `activity_complete` | `id` (965), `name: "activity_complete"`, `name_hash` (`0x42660690`) | send host incident 965 (udt 18): the host sends the completion envelope (965 → 3235 → 2937 → 2009 → 614) with its `0x80800595` body, decoded in #318 (`d1-activity-host/src/completion.rs`) |
 | `ended` | none; sent once | stop ticking; BAP completion through d1-responder |
@@ -202,6 +203,7 @@ BullShcript's scheduler is left as it is.
 | `kind` | Field | From | Meaning |
 |---|---|---|---|
 | `squad` | `roster[]` | `D1_AH_SCRIPTS_SQUAD_CELLS` | the squad's bodies per cell, split as the content has them. BullShcript gives the split only for a squad whose script names its counts, and the sum alone (`bodies`) for every other one |
+| `squad` | `bodies` | – (a public area's run) | after `place(n)`: n of them, not as many as the content's roster has kinds |
 | `squad`, `actor` | `spawnMode` | `D1_AH_SCRIPTS_CARRIERS` | how the squad, and a named member of it, comes: 3 while a carrier has it (`drop_squad()`), 2 once it let go and after a `respawn()`; absent: placed. The host writes it with `D1_AH_SCRIPTS_SQUAD_GENERATION` |
 | `object` | `capturable` | a public area's run | a zone to capture: `{icon, locked, lockStamp, resetStamp}` (`<capturable>.lock()`, `unlock()`, `reset()`); the client takes the lock and the reset only when their count goes up |
 | `playerObjective` | `progressItem` | a public area's run | the object whose own count the objective shows (`progress_bind()`): of a zone to capture the HUD has the bar and how many players hold it |

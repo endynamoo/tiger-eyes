@@ -31,11 +31,11 @@ On Windows it builds with MinGW-w64 (`build-win.ps1`) and plays story missions o
 `libssl-3.dll` and `libcrypto-3.dll`); it takes the emulator's `-p PATCH -g eboot.bin` command line and logs to `user/log/shad_log.txt`.
 The Linux launcher (`linux/d1-launcher.py`) has the same toggle when the source has this `native/` folder: Settings >
 "Run without the emulator (experimental)" (`D1_LAUNCHER_NATIVE=1`). The Linux release zip brings `d1native` ready-built (glibc 2.35 or
-newer), so it needs no compiler or system headers. From a source checkout, Play on Our servers and the Test server builds d1native
+newer), so it needs no compiler or system headers. From a source checkout, Play builds d1native
 (`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/ProjectTiger/data/d1native-build.log`)
 and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
 `tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
-This PC always uses the emulator. `native/Play-Native.sh` is the separate native launcher.
+It works on Our servers, the Test server and This PC. `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
@@ -360,6 +360,10 @@ checkout takes `../mods`). The files there are not checked for changes. Switches
 `mods.json` in the game's user folder, beside `settings.ini`, so updates keep them. `D1_MODS_SERVER` is the
 server's name, for mods that only run on some. Only a build made with `-DD1MOD_DEV` (the tests) also takes
 `D1_MODS_DIR` and `D1_MODS_STATE`.
+
+Two things of the game itself reach a mod through `src/d1abilities.c`: your own element (from the subclass you wear, read
+only) and the colour of your own grenade and melee boxes, which is the game's again when the mod is off. Nothing on
+disk or in the game's code changes. The log has a `[mods]` line when the element changes.
 
 Chat needs a shadNet sign-in (below) to a server that passes messages on. It stays shut on the title and
 loading screens. The game log has `[mods]` lines for what runs and where the player is.

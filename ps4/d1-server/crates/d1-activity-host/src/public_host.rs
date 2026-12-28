@@ -527,6 +527,10 @@ struct AmbientRuns {
     messages: Vec<(u64, [u8; 8], Vec<u8>)>,
 }
 
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 /// Who routes the instances' chests and material nodes ([`crate::script_bridge::PublicRowLinks`]).
 const LOOT_OWNER: usize = usize::MAX;
 
@@ -1587,7 +1591,8 @@ impl PublicHost {
         on
     }
 
-    /// The area's event ended: everybody who took part and is still here is told and paid. Its messages go to their members.
+    /// The area's event ended: everybody who took part and is still here is told and paid. Its messages go to their members, and a line
+    /// the scripts have the host say to everybody who is here.
     fn event_tick(&self, run: &mut ScriptBridge) {
         let over = run.take_event_over();
         if let Some(result) = over {
@@ -1603,6 +1608,14 @@ impl PublicHost {
         while let Some((player, image)) = run.take_event_message() {
             if let Ok(mut runs) = self.ambient_runs.lock() {
                 runs.messages.push((self.host_id, player, image));
+            }
+        }
+        while let Some(image) = run.take_incident() {
+            // The registry's lock is let go before the ambient map's is taken.
+            let here: Vec<_> = self.registry.lock().ok().and_then(|r| r.get(self.host_id).map(|i| i.members().filter_map(|m| crate::row_encoders::player_key_of_identity(&m.character.identity)).collect())).unwrap_or_default();
+            tracing::info!("⭐ public instance {:#018x}: a line of its scripts goes to {} player(s)", self.host_id, here.len());
+            if let Ok(mut runs) = self.ambient_runs.lock() {
+                runs.messages.extend(here.into_iter().map(|p| (self.host_id, p, image.clone())));
             }
         }
     }
@@ -1707,6 +1720,7 @@ impl PublicHost {
                     Ok(mut b) => {
                         self.expire_orphans(&mut b, now);
                         let _ = b.sensor_due(now);
+                        b.begin_event(now, unix_seconds());
                         self.event_tick(&mut b);
                         b.ambient_alive()
                     }
@@ -1871,7 +1885,7 @@ impl PublicHost {
                     self.claim_membership(host_id);
                     let joined = self.registry.lock().ok().map(|mut r| {
                         crate::public_registry::sync_with_responder(&mut r);
-                        let j = r.attach(host_id, key, self.identity.clone(), now);
+                        let j = self.arrive(&mut r, host_id, key, now);
                         crate::public_registry::sync_with_responder(&mut r);
                         j
                     });
@@ -1994,7 +2008,7 @@ impl PublicHost {
         self.claim_membership(host_id);
         let joined = self.registry.lock().ok().map(|mut r| {
             crate::public_registry::sync_with_responder(&mut r);
-            let j = r.attach(host_id, key, self.identity.clone(), now);
+            let j = self.arrive(&mut r, host_id, key, now);
             crate::public_registry::sync_with_responder(&mut r);
             j
         });
@@ -2123,6 +2137,16 @@ impl PublicHost {
             return Some(frame);
         }
         None
+    }
+
+    /// This connection's player is at `key`. With `D1_AH_PUBLIC_AMBIENT` on every connection's end is told to the registry
+    /// ([`Self::leave_registry`]), so he stays in the area he came from until his game lets go of it.
+    fn arrive(&self, registry: &mut PublicRegistry, host_id: u64, key: InstanceKey, now: Instant) -> JoinKind {
+        if self.ambient.is_some() {
+            registry.attach_beside(host_id, key, self.identity.clone(), now)
+        } else {
+            registry.attach(host_id, key, self.identity.clone(), now)
+        }
     }
 
     /// This connection leaves the registry. With `D1_AH_PUBLIC_AMBIENT` on, the instance's ambient run
@@ -2843,6 +2867,39 @@ mod tests {
     }
 
     #[test]
+    fn everybody_in_the_area_is_told_a_line_of_its_scripts() {
+        use crate::script_bridge::ambient_test_support as t;
+        let (template, log, _, _) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0BC1;
+        let (mut a, mut b, mut c, mut next) = (template.clone(), template.clone(), template.clone(), template);
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BC2, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0BC3, 2, host, 1);
+        let start = Instant::now();
+        (0..8).for_each(|i| a.tick(start + Duration::from_secs(i)));
+        let run = a.ambient_runs.lock().unwrap().runs[&host].clone();
+        t::announce(&mut run.lock().unwrap(), 0x1000_0000 + 1674, start);
+        a.tick(start + Duration::from_secs(9)); // whoever's connection ticks first
+        let line = a.take_event_message().expect("a line");
+        assert_eq!(u32::from_le_bytes(line[4..8].try_into().unwrap()), 1674);
+        // The game shows it to whoever is with the host that says it.
+        assert_eq!(crate::state::incident_sender(&line), Some(host.to_be_bytes()));
+        assert_eq!((b.take_event_message(), a.take_event_message(), b.take_event_message()), (Some(line), None, None), "once each");
+        assert!(!a.routed.takes_part && !run.lock().unwrap().event_is_announced(), "nobody takes part in anything");
+        // Who comes later was not there when it was said.
+        enter(&mut c, &log, 0xD1A0_0000_0000_0BC4, 3, host, 2);
+        assert_eq!(c.take_event_message(), None);
+        // A game opens the next area's instance while its player is still here (Mars, the Barrens): he is told all the same. Who
+        // has left is not.
+        enter(&mut next, &log, 0xD1A0_0000_0000_0BC2, 1, host + 0x100, 0);
+        b.on_leave(start);
+        t::announce(&mut run.lock().unwrap(), 0x1000_0000 + 1674, start);
+        c.tick(start + Duration::from_secs(10));
+        assert!(a.take_event_message().is_some() && c.take_event_message().is_some());
+        assert_eq!((b.take_event_message(), next.take_event_message()), (None, None));
+        assert!(a.ambient_runs.lock().unwrap().messages.is_empty());
+    }
+
+    #[test]
     fn a_public_event_shows_its_time_at_the_marker_until_the_player_takes_part() {
         use crate::open_world::EventTier;
         use crate::script_bridge::ambient_test_support as t;
@@ -2963,6 +3020,24 @@ mod tests {
         c.tick(Instant::now());
         assert_eq!(sidecar.lock().unwrap().launches, 2, "started again");
         assert_eq!(c.ambient_started(), Some(false));
+    }
+
+    #[test]
+    fn the_areas_scripts_run_on_for_a_player_whose_game_has_the_next_area_open() {
+        let (template, log, _bridge, _sidecar) = ambient_template(true);
+        let (here, next) = (0xD1A0_0000_0000_0B41, 0xD1A0_0000_0000_0B42);
+        let (mut a, mut b, mut a_next) = (template.clone(), template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B43, 1, here, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0B44, 2, here, 1);
+        enter(&mut a_next, &log, 0xD1A0_0000_0000_0B43, 1, next, 0);
+        b.on_leave(Instant::now());
+        let running = |h| template.ambient_runs.lock().unwrap().runs.contains_key(&h);
+        assert_eq!((running(here), running(next)), (true, true), "he is still here");
+        a.on_leave(Instant::now());
+        assert_eq!((running(here), running(next)), (false, true), "he went over");
+        a_next.on_leave(Instant::now());
+        assert!(!running(next));
+        assert!(template.registry().lock().unwrap().instances().all(|i| i.player_count() == 0));
     }
 
     #[test]
@@ -3149,7 +3224,6 @@ mod tests {
         let (mut a, mut other, mut z, mut moved) = (template.clone(), template.clone(), template.clone(), template.clone());
         enter(&mut a, &log, 0xD1A0_0000_0000_0BE3, 1, first, 0);
         enter(&mut other, &log, 0xD1A0_0000_0000_0BE4, 2, first, 1);
-        // The second instance exists already, so attaching to it does not leave the first.
         enter(&mut z, &log, 0xD1A0_0000_0000_0BE5, 3, second, 0);
         enter(&mut moved, &log, 0xD1A0_0000_0000_0BE3, 1, second, 1);
         a.on_leave(Instant::now());

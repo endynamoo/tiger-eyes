@@ -757,6 +757,17 @@ class PlayerObjective(Row):
     def m_timer_is_complete(self, *_):
         return self.left() == 0
 
+    def m_is_due(self, *_):
+        """The host wants this event to begin (public_event): true once for each time it says so."""
+        due = self.rt.event_due is not None and self.name.startswith(self.rt.event_due + '.')
+        if due:
+            self.rt.event_due = None
+        return due
+
+    def m_announce(self, name=None, *_):
+        """The host says an incident of the game's own to everybody who is here, by its name or that one's hash: one of the game's lines."""
+        self.rt.g_announce_incident(int(name, 16) if str(name).lower().startswith('0x') else fnv1(str(name)))
+
     def m_count_incident(self, name=None, *_):
         """How often the game has said that incident while an event of the area was on, in all."""
         return self.said.get(fnv1(str(name)), 0)
