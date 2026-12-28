@@ -372,6 +372,15 @@ void d1_vr_projection(u32 tag, float fov, const float m[16]) {
                          2 * atanf(half[0]) / k_deg, 2 * atanf(half[1]) / k_deg, fov);
 }
 
+int d1_vr_edges(u32 tag, float tan[4]) {
+    pthread_mutex_lock(&g_m);
+    const Pair* p = pair_of(tag);
+    int ok = p && p->tan[d1_vr_eye(tag)][1] > p->tan[d1_vr_eye(tag)][0];
+    if (ok) memcpy(tan, p->tan[d1_vr_eye(tag)], sizeof p->tan[0]);
+    pthread_mutex_unlock(&g_m);
+    return ok;
+}
+
 int d1_vr_drawn(u32 pair, D1VrPose eye[2], float tan[2][4], u64* ns) {
     pthread_mutex_lock(&g_m);
     const Pair* p = &V.pair[pair % PAIRS];
