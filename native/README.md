@@ -437,7 +437,7 @@ For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` 
 `tools/vr_gun_test.c`, `tools/vr_carry_test.c`, `tools/vr_icons_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
-- `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
+- `D1_VR=1`: the window's picture on a large screen. The game does not change.
 - `D1_VR=2`: stereo and head tracking in first person. The game draws the left and the right eye in turn, from one head pose
   and at one instant (its clock is held between the two), and the headset only gets whole pairs. The aim follows the head,
   the stick turns the body, and the weapon stands at its real depth. Menus, cutscenes, the third-person camera and the F10
@@ -457,6 +457,8 @@ What to know:
 - It needs the OpenXR loader: `openxr_loader.dll` beside `d1native.exe`, or `libopenxr_loader.so.1` on Linux.
 - The build needs the OpenXR headers (`openxr/openxr.h`): `build-win.ps1 -OpenXrInclude <folder>` or `$env:OPENXR_INCLUDE`
   on Windows, the system's OpenXR development package on Linux. A build without them has no VR and says so.
+- The screen of menus and films is bent round the player and comes along when they turn away (`D1_VR_CURVE`, `D1_VR_FOLLOW`). It comes up
+  before them, wherever they face by then. **Not yet tried in a headset.**
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
 - In stereo there is no zoom when aiming, and the HUD is at the picture's edges and far away.
@@ -555,7 +557,9 @@ What these say is read when the game starts: a change takes a restart (but for w
 | `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
 | `D1_VR_ICONS` | auto | the buttons in the game's prompts: `auto`, `touch`, `index`, or `game` for the DualShock 4's. F10 changes it while the game runs |
-| `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
+| `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the screen of menus and films, metres (0.5 to 20) |
+| `D1_VR_CURVE` | 1 | that screen is bent round the player, as wide to the eye as the flat one: all of it is equally far away. 0: flat. It is flat as well where the headset's program can't do it (`XR_KHR_composition_layer_cylinder`); the log says so |
+| `D1_VR_FOLLOW` | 1 | the screen comes round when you have faced more than 30 degrees away from it for half a second (on a wide one: past its edge), or walked 75 cm. 0: it stays until you recentre |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
 | `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
 | `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky. With `D1_VR=3` it is always that far |
@@ -701,6 +705,7 @@ Not yet tested in the game, or between two PCs.
 - `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
 - `src/d1carry.c`: what the hands do with weapons in VR: two hands, holsters, magazines, sights; the logic alone. `src/d1carry_game.c`: the
   weapon as the game has it, and what is asked of the game. `src/d1vrcarry.c`: both between the controllers and the picture
+- `src/d1vrscreen.h`: how the headset's screen comes along with the player
 - `src/d1vr.c`: head tracking and stereo (`D1_VR=2`, `3`): the eyes' cameras, the held clock, the aim. `src/d1vrroom.h`: even turning,
   moving about in the room, the blink. `src/d1vrfx.c`: the game's picture effects and camera shake, left out in stereo
 - `src/eyes.h`: both eyes from one drawn frame (`D1_VR=3`): finds the matrices to and from the picture in the game's constants

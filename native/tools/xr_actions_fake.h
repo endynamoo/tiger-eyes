@@ -19,7 +19,7 @@
 #define FAKE_SIMPLE "/interaction_profiles/khr/simple_controller"
 
 static struct {
-    int has_plus, no_actions, refuse_all;  // what the runtime is like
+    int has_plus, has_curve, no_actions, refuse_all;  // what the runtime is like
     const char* refuse;                    // a profile it doesn't take
     const char* holds;                     // the controllers in the hands; NULL: asleep
     int off[2];                            // one of them asleep
@@ -229,12 +229,13 @@ static XrResult XRAPI_CALL k_xrStopHapticFeedback(XrSession s, const XrHapticAct
 }
 static XrResult XRAPI_CALL k_xrEnumerateInstanceExtensionProperties(const char* layer, uint32_t cap, uint32_t* n, XrExtensionProperties* p) {
     assert(!layer);
-    u32 have = 1 + (u32)K.has_plus;
+    u32 have = 1 + (u32)K.has_plus + (u32)K.has_curve;
     *n = have;
     if (!cap) return XR_SUCCESS;
     assert(cap >= have && p[0].type == XR_TYPE_EXTENSION_PROPERTIES);
     snprintf(p[0].extensionName, sizeof p[0].extensionName, "XR_KHR_vulkan_enable2");
-    if (K.has_plus) snprintf(p[1].extensionName, sizeof p[1].extensionName, "XR_META_touch_controller_plus");
+    if (K.has_curve) snprintf(p[1].extensionName, sizeof p[1].extensionName, "XR_KHR_composition_layer_cylinder");
+    if (K.has_plus) snprintf(p[have - 1].extensionName, sizeof p[1].extensionName, "XR_META_touch_controller_plus");
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL fake_actions(XrInstance i, const char* name, PFN_xrVoidFunction* out) {  // xrGetInstanceProcAddr's part
