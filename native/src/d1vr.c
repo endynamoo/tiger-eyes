@@ -720,6 +720,43 @@ int d1_vr_cams(EyeCams* out, int max) {
     return n;
 }
 
+// The hands are asked for here and not when the view was made: a moment later, but for the same time of showing.
+int d1_vr_body(u32 tag, D1VrBody* out) {
+    if (!d1_vr_on() || !tag) return 0;
+    D1VrHandSource s = atomic_load(&g_hands);
+    D1VrHands h;
+    int have = s && s(&h);
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&g_m);
+    const Pair* p = pair_of(tag);
+    if (p) {
+        D1VrPose mid;
+        middle(&p->head, &mid);
+        out->base = p->base;
+        out->scale = knob(SCALE);
+        face(mid.q, p->base, out->ahead, out->up);
+        for (int i = 0; i < 3; i++) out->eye[i] = p->game.pos[i] + out->scale * p->lean[i];
+        out->armed = p->armed;
+        out->gun = have ? h.gun : 1;
+        for (int n = 0; have && n < 2; n++) {
+            float d[3], v[3];
+            const float* q = h.hand[n].shown.q;
+            int known = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] > 0.5f;  // (without the weapon logic nobody fills this in)
+            const D1VrPose* at = known ? &h.hand[n].shown : &h.hand[n].grip;
+            out->hand[n].placed = h.hand[n].placed;
+            out->hand[n].holds = known ? h.hand[n].holds == D1VR_GUN || h.hand[n].holds == D1VR_GUN_TOO : -1;
+            for (int i = 0; i < 3; i++) d[i] = at->pos[i] - mid.pos[i];
+            to_game(d, p->base, v);
+            for (int i = 0; i < 3; i++) out->hand[n].at[i] = out->eye[i] + out->scale * v[i];
+            face(h.hand[n].aim.q, p->base, out->hand[n].ahead, out->hand[n].up);
+            out->hand[n].squeeze = h.hand[n].squeeze;
+            out->hand[n].trigger = h.hand[n].trigger;
+        }
+    }
+    pthread_mutex_unlock(&g_m);
+    return p != NULL;
+}
+
 // ---- which frame a flip shows ----
 void d1_vr_packet(u64 packet, u32 tag) {
     if (!d1_vr_on()) return;

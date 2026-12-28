@@ -62,6 +62,7 @@
 #endif
 
 #include "d1.h"
+#include "d1body.h"
 #include "d1preview.h"
 #include "d1rules.h"
 #include "d1vr.h"
@@ -2014,6 +2015,7 @@ static void on_view_before(InterpRegs* r) {
     }
     pkt_stash_put(r->rdi, rec, ticks_now, pkt_alpha, &fp);
     d1_vr_packet(r->rdi, tl_vr.tag);
+    d1_body_view(r->rdi, tl_vr.tag, tl_blend.pos);
 }
 
 static void on_getter_after(void) {
@@ -2245,6 +2247,33 @@ static void on_prepare_skin(const InterpRegs* r, int twin) {
         *root = local;
     }
 }
+
+// The player's own body in stereo is posed by d1body.c, each of its two poses when it is as it would have been drawn.
+static void body_bones(const InterpRegs* r, int twin) {
+    u64 rec = r->rdx;
+    if (!d1_body_on() || !r->rdi || !d1_mem_valid(r->rdi, 0x6C) || !rec || !d1_mem_valid(rec, twin ? 0x50 : 0x80)) return;
+    u64 pkt = *(const u64*)(r->rbp - 0x70);
+    if (!d1_body_mine(pkt, r->rdi, rec)) return;
+    if (twin) { d1_body_first(pkt, rec); return; }
+    u64 first = *(const u64*)(rec + 0x70), nodes = first && d1_mem_valid(first, 0x50) ? *(const u64*)(first + 0x20) : 0;
+    u32 seq;
+    FpFrame fp;
+    Xform root;
+    int have = nodes && d1_mem_valid(nodes, *(const u32*)(rec + 0x18) * sizeof(Xform)) && packet_serial(pkt, &seq);
+    if (have) {
+        const PktStash* s = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+        memcpy(&fp, s->fp_bits, sizeof fp);
+        have = dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] != 0.0f;
+    }
+    if (have) {  // as on_prepare_skin will have it in a moment
+        root = *(const Xform*)(first + 0x30);
+        rotate_root(fp.inv_live, &root);
+        rotate_root(fp.view, &root);
+        for (int i = 0; i < 3; i++) root.ps[i] += fp.shift[i];
+    }
+    d1_body_third(pkt, r->rdi, rec, have ? (const BodyXf*)&root : NULL, (const BodyXf*)nodes);
+}
+_Static_assert(sizeof(Xform) == sizeof(BodyXf) && offsetof(Xform, ps) == offsetof(BodyXf, p), "one kind of bone");
 
 typedef struct {
     u8 lock;
@@ -2524,9 +2553,9 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_TIME_BEFORE:      tl_time_block = r->rdi; return 0;
     case H_TIME_AFTER:       on_time_after(); return 0;
     case H_POSE_OWNER:       on_pose_owner(r); return 0;
-    case H_PREP_SKIN_BEFORE: on_prepare_skin(r, 0); return 0;
+    case H_PREP_SKIN_BEFORE: on_prepare_skin(r, 0); body_bones(r, 0); return 0;
     case H_PREP_SKIN_AFTER:  return 0;
-    case H_PREP_TWIN_BEFORE: on_prepare_skin(r, 1); return 0;
+    case H_PREP_TWIN_BEFORE: on_prepare_skin(r, 1); body_bones(r, 1); return 0;
     case H_PREP_TWIN_AFTER:  return 0;
     case H_RIGID_BEFORE:     tl_rigid_handle = (u32)r->rsi; tl_rigid_active = 1; return 0;
     case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;

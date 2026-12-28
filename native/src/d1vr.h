@@ -108,6 +108,17 @@ int d1_vr_mark(const D1VrPose* aim, const D1VrHead* head, D1VrPose* at, float* s
 int d1_vr_gun_part(u32 slot, u32 nodes, const float root[3], const float bone[3], const float ahead[3]);
 float d1_vr_game_pitch(void);
 
+// The player in a frame's world, for the body under the headset (d1body.c). Game axes and units, places in the world.
+typedef struct {
+    float base, scale;                  // the body's yaw (the head's own turning is not in it); game units in a metre
+    float eye[3], ahead[3], up[3];      // the middle of the head
+    int gun, armed;                     // the hand that has the gun, and whether the first-person model lies in it
+    // left, right. at: where the hand is to be seen, on the gun or with the magazine it holds; ahead, up: where the controller points.
+    // holds: 1 the gun, 0 not; -1: nobody knows (D1_VR_CARRY=0)
+    struct { int placed, holds; float at[3], ahead[3], up[3], squeeze, trigger; } hand[2];
+} D1VrBody;
+int d1_vr_body(u32 tag, D1VrBody* out);  // the frame with this tag. 0: not a stereo frame, or too old
+
 static inline int d1_vr_eye(u32 tag) { return (int)(tag & 1u); }       // 0 left, 1 right
 static inline u32 d1_vr_pair(u32 tag) { return tag >> 1; }             // from 1
 // The poses and each picture's edges (tangents, as in D1VrHead) a pair was drawn with, and when its head pose was taken

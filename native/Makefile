@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1xrinput.c src/d1vr.c src/d1vrfx.c src/d1hud.c src/d1vrgun.c src/d1carry.c src/d1carry_game.c src/d1vrcarry.c src/d1auto.c
+SRCS += src/d1interp.c src/d1mods.c src/d1discord.c src/d1xr.c src/d1xrinput.c src/d1vr.c src/d1vrfx.c src/d1hud.c src/d1vrgun.c src/d1body.c src/d1bodyik.c src/d1carry.c src/d1carry_game.c src/d1vrcarry.c src/d1auto.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -66,9 +66,9 @@ build/win_compat_test: tools/win_compat_test.c src/guest_fmt.h src/guest_time.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $<
 
-build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c src/d1tele.c src/trampoline.h src/d1rules.h src/d1.h
+build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c src/d1tele.c src/d1body.c src/d1bodyik.c src/trampoline.h src/d1rules.h src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1tele.c src/d1vr.c -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1tele.c src/d1vr.c src/d1body.c src/d1bodyik.c -pthread -lm
 
 build/event_queue_test: tools/event_queue_test.c src/hle_kernel.c src/d1.h
 	@mkdir -p build
@@ -110,9 +110,9 @@ build/input_latency_test: tools/input_latency_test.c src/d1mouse.c
 build/interp_test: tools/interp_test.c
 build/audio_port_lifetime_test: tools/audio_port_lifetime_test.c src/hle_av.c
 build/interp_test build/input_latency_test build/audio_port_lifetime_test build/wx_trampoline_test build/controls_replay_test build/mouse_device_test: src/d1vr.c src/d1vr.h src/d1vrroom.h
-build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/trampoline.h src/d1.h src/d1preview.h src/input_timing.h src/settings.h src/ui.h
+build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/d1body.c src/d1bodyik.c src/d1body.h src/d1bodyik.h src/trampoline.h src/d1.h src/d1preview.h src/input_timing.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c src/d1vr.c -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c src/d1vr.c src/d1body.c src/d1bodyik.c -pthread -lm
 
 build/preview_test: tools/preview_test.c src/d1preview.h
 	@mkdir -p build
@@ -358,13 +358,14 @@ build/check/win_compat_test.exe: CHECK_EXTRA := -fno-asynchronous-unwind-tables
 build/check/udp_reset_test.exe: CHECK_SOURCES := src/win_net.c
 build/check/udp_reset_test.exe: src/win_net.c src/win32/netcompat.h
 build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
-VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_carry_test vr_warp_test vr_effects_test vr_follow_test hud_test auto_test))
+VR_TESTS := $(addprefix build/check/,$(addsuffix $(CHECK_SUFFIX),xr_screen_test xr_input_test vr_stereo_test vr_gun_test vr_carry_test vr_warp_test vr_effects_test vr_follow_test hud_test body_test auto_test))
 build/check/auto_test$(CHECK_SUFFIX): src/d1auto.c src/d1auto.h
 $(VR_TESTS): src/d1vrcarry.c src/d1vrcarry.h src/d1carry.c src/d1carry.h src/ui.h src/d1vrgun.c src/d1vrgun.h src/d1xr.c src/d1xr.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1vrpad.h src/d1vrroom.h src/d1vrscreen.h src/eyes.h src/vk_int.h src/d1.h
 build/check/vr_warp_test$(CHECK_SUFFIX): src/d1interp.c src/d1mouse.c
 build/check/vr_effects_test$(CHECK_SUFFIX): src/d1vrfx.c
 build/check/hud_test$(CHECK_SUFFIX): src/d1hud.c src/ui.h
-HOOK_TESTS := build/check/vr_effects_test$(CHECK_SUFFIX) build/check/hud_test$(CHECK_SUFFIX)
+build/check/body_test$(CHECK_SUFFIX) build/check/body_ik_test$(CHECK_SUFFIX): src/d1body.c src/d1body.h src/d1bodyik.c src/d1bodyik.h tools/body_made_up.h
+HOOK_TESTS := build/check/vr_effects_test$(CHECK_SUFFIX) build/check/hud_test$(CHECK_SUFFIX) build/check/body_test$(CHECK_SUFFIX)
 $(HOOK_TESTS): tools/game_code.h src/detour.c src/trampoline.h
 build/check/eyes_test$(CHECK_SUFFIX): src/eyes.h
 # The renderer with a device of its own: it says SKIP where there is none that can draw two views at once.
