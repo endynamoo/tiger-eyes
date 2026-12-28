@@ -461,7 +461,11 @@ What to know:
   before them, wherever they face by then. **Not yet tried in a headset.**
 - The flat screen shows what the window shows, F10 included, at the window's size; a minimised window stops the picture. In stereo
   the window keeps the left eye (`D1_VR_WINDOW`).
-- In stereo there is no zoom when aiming, and the HUD is at the picture's edges and far away.
+- In stereo the instruments and messages (radar, ammunition, health, super, objectives, prompts) hang before the player on a panel of
+  their own, bent like the screen and coming along the same way, and a little down, where eyes rest. Names, way points, the direction of
+  damage and the crosshair belong to the world and stay in the eyes' pictures. With the gun in the hand the crosshair is left out: it
+  shows where the head points. **Not yet tried in a headset.** The PC's window shows the eye's picture, without the panel.
+- In stereo there is no zoom when aiming.
   Without a controller, aiming down sights brings the weapon in front of one eye (`D1_VR_SIGHT_EYE`); the slower walk and the steadier shots are the game's.
 - Stereo frames are drawn without what the game does to a finished picture and to its camera: depth of field, motion blur, dark corners,
   colour fringes, film grain, camera shake and bob. The flat screen keeps them. `D1_VR_KEEP` brings them back by name.
@@ -561,8 +565,10 @@ What these say is read when the game starts: a change takes a restart (but for w
 | `D1_VR_CURVE` | 1 | that screen is bent round the player, as wide to the eye as the flat one: all of it is equally far away. 0: flat. It is flat as well where the headset's program can't do it (`XR_KHR_composition_layer_cylinder`); the log says so |
 | `D1_VR_FOLLOW` | 1 | the screen comes round when you have faced more than 30 degrees away from it for half a second (on a wide one: past its edge), or walked 75 cm. 0: it stays until you recentre |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
-| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
-| `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky. With `D1_VR=3` it is always that far |
+| `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1): the default is a panel 60 degrees wide. 0 for none |
+| `D1_VR_HUD_DISTANCE` | 1.4 | how far away the panel is, metres (0.5 to 100) |
+| `D1_VR_HUD_LAYER` | 1 | 0: no panel, all of the interface is in the eyes' pictures, around their middle and as far away as the sky |
+| `D1_VR_CROSSHAIR` | 0 | 1: the game's crosshair is there with the gun in the hand, too |
 | `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_SNAP` | 0 | 0: smooth turning. 15 to 90: each push of the turning stick turns by so many degrees at once |
 | `D1_VR_AIM` | hand | `hand`: with a controller the gun is aimed by the hand. `head`: always by the head |
@@ -700,7 +706,7 @@ Not yet tested in the game, or between two PCs.
 - `src/shadnet.c`: the shadNet client (sign-in, web API token, notifications)
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
 - `src/d1auto.c`: runs that play themselves from a script (`D1_AUTO`), or step by step (`D1_AUTO_LIVE`)
-- `src/d1hud.c`: the game's interface in a picture that isn't 16:9, its size and distance in stereo
+- `src/d1hud.c`: the game's interface in a picture that isn't 16:9, and its panel in stereo. `src/d1hudparts.h`: which parts go there
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
 - `src/d1vrgun.c`: aiming with the gun in the hand: what the game keeps as its aim, and how the hand gets into it
 - `src/d1carry.c`: what the hands do with weapons in VR: two hands, holsters, magazines, sights; the logic alone. `src/d1carry_game.c`: the

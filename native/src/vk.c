@@ -1479,6 +1479,20 @@ static struct {
     u64 frames;
 } fsr;
 
+// a compute shader with the bindings and constants of src/fsr.c
+static int compute_make(uint32_t* (*shader)(size_t*), VkPipeline* out) {
+    size_t nw;
+    uint32_t* code = shader(&nw);
+    VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, nw * 4, code};
+    VkShaderModule sm;
+    VkResult r = vkCreateShaderModule(vk.dev, &smi, NULL, &sm);
+    free(code);
+    if (r) return 0;
+    VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
+                                       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main", NULL},
+                                       fsr.pl, VK_NULL_HANDLE, 0};
+    return !vkCreateComputePipelines(vk.dev, VK_NULL_HANDLE, 1, &cpi, NULL, out);
+}
 static int fsr_init(void) {
     if (fsr.state) return fsr.state > 0;
     fsr.state = -1;
@@ -1492,19 +1506,8 @@ static int fsr_init(void) {
     if (vkCreatePipelineLayout(vk.dev, &pli, NULL, &fsr.pl)) return 0;
     VkPipeline* pipes[] = {&fsr.easu, &fsr.rcas, &fsr.gamma};
     uint32_t* (*shaders[])(size_t*) = {fsr_easu_spirv, fsr_rcas_spirv, display_gamma_spirv};
-    for (int i = 0; i < 3; i++) {
-        size_t nw;
-        uint32_t* code = shaders[i](&nw);
-        VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, nw * 4, code};
-        VkShaderModule sm;
-        VkResult r = vkCreateShaderModule(vk.dev, &smi, NULL, &sm);
-        free(code);
-        if (r) return 0;
-        VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
-                                           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main", NULL},
-                                           fsr.pl, VK_NULL_HANDLE, 0};
-        if (vkCreateComputePipelines(vk.dev, VK_NULL_HANDLE, 1, &cpi, NULL, pipes[i])) return 0;
-    }
+    for (int i = 0; i < 3; i++)
+        if (!compute_make(shaders[i], pipes[i])) return 0;
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 4, 2, ps};
     if (vkCreateDescriptorPool(vk.dev, &dpi, NULL, &fsr.dp)) return 0;
@@ -1515,6 +1518,21 @@ static int fsr_init(void) {
     d1_log("[vk] FSR 1 ready: used when the window is larger than the game's picture (F10 > Video, or D1_FSR=0)");
     return 1;
 }
+static int work_image(u32 w, u32 h, VkImage* img, VkDeviceMemory* mem, VkImageView* view) {
+    VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, {w, h, 1}, 1, 1,
+                            VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
+                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL,
+                            VK_IMAGE_LAYOUT_UNDEFINED};
+    if (vkCreateImage(vk.dev, &ii, NULL, img)) return -1;
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(vk.dev, *img, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    if (vkAllocateMemory(vk.dev, &ai, NULL, mem)) return -1;
+    vkBindImageMemory(vk.dev, *img, *mem, 0);
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, *img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, {0},
+                                {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    return vkCreateImageView(vk.dev, &vi, NULL, view) ? -1 : 0;
+}
 // the two working images at the output size
 static int fsr_images(u32 w, u32 h) {
     if (fsr.img[0] && fsr.w == w && fsr.h == h) return 0;
@@ -1523,21 +1541,8 @@ static int fsr_images(u32 w, u32 h) {
         for (int i = 0; i < 2; i++) { vkDestroyImageView(vk.dev, fsr.view[i], NULL); vkDestroyImage(vk.dev, fsr.img[i], NULL); vkFreeMemory(vk.dev, fsr.mem[i], NULL); }
         fsr.img[0] = fsr.img[1] = VK_NULL_HANDLE;
     }
-    for (int i = 0; i < 2; i++) {
-        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, {w, h, 1}, 1, 1,
-                                VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
-                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL,
-                                VK_IMAGE_LAYOUT_UNDEFINED};
-        if (vkCreateImage(vk.dev, &ii, NULL, &fsr.img[i])) return -1;
-        VkMemoryRequirements mr;
-        vkGetImageMemoryRequirements(vk.dev, fsr.img[i], &mr);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(vk.dev, &ai, NULL, &fsr.mem[i])) return -1;
-        vkBindImageMemory(vk.dev, fsr.img[i], fsr.mem[i], 0);
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, fsr.img[i], VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, {0},
-                                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        if (vkCreateImageView(vk.dev, &vi, NULL, &fsr.view[i])) return -1;
-    }
+    for (int i = 0; i < 2; i++)
+        if (work_image(w, h, &fsr.img[i], &fsr.mem[i], &fsr.view[i])) return -1;
     fsr.w = w;
     fsr.h = h;
     d1_log("[vk] FSR output %ux%u", w, h);
@@ -1596,6 +1601,58 @@ static int gamma_run(VkCommandBuffer cb, int f, VkImageView src, VkImageLayout s
     vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
     barrier(cb, fsr.img[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     return 0;
+}
+
+// The interface's own picture (d1hud.c), as the headset lays it over the world: colours and see-through in light
+static struct {
+    int state;
+    VkPipeline pipe;
+    VkDescriptorPool dp;
+    VkDescriptorSet ds[2];  // [frame]
+    VkImage img;
+    VkDeviceMemory mem;
+    VkImageView view;
+} hud;
+static int hud_init(u32 w, u32 h) {
+    if (hud.state) return hud.state > 0;
+    hud.state = -1;
+    if (!fsr_init() || !compute_make(hud_layer_spirv, &hud.pipe)) return 0;
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+    VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 2, 2, ps};
+    if (vkCreateDescriptorPool(vk.dev, &dpi, NULL, &hud.dp)) return 0;
+    VkDescriptorSetLayout l2[2] = {fsr.dsl, fsr.dsl};
+    VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, hud.dp, 2, l2};
+    if (vkAllocateDescriptorSets(vk.dev, &dai, hud.ds) || work_image(w, h, &hud.img, &hud.mem, &hud.view)) return 0;
+    hud.state = 1;
+    return 1;
+}
+// For the frame with this label, with the draw lock held: into s, left in TRANSFER_SRC_OPTIMAL
+static void hud_record(VkCommandBuffer cb, int f, u32 tag, D1XrPicture* s) {
+    HudPicture p;  // (always of the same size)
+    VkImage src;
+    VkImageView view = VK_NULL_HANDLE;
+    u32 w, h;
+    if (!d1_hud_picture(tag, &p) || d1_draw_display_image(p.addr, &src, &view, &w, &h) || !view || w < p.w || h < p.h) return;
+    if (!hud_init(p.w, p.h)) { d1_hud_no_layer("the graphics card doesn't take the pass for it"); return; }
+    barrier(cb, hud.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, hud.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[2] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, hud.ds[f], 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[0], NULL, NULL},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, hud.ds[f], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[1], NULL, NULL},
+    };
+    vkUpdateDescriptorSets(vk.dev, 2, wr, 0, NULL);
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    float c[12];
+    display_gamma_consts(c, p.w, p.h, 1);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, hud.pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fsr.pl, 0, 1, &hud.ds[f], 0, NULL);
+    vkCmdPushConstants(cb, fsr.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, c);
+    vkCmdDispatch(cb, (p.w + 7) / 8, (p.h + 7) / 8, 1);
+    barrier(cb, hud.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    s->hud = hud.img;
+    s->hud_w = p.w, s->hud_h = p.h;
+    s->hud_width = p.width, s->hud_dist = p.dist;
 }
 
 static int ensure_disp(u32 w, u32 h) {
@@ -2319,6 +2376,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     }
     seen.plain = !mods_drawn && !d1_ui_open();
+    if (seen.tag) hud_record(cb, f, seen.tag, &seen);
     int in_headset = d1_xr_record(cb, &seen);
     shot_record(cb, f, sc);
     barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);

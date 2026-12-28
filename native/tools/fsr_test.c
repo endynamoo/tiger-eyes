@@ -248,10 +248,10 @@ int main(int argc, char** argv) {
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl, 1, &pcr};
     VkPipelineLayout pl;
     CK(vkCreatePipelineLayout(dev, &pli, 0, &pl));
-    VkPipeline pipe[3];
-    const char* names[3] = {"easu", "rcas", "gamma"};
-    uint32_t* (*shaders[3])(size_t*) = {fsr_easu_spirv, fsr_rcas_spirv, display_gamma_spirv};
-    for (int i = 0; i < 3; i++) {
+    VkPipeline pipe[4];
+    const char* names[4] = {"easu", "rcas", "gamma", "hud"};
+    uint32_t* (*shaders[4])(size_t*) = {fsr_easu_spirv, fsr_rcas_spirv, display_gamma_spirv, hud_layer_spirv};
+    for (int i = 0; i < 4; i++) {
         size_t nw;
         uint32_t* code = shaders[i](&nw);
         char path[64];
@@ -408,6 +408,45 @@ int main(int argc, char** argv) {
             bad += errors;
         }
     }
+    // The interface's own picture, laid over the world with light: over black and over white it is what the game shows
+    // there, whatever the colour and however much of it covers (its colours carry that already)
+    srand(1);
+    for (int i = 0; i < OW * OH; i++) {
+        float a = i % 5 ? (float)(rand() % 256) / 255 : (float)(i % 2);
+        for (int c = 0; c < 3; c++) hm[i * 4 + c] = (_Float16)(a * (i % 7 ? (float)(rand() % 256) / 255 : 0));
+        hm[i * 4 + 3] = (_Float16)a;
+    }
+    CK(vkResetCommandPool(dev, cp, 0));
+    CK(vkBeginCommandBuffer(cb, &cbbi));
+    vkCmdCopyBufferToImage(cb, buf, mid.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c1);
+    barrier(cb, mid.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+    display_gamma_consts(cr, OW, OH, 1);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[3]);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds[1], 0, 0);
+    vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, cr);
+    vkCmdDispatch(cb, (OW + 7) / 8, (OH + 7) / 8, 1);
+    barrier(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+    vkCmdCopyImageToBuffer(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c2);
+    CK(vkEndCommandBuffer(cb));
+    CK(vkQueueSubmit(q, 1, &si, 0));
+    CK(vkQueueWaitIdle(q));
+    float over_black = 0, over_white = 0, plain = 0;
+    for (int i = 0; i < OW * OH; i++) {
+        const _Float16 *u = hm + i * 4, *o = ho + i * 4;
+        float shows = 1 - (float)u[3], want = 0, got = 0, raw = 0;
+        for (int c = 0; c < 3; c++) {
+            float x = (float)u[c], w = fminf(1, x + shows);
+#define LIGHT(v) ((v) < 0.04045f ? (v) / 12.92f : powf(((v) + 0.055f) / 1.055f, 2.4f))
+            over_black = fmaxf(over_black, fabsf((float)o[c] - LIGHT(x)));
+            want += LIGHT(w) / 3;
+            got += ((float)o[c] + 1 - (float)o[3]) / 3;
+            raw += (LIGHT(x) + shows) / 3;
+        }
+        over_white = fmaxf(over_white, fabsf(got - want));
+        plain = fmaxf(plain, fabsf(raw - want));
+    }
+    printf("the interface's picture: at most %.4f off in light over black, %.4f over white (its alpha as it was: %.4f)\n", over_black, over_white, plain);
+    bad += !(over_black < 0.002f && over_white < 0.002f && plain > 0.2f);
     (void)argc; (void)argv;
     return maxd < 0.01 && !bad ? 0 : 1;
 }

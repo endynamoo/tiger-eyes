@@ -8,6 +8,7 @@
 uint32_t* fsr_easu_spirv(size_t* nwords);  // caller frees
 uint32_t* fsr_rcas_spirv(size_t* nwords);
 uint32_t* display_gamma_spirv(size_t* nwords);
+uint32_t* hud_layer_spirv(size_t* nwords);  // the interface's own picture, for a headset's layer (display_gamma_consts, gamma 1)
 uint32_t* ui_rect_vs_spirv(size_t* nwords);  // alpha-blended NDC rect overlay VS
 uint32_t* ui_rect_fs_spirv(size_t* nwords);  // alpha-blended NDC rect overlay FS
 uint32_t* ui_image_fs_spirv(size_t* nwords); // the same rect showing premultiplied pixels from a buffer (mods)

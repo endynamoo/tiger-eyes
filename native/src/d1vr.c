@@ -713,6 +713,19 @@ static u32 packet_tag(u64 packet) {  // under g_m
     }
     return 0;
 }
+u32 d1_vr_packet_tag(u64 packet) {
+    if (!d1_vr_on()) return 0;
+    pthread_mutex_lock(&g_m);
+    u32 tag = packet_tag(packet);
+    pthread_mutex_unlock(&g_m);
+    return tag;
+}
+int d1_vr_gun_held(void) {
+    pthread_mutex_lock(&g_m);
+    int held = V.gun.in_hand && vr_now() - V.gun.ns < k_pair_ns;
+    pthread_mutex_unlock(&g_m);
+    return held;
+}
 int d1_vr_packet_stereo(u64 packet) {
     if (!d1_vr_on()) return 0;
     pthread_mutex_lock(&g_m);

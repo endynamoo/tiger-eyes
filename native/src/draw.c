@@ -28,6 +28,8 @@
 #include "tex_stage.h"
 #include "gcn_tile.h"
 #include "d1vr.h"
+#include "d1hudparts.h"
+#include "ui.h"
 #include <stdatomic.h>
 
 #define MAX_TARGETS 512
@@ -4933,6 +4935,10 @@ static int draw_eyes(Target* const* col, Target* dep, const DrawMsg* m) {
     return 1;
 }
 
+// The interface's own picture (d1hud.c). Set once, before the first draw.
+static u64 g_see_from, g_see_to;
+void d1_draw_see_through(u64 from, u64 to) { g_see_from = from; g_see_to = to; }
+
 // Does this draw's viewport cover its target, and is that more than a few pixels?
 static int fills_target(const u32* ctx, Target* const* col) {
     const Target* t = NULL;
@@ -5116,6 +5122,10 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     k.depth = dep ? dep->fmt : VK_FORMAT_UNDEFINED;
     for (int i = 0; i < 8; i++) k.blend[i] = col[i] ? ctx[0x1E0 + i] : 0;
     k.target_mask = tmask;
+    if (g_see_to && col[0] && col[0]->addr >= g_see_from && col[0]->addr < g_see_to) {
+        k.blend[0] = hud_blend(k.blend[0]);
+        if (tmask & 7) k.target_mask |= 8;
+    }
     k.color_control = ctx[0x202] & 0x70;
     if (pm && d1vk_dual_src_blend() && gcn_blend_second(ctx, ps->outputs)) k.color_control |= PIPE_DUAL_SRC;  // as render.c translated it
     k.topo_class = topo_class;

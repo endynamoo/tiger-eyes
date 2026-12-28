@@ -20,6 +20,8 @@
 // headset's thread does. It makes the swapchains, has an image ready for the next picture, and hands over what the present
 // has filled; the present only records a copy.
 //
+// Over the world, in stereo: the game's instruments and messages on a panel of their own (d1hud.c), and a mark where the gun points.
+//
 // The OpenXR loader is opened at run time (openxr_loader.dll, libopenxr_loader.so.1). Without the headers
 // (openxr/openxr.h) this file builds to stubs.
 #include "d1xr.h"
@@ -81,6 +83,13 @@ enum { IMG_NONE, IMG_READY, IMG_FILLED };  // the swapchain image the next pictu
 #define MAX_XR_IMAGES 16
 enum { WIN_LEFT, WIN_FULL, WIN_EYES, WIN_PAIR };  // the left eye, cut to the window's shape; all of it, stretched; whichever eye is drawn; both, side by side
 
+// Something that stands before the player and comes along
+typedef struct {
+    D1VrFollow at;
+    XrTime seen;    // as of when
+    int came;       // for the log
+} Standing;
+
 typedef struct {
     XrSwapchain sc;
     VkImage img[MAX_XR_IMAGES];
@@ -108,10 +117,10 @@ static struct {
     int curve;           // the runtime has cylinder layers, and D1_VR_CURVE isn't 0
     int follow;          // D1_VR_FOLLOW
     int mark_on, hints_on;  // D1_VR_DOT, D1_VR_HINTS
-    // the headset thread's: where the flat screen stands, as of when; and whether the runtime moves the room itself, and when
-    D1VrFollow screen;
-    XrTime screen_at, moved_at;
-    int moved, came;
+    // the headset thread's: where the flat screen and the interface's panel stand; and whether the runtime moves the room itself, and when
+    Standing screen, panel;
+    XrTime moved_at;
+    int moved;
     atomic_int running;  // between xrBeginSession and xrEndSession
     // below: under d1vk_lock()
     int64_t format;      // the swapchains', and the same channel order without the sRGB conversion
@@ -119,6 +128,9 @@ static struct {
     Screen flat, eyes;
     Screen mark;         // a few pixels of a colour for each kind of mark, side by side, filled once
     int marked;          // ... in this present's commands
+    Screen hud;          // the interface's panel
+    int hud_put, hud_next, hud_on; // ... in this present's commands; the pair it records, and the last one submitted, have one
+    float hud_width, hud_dist;
     Screen* pending;     // recorded, not yet submitted
     u32 left;            // the pair whose left eye is in eyes.mid
     float left_tan[4];   // that eye's edges
@@ -450,6 +462,7 @@ static void screen_hand_over(Screen* s) {
     queue_leave(locked);
     if (!xr_ok(r, "xrReleaseSwapchainImage")) return;
     if (!s->shown) d1_log(s == &xr.eyes ? "[xr] the game is in stereo in the headset" : s == &xr.mark ? "[xr] marks can be shown: where the gun points, and what the hands reach for" :
+                          s == &xr.hud ? "[xr] the interface hangs before the player" :
                           "[xr] the game's picture is on the headset's screen");
     s->shown = 1;
 }
@@ -504,6 +517,18 @@ static void fill_mark(VkCommandBuffer cb) {
     xr.marked = 1;
 }
 
+// The interface's panel for this pair. It holds light already, and the headset's image is told so: the blit writes the codes.
+static void to_panel(VkCommandBuffer cb, const D1XrPicture* p) {
+    Screen* s = &xr.hud;
+    if (!p->hud || !screen_ready(s, p->hud_w, p->hud_h)) return;  // (while the headset still reads them all: the last one stays)
+    VkImage out = s->img[s->idx];
+    VkImageBlit bl = {k_layer, {{0, 0, 0}, {(s32)p->hud_w, (s32)p->hud_h, 1}}, k_layer, {{0, 0, 0}, {(s32)s->w, (s32)s->h, 1}}};
+    image_barrier(cb, out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdBlitImage(cb, p->hud, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    xr.hud_put = 1;
+}
+
 static void to_headset(VkCommandBuffer cb, Screen* s) {
     VkImage out = s->img[s->idx];
     mid_to(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -513,6 +538,13 @@ static void to_headset(VkCommandBuffer cb, Screen* s) {
     image_barrier(cb, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);  // what the runtime expects back
     xr.pending = s;
     if (s == &xr.eyes && (xr.mark_on || xr.hints_on) && !xr.mark.shown) fill_mark(cb);
+}
+// ... and what lies over the pair
+static void pair_to_headset(VkCommandBuffer cb, const D1XrPicture* p) {
+    to_headset(cb, &xr.eyes);
+    to_panel(cb, p);
+    xr.hud_next = p->hud != VK_NULL_HANDLE;
+    if (p->hud) xr.hud_width = p->hud_width, xr.hud_dist = p->hud_dist;
 }
 
 static int record_flat(VkCommandBuffer cb, const D1XrPicture* p) {
@@ -560,7 +592,7 @@ static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
         memcpy(xr.left_tan, xr.next.tan[0], sizeof xr.left_tan);
         record_window(cb, p, s);
         if (!screen_ready(s, p->w, p->h)) return 0;
-        to_headset(cb, s);
+        pair_to_headset(cb, p);
         return 1;
     }
     if (!d1_vr_eye(p->tag)) {
@@ -582,13 +614,13 @@ static int record_eye(VkCommandBuffer cb, const D1XrPicture* p) {
         record_window(cb, p, s);
     }
     if (!whole || !d1_vr_drawn(pair, xr.next.eye, xr.next.tan, &xr.next.ns) || !screen_ready(s, p->w, p->h)) return 0;
-    to_headset(cb, s);
+    pair_to_headset(cb, p);
     return 1;
 }
 
 int d1_xr_record(VkCommandBuffer cb, const D1XrPicture* p) {
     xr.pending = NULL;
-    xr.marked = 0;
+    xr.marked = xr.hud_put = 0;
     if (!xr.on || !atomic_load(&xr.running) || !p->win_size.width || !p->win_size.height) return 0;
     // (a frame meant for both eyes that has one picture after all is shown flat, like a menu; so is a world still full of holes)
     if (p->tag && (p->eyes || !d1_vr_both()) && !d1_vr_settling()) { xr.flat_run = 0; return record_eye(cb, p); }
@@ -604,9 +636,11 @@ void d1_xr_submitted(void) {
     if (!s) return;
     s->state = IMG_FILLED;
     if (xr.marked) xr.mark.state = IMG_FILLED;
-    xr.marked = 0;
+    if (xr.hud_put) xr.hud.state = IMG_FILLED;
+    xr.marked = xr.hud_put = 0;
     if (s != &xr.eyes) return;
     xr.stereo = 1;
+    xr.hud_on = xr.hud_next;
     xr.filled = xr.next;
     u64 lag = xr_now() - xr.filled.ns;
     pthread_mutex_lock(&pose.m);
@@ -624,15 +658,15 @@ static const u64 k_stale_ns = 500000000ull;  // the headset's thread hasn't said
 // something `width` metres wide would be at that distance.
 typedef union { XrCompositionLayerBaseHeader base; XrCompositionLayerQuad flat; XrCompositionLayerCylinderKHR bent; } Panel;
 static float panel_reach(float width, float dist) { return atanf(width * 0.5f / dist); }  // half of that, as an angle
-static Panel panel_layer(const D1VrFollow* f, const Screen* s, float width, float dist) {
-    D1VrPose p = d1_vr_before(f, xr.curve ? 0 : dist, 0);
+static Panel panel_layer(const Standing* f, const Screen* s, float width, float dist, float tilt, XrCompositionLayerFlags flags) {
+    D1VrPose p = d1_vr_before(&f->at, xr.curve ? 0 : dist, tilt);
     XrPosef at = {{p.q[0], p.q[1], p.q[2], p.q[3]}, {p.pos[0], p.pos[1], p.pos[2]}};
     XrSwapchainSubImage sub = {.swapchain = s->sc, .imageRect = {{0, 0}, {(s32)s->w, (s32)s->h}}};
     float shape = (float)s->w / (float)s->h;
     if (xr.curve)
-        return (Panel){.bent = {.type = XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = sub,
+        return (Panel){.bent = {.type = XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR, .layerFlags = flags, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = sub,
                                 .pose = at, .radius = dist, .centralAngle = 2 * panel_reach(width, dist), .aspectRatio = shape}};
-    return (Panel){.flat = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = sub,
+    return (Panel){.flat = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD, .layerFlags = flags, .space = xr.space, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = sub,
                             .pose = at, .size = {width, width / shape}}};
 }
 
@@ -700,19 +734,19 @@ static int headset_eyes(D1VrHead* out) {
     return 1;
 }
 
-// The flat screen, in a frame that shows it at `now`: before the player when it comes up and when they recentre, and coming along when they
-// have turned away from it. While the headset doesn't know where the head is, it stays.
-static void screen_moves(XrTime now) {
+// The flat screen or the interface's panel, in a frame that shows it at `now`: before the player when it comes up and when they recentre, and
+// coming along when they have turned away from it. While the headset doesn't know where the head is, it stays.
+static void standing_moves(Standing* s, float width, float dist, XrTime now, const char* name) {
     D1VrHead h;
     D1VrPose head;
-    float dt = xr.screen_at && now > xr.screen_at ? (float)(now - xr.screen_at) * 1e-9f : 0;
-    xr.screen_at = now;
-    if (xr.moved && now >= xr.moved_at) xr.moved = xr.screen.placed = 0;  // from here on the poses are the moved room's
+    float dt = s->seen && now > s->seen ? (float)(now - s->seen) * 1e-9f : 0;
+    s->seen = now;
     if (!headset_eyes(&h)) return;
     d1_vr_between(&h.eye[0], &h.eye[1], 0.5f, &head);
-    if (d1_vr_follow(&xr.screen, &head, panel_reach(xr.width, xr.dist), dt, !xr.follow) == FOLLOW_COMES && xr.came++ < 5)
-        d1_log("[xr] the player has turned away from the screen: it comes round");
+    if (d1_vr_follow(&s->at, &head, panel_reach(width, dist), dt, !xr.follow) == FOLLOW_COMES && s->came++ < 5)
+        d1_log("[xr] the player has turned away from the %s: it comes round", name);
 }
+static void stand_anew(void) { xr.screen.at.placed = xr.panel.at.placed = 0; }
 
 // The marks, over the picture and at their real distance.
 static XrCompositionLayerQuad mark_quad(int kind, const D1VrPose* p, float w, float h) {
@@ -754,7 +788,7 @@ static int pump_events(void) {
                 XrSessionBeginInfo bi = {.type = XR_TYPE_SESSION_BEGIN_INFO, .primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
                 if (xr_ok(xrBeginSession(xr.session, &bi), "xrBeginSession")) {
                     atomic_store(&xr.running, 1);
-                    xr.screen.placed = 0;  // put on again, perhaps elsewhere
+                    stand_anew();  // put on again, perhaps elsewhere
                     d1_log("[xr] the headset is showing the game");
                 }
             } else if (st == XR_SESSION_STATE_STOPPING) {  // taken off, or its menu closed us: READY comes again
@@ -774,7 +808,7 @@ static void recenter(void) {
     D1VrPose at;
     if (!headset_eyes(&h)) return;
     d1_vr_recenter_at(&h, &at);
-    xr.screen.placed = 0;
+    stand_anew();
 }
 
 // One headset frame. 0: the session is lost.
@@ -794,36 +828,48 @@ static int headset_frame(void) {
     if (XR_FAILED(r)) return xr_ok(r, "a headset frame");
     screen_hand_over(&xr.flat);
     screen_hand_over(&xr.eyes);
+    screen_hand_over(&xr.hud);
     if (!xr.mark.shown) screen_hand_over(&xr.mark);
     pthread_mutex_lock(d1vk_lock());
-    int stereo = xr.stereo && xr.eyes.shown, any = stereo || xr.flat.shown;
+    int stereo = xr.stereo && xr.eyes.shown, any = stereo || xr.flat.shown, hud = stereo && xr.hud_on && xr.hud.shown;
+    float width = xr.hud_width, dist = xr.hud_dist;
     pthread_mutex_unlock(d1vk_lock());
-    Panel screen;
+    if (xr.moved && fs.predictedDisplayTime >= xr.moved_at) { xr.moved = 0; stand_anew(); }  // from here on the poses are the moved room's
+    Panel screen, panel;
     XrCompositionLayerProjectionView views[2];
     XrCompositionLayerProjection world = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = xr.space, .viewCount = 2, .views = views};
     if (stereo) eye_views(views);
     else if (any) {
-        screen_moves(fs.predictedDisplayTime);
-        screen = panel_layer(&xr.screen, &xr.flat, xr.width, xr.dist);
+        standing_moves(&xr.screen, xr.width, xr.dist, fs.predictedDisplayTime, "screen");
+        screen = panel_layer(&xr.screen, &xr.flat, xr.width, xr.dist, 0, 0);
     }
-    if (stereo && xr.follow) xr.screen.placed = 0;  // when it comes up again, it is where the player faces then
+    if (hud) {  // a little down: that is where eyes rest
+        standing_moves(&xr.panel, width, dist, fs.predictedDisplayTime, "interface");
+        panel = panel_layer(&xr.panel, &xr.hud, width, dist, 8 * VRF_DEG, XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
+    }
+    if (xr.follow) (stereo ? &xr.screen : &xr.panel)->at.placed = 0;  // when it comes up again, it is where the player faces then
     XrCompositionLayerQuad mark[1 + D1VC_MARKS];
     u32 marks = stereo ? mark_layers(fs.predictedDisplayTime, mark) : 0;
-    const XrCompositionLayerBaseHeader* layers[2 + D1VC_MARKS] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : &screen.base};
-    for (u32 i = 0; i < marks; i++) layers[1 + i] = (const XrCompositionLayerBaseHeader*)&mark[i];
+    const XrCompositionLayerBaseHeader* layers[3 + D1VC_MARKS] = {stereo ? (const XrCompositionLayerBaseHeader*)&world : &screen.base};
+    u32 n = 1;
+    if (hud) layers[n++] = &panel.base;
+    for (u32 i = 0; i < marks; i++) layers[n++] = (const XrCompositionLayerBaseHeader*)&mark[i];
     XrFrameEndInfo ei = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = fs.predictedDisplayTime, .environmentBlendMode = xr.blend,
-                         .layerCount = fs.shouldRender && any && d1_vr_blink(&xr.blink, stereo, xr_now()) ? 1 + marks : 0, .layers = layers};
+                         .layerCount = fs.shouldRender && any && d1_vr_blink(&xr.blink, stereo, xr_now()) ? n : 0, .layers = layers};
     screen_next(&xr.flat);  // before the wait: the pictures that come during it have to go somewhere
     screen_next(&xr.eyes);
+    screen_next(&xr.hud);
     locked = queue_enter();
     r = xrEndFrame(xr.session, &ei);  // some runtimes wait for the headset in here
     queue_leave(locked);
     if (XR_FAILED(r)) return xr_ok(r, "a headset frame");
     screen_make(&xr.flat, 1);
     screen_make(&xr.eyes, 2);
+    screen_make(&xr.hud, 1);
     if (xr.mark_on || xr.hints_on) screen_make(&xr.mark, 1);
     screen_next(&xr.flat);
     screen_next(&xr.eyes);
+    screen_next(&xr.hud);
     if (!xr.mark.shown) screen_next(&xr.mark);
     return 1;
 }
@@ -845,6 +891,7 @@ static void* headset_thread(void* arg) {
     atomic_store(&xr.running, 0);
     screen_free(&xr.flat);
     screen_free(&xr.eyes);
+    screen_free(&xr.hud);
     screen_free(&xr.mark);
     int locked = queue_enter();
     xrDestroySession(xr.session);
