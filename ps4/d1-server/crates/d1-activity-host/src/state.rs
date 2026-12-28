@@ -4515,6 +4515,11 @@ mod tests {
                 self.0.lock().unwrap().push(c.identity.clone());
                 Ok(())
             }
+            fn gathered(&mut self, _: &crate::rewards::CharacterRef, stacks: &[(u32, u32)]) -> Result<(), String> {
+                assert!(matches!(stacks, [(crate::gather::GLIMMER, 37..=50)]), "Glimmer alone: {stacks:?}");
+                self.0.lock().unwrap().push(b"glimmer".to_vec());
+                Ok(())
+            }
         }
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let cfg = crate::script_bridge::tests::test_config(std::sync::Arc::new(std::sync::Mutex::new(Rec(log.clone()))));
@@ -4533,8 +4538,8 @@ mod tests {
         i.on_client_message(&ClientMessage::JoinRequest { struct_image: join.clone() }, now);
         i.on_client_message(&open, now);
         i.on_client_message(&open, now);
-        assert_eq!(log.lock().unwrap().len(), 1, "a second report is the same opening");
-        assert_eq!(log.lock().unwrap()[0], i.joined_identity().expect("joined"));
+        let who = i.joined_identity().expect("joined").to_vec();
+        assert_eq!(*log.lock().unwrap(), [who, b"glimmer".to_vec()], "a second report is the same opening");
     }
 
     /// #1389: a kill chain on a step-driven instance pays its own player, for its own kills only.

@@ -23,6 +23,8 @@
   The hosted twin, d1-postgame-watch.py, shares these cues and adds a store mode (D1_STORE=1: the states go through
   D1_STORE_CONTROL, not fixture profiles); keep the two in step.
 
+  XP 900 (level 2) already comes at the end of the Divide (its trigger 39 reported, or passed).
+
   The session must serve D1_PROFILE_PUSH_FILE=<Staging>\profile-push.bin and
   D1_AH_CONTROL_FILE=<Staging>\ah-control.txt (the defaults ending-run.ps1 and d1-agr-run.ps1 use).
   Start it beside the session (d1-agr-run.ps1 -Name N; this script -Name N). It writes
@@ -107,7 +109,7 @@ while ($true) {
     foreach ($line in $lines) {
         $line = $line -replace '\x1b\[[0-9;]*m', ''
         if (-not $state.divide -and $line -match 'client is now in slice set 96\b') { $state.divide = $true; Note 'the Divide'; Push-Profile $need.xp0 'activity 164, XP 0' }
-        if (-not $state.dock -and $line -match 'client is now in slice set 104\b') { $state.dock = $true; Note 'Dock 13'; Push-Profile $need.xp900 'activity 164, XP 900' }
+        if (-not $state.dock -and $line -match 'client is now in slice set 104\b|player trigger 0x992bb471/0x1d/39\b') { $state.dock = $true; Note 'the end of the Divide'; Push-Profile $need.xp900 'activity 164, XP 900' }
         if ($line -match 'is exactly zero') { if (-not $state.zero) { Note 'the last cohort reads zero' }; $state.zero = $true }
         elseif ($state.zero -and $line -match 'mission step \d+ at ') { $state.after++ }
         if ($line -match 'activity 0x6e0dae89 complete') { Note 'the schedule completed the mission'; $state.quick = $true }

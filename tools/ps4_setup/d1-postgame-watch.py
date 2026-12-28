@@ -33,6 +33,8 @@ only that connection takes. The connection comes from the `conn{s=N}` of the act
 from the host's `connection N is account 0x...` line, and the character from the responder's own `MP: connection
 #.. account 0x.., ..: character 0x..` line in LOGS/responder.log. A character not found is not guessed: that
 instance's store states are skipped (the lists still publish). With D1_MP off nothing changes.
+XP 900 (level 2) already comes when the end of the Divide is reported or passed (its trigger 39): there the original's
+player got it, by kills alone.
 Sends no input and reads no game memory. Ends when the activity host (AH_PID; on Windows, any d1-activity-host) stops."""
 from collections import deque
 import os, re, shutil, subprocess, sys, tempfile, time
@@ -388,8 +390,8 @@ class Watcher:
                 if not st['divide'] and re.search(r'client is now in slice set 96\b', line):
                     st['divide'] = True; self.note(f'the Divide{f" (connection {conn})" if mp else ""}')
                     self.state('xp0', who(), mp, st)
-                if not st['dock'] and re.search(r'client is now in slice set 104\b', line):
-                    st['dock'] = True; self.note(f'Dock 13{f" (connection {conn})" if mp else ""}')
+                if not st['dock'] and re.search(r'client is now in slice set 104\b|player trigger 0x992bb471/0x1d/39\b', line):
+                    st['dock'] = True; self.note(f'the end of the Divide{f" (connection {conn})" if mp else ""}')
                     self.state('xp900', who(), mp, st)
                 if 'is exactly zero' in line:
                     if not st['zero']:

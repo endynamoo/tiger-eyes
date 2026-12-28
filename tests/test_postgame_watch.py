@@ -375,6 +375,19 @@ class Watch(unittest.TestCase):
         self.assertIn('Breach rifle grant is skipped', self.log())
         self.assertEqual(len(self.published), 1)
 
+    def test_the_level_comes_at_the_end_of_the_divide_and_once(self):
+        for report in ('⭐ mission step 28: player trigger 0x992bb471/0x1d/39', 'mission step 28: the client is past player trigger 0x992bb471/0x1d/39'):
+            with self.subTest(report):
+                self.taken.clear()
+                cues = [CUES[0], '⭐ mission step 27: player trigger 0x992bb471/0x1d/390', report]
+                (self.logs / 'activity-host.log').write_text('\n'.join(cues) + '\n', encoding='utf-8')
+                self.assertEqual(self.watcher(True, control=True).run_loop(), 0)
+                self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900']])
+        (self.logs / 'activity-host.log').write_text('\n'.join([*cues, CUES[1]]) + '\n', encoding='utf-8')
+        self.taken.clear()
+        self.watcher(True, control=True).run_loop()
+        self.assertEqual(self.taken.count(['xp 900']), 1)
+
     def test_a_missing_fixture_stops_the_store_off_watcher(self):
         (self.fx / 'postgame' / 'profile-active164-xp0.draft.bin').unlink()
         self.assertEqual(self.watcher(False).run_loop(), 3)
