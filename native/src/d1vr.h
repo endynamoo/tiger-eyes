@@ -56,6 +56,12 @@ float d1_vr_clock(float dt);
 void d1_vr_packet(u64 packet, u32 tag);
 void d1_vr_record(u64 record, u64 packet);
 u32 d1_vr_flip(u64 record);
+int d1_vr_packet_stereo(u64 packet);  // that frame is one of a pair
+int d1_vr_showing(void);              // the view built last was
+// How far that frame's eye is from the middle of the head, as a part of the picture's half width a metre ahead: what a thing
+// drawn flat has to be moved by to stand at a distance (divide by it). To the right for the left eye. 0: not a stereo frame.
+// packet 0: the view built last
+float d1_vr_packet_apart(u64 packet);
 
 // Aim follows the head (d1mouse.c), once a look pass: what to add to the look angles, radians, left and up positive.
 // ref_yaw: as above, the caller's to keep: head is what it moves by. turn: the stick's. 0: no headset, nothing to add.

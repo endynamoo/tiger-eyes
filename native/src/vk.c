@@ -2245,30 +2245,33 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTimin
                                  VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  0, 1, &mb, 0, NULL, 0, NULL);
         }
+        // a picture in the shape of an eye has the interface in its middle: flat, that is what is shown of it
+        u32 cy = 0, ch = h;
+        if (!timing || !timing->tag) d1_ui_band(w, h, &cy, &ch);
         // keep the aspect ratio: letterbox into the window
         u32 W = vk.sc_extent.width, H = vk.sc_extent.height;
-        u32 dw = W, dh = (u32)((u64)W * h / w);
-        if (dh > H) { dh = H; dw = (u32)((u64)H * w / h); }
+        u32 dw = W, dh = (u32)((u64)W * ch / w);
+        if (dh > H) { dh = H; dw = (u32)((u64)H * w / ch); }
         s32 x0 = (s32)(W - dw) / 2, y0 = (s32)(H - dh) / 2;
         // stereo takes the game's picture itself where there is one ready to copy, else its part of the window
         seen.tag = timing ? timing->tag : 0;
         seen.x = x0; seen.y = y0; seen.w = dw; seen.h = dh;
-        if (gamma == 1.0f) { seen.pic = src; seen.layout = src_layout; seen.x = seen.y = 0; seen.w = w; seen.h = h; }
+        if (gamma == 1.0f) { seen.pic = src; seen.layout = src_layout; seen.x = 0; seen.y = (s32)cy; seen.w = w; seen.h = ch; }
         VkClearColorValue black = {{0, 0, 0, 1}};
         VkImageSubresourceRange rr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
-        if (drawn && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh, gamma) == 0) {
+        if (drawn && ch == h && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh, gamma) == 0) {
             // FSR made the window-sized picture: copy it in (1:1; the blit converts the format)
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)dw, (s32)dh, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
             vkCmdBlitImage(cb, fsr.img[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
         } else if (gamma != 1.0f && gamma_run(cb, f, drawn ? drawn_view : vk.disp_view, src_layout, w, h, gamma) == 0) {
-            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
+            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, (s32)cy, 0}, {(s32)w, (s32)(cy + ch), 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
             vkCmdBlitImage(cb, fsr.img[0], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
-                           (dw == w && dh == h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+                           (dw == w && dh == ch) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
         } else {
-            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
+            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, (s32)cy, 0}, {(s32)w, (s32)(cy + ch), 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
             vkCmdBlitImage(cb, src, src_layout, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
         }
