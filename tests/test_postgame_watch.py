@@ -448,6 +448,39 @@ class Watch(unittest.TestCase):
         (self.logs / 'server-environment.txt').write_text('D1_MP=1\n')
         self.assertTrue(watch.mp_setting(str(self.run_dir), str(self.logs), {}))
 
+    def test_a_schedule_that_shows_the_results_itself_gets_the_rewards_only_and_before_the_film(self):
+        log = self.logs / 'activity-host.log'
+        log.write_text('\n'.join(CUES[:4]) + '\n')
+        w = self.watcher(True, control=True)
+        paid_after = []
+
+        def sleep(seconds):
+            if not paid_after and any('complete 164' in b for b in self.taken):
+                paid_after.append(log.read_text().count('mission step'))
+                with log.open('a') as f:
+                    f.write("mission step 3: the schedule shows this player's results itself\n" + '\n'.join(CUES[4:]) + '\n')
+            self.sleep(seconds)
+        w.sleep = sleep
+        self.assertEqual(w.run_loop(), 0)
+        self.assertEqual(paid_after, [1], 'paid once the last fight is won, not after the film')
+        self.assertEqual([b[0] for b in self.taken], ['activity 164', 'xp 900', 'complete 164'])
+        self.assertEqual(self.published, [])
+
+    def test_the_results_go_out_during_the_film_and_the_screen_follows_it(self):
+        """#1419, the schedule a person plays: the board is the film's own list and the one row, nothing empties it before the
+        results screen, and no long wait is left between them."""
+        folder = REPO / 'ps4/fixtures/56578/mission'
+        lines = [l.split('#')[0].split() for l in (folder / 'agr-steps-hand-played.txt').read_text(encoding='utf-8').splitlines()]
+        (play, stop, phase) = [l for l in lines if l][-3:]
+        rows = lambda name: [l for l in (folder / name).read_text(encoding='utf-8').splitlines() if l and not l.startswith('#')]
+        board = '0x4786c0e0 0xf 0 1 0'
+        self.assertEqual(play[4:], ['results=agr-outro105-board.txt'])
+        film, shown = rows(play[3]), rows('agr-outro105-board.txt')
+        self.assertEqual([(a, b[:len(board) + 11]) for a, b in zip(film, shown, strict=True) if a != b], [(board, board + ' 0x808008d0')])
+        self.assertFalse([l for l in rows(stop[3]) if l.startswith('0x4786c0e0 0xf ')])
+        self.assertIn('@phase 7', rows(phase[3]))
+        self.assertTrue(stop[1].startswith('@891,1726|') and phase[1].startswith('+') and float(phase[1]) <= 2)
+
 
 if __name__ == '__main__':
     unittest.main()

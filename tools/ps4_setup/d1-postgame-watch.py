@@ -6,9 +6,12 @@ The same cues and moments as d1-agr-postgame-watch.ps1 (the Windows twin; keep t
 set's own activity-host.log and, at each cue, brings the client's profile to the state postgame5.sh pushed:
   client is now in slice set 96 (the Divide)   profile: activity 164 active, XP 0
   client is now in slice set 104 (Dock 13)     profile: activity 164 active, XP 900
-  the outro over (4 mission steps after "is exactly zero", or "activity 0x6e0dae89 complete")
-      [complete cue only: the Breach rifle first] mission complete, XP 900, the Arcadia owned;
-      the host sends the scoreboard, resends it, then advances to phase 7.
+  the last fight won ("is exactly zero"), or "activity 0x6e0dae89 complete"
+      [complete cue only: the Breach rifle first] mission complete, XP 900, the Arcadia owned: paid while the
+      last film plays, as the original completed the mission before it.
+  the outro over (4 mission steps after "is exactly zero", or the complete cue)
+      the host sends the scoreboard, resends it, then advances to phase 7. Not with a schedule that says it
+      shows the results itself (`results=` in agr-steps-hand-played.txt): there they follow the film at once.
 
 Two ways to reach those states:
   store off   the fixture profiles are copied to RUN/profile-push.bin (the responder adopts a pushed profile
@@ -341,8 +344,8 @@ class Watcher:
         mp = self.mp()
         if mp:
             self.note('D1_MP=1: each connection runs its own stages, with its own store lines and lists')
-        fresh = lambda: dict(divide=False, dock=False, zero=False, after=0, quick=False, pending=False, done=False, away=False,
-                             batch=0, since=0)
+        fresh = lambda: dict(divide=False, dock=False, zero=False, after=0, quick=False, paid=False, own=False, pending=False,
+                             done=False, away=False, batch=0, since=0)
         insts = {}  # connection (None without D1_MP) -> that instance's stages
         seen = False
         pos, carry = 0, ''
@@ -377,7 +380,8 @@ class Watcher:
                     # An orbit set plays other missions too, and slice sets 96 and 104 are in their worlds as well.
                     st['away'] = int(launched[1]) != ACTIVITY
                     if st['away']:
-                        st.update(divide=False, dock=False, zero=False, after=0, quick=False, pending=False, done=False)
+                        st.update(divide=False, dock=False, zero=False, after=0, quick=False, paid=False, own=False,
+                                  pending=False, done=False)
                 if st['away']:
                     continue
                 who = lambda: self.character_of(conn) if mp else None
@@ -395,11 +399,15 @@ class Watcher:
                     st['after'] += 1
                 if 'activity 0x6e0dae89 complete' in line:
                     self.note('the schedule completed the mission'); st['quick'] = True
-                if ((st['zero'] and st['after'] >= 4) or st['quick']) and not (st['pending'] or st['done']):
-                    st.update(pending=True, since=self.clock())
+                if "the schedule shows this player's results itself" in line:
+                    st['own'] = True
+                if (st['zero'] or st['quick']) and not st['paid']:
+                    st['paid'] = True
                     if st['quick']:
                         self.rifle()
                     self.state('owned', who(), mp, st)
+                if ((st['zero'] and st['after'] >= 4) or st['quick']) and not (st['own'] or st['pending'] or st['done']):
+                    st.update(pending=True, since=self.clock())
             # Retry each mailbox independently, even without new log lines.
             self.flush_store()
             if self.mailbox_ready('host'):
