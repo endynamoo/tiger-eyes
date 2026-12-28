@@ -345,6 +345,15 @@ static int cui_video_skippable(void) {
     return id != 0x811c9dc5u && skipped == 0 && skippable != 0;
 }
 
+// A film is on the screen (skippable or not).
+int d1_mouse_film(void) {
+    u64 vp = EB + VA_VIDEO_PLAYER;
+    if (!d1_mem_valid(vp, 0x668)) return 0;
+    u32 id = 0;
+    memcpy(&id, (const void*)vp, 4);
+    return id != 0x811c9dc5u && !*(const u8*)(vp + 0x660);
+}
+
 static D1MouseUiMode cui_classify_ui(u64 mgr) {
     u64 top = cui_top_input_screen(mgr);
     if (!top) return cui_video_skippable() ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE;
@@ -654,9 +663,9 @@ static void cui_update_modal_buttons(u64 top, D1MouseUiMode mode, int allow_log)
     }
     float cw = cui_widget_prop(top, 3);
     float ch = cui_widget_prop(top, 4);
-    // Build 56578 0x987888: when prop 3/4 are 0, CUI falls back to the 1920x1080 PS4 display canvas.
-    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = 1920.0f;
-    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = 1080.0f;
+    // Build 56578 0x987888: when prop 3/4 are 0, CUI falls back to the display canvas: the render size.
+    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = (float)d1_render_width();
+    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = (float)d1_render_height();
     float ox = cui_widget_prop(top, 1);
     float oy = cui_widget_prop(top, 2);
 
@@ -941,8 +950,8 @@ static void on_cursor(u64* r, float* x) {
     float* xy = (float*)(root + 0x350);
     float cw = cui_widget_prop(root, 3);
     float ch = cui_widget_prop(root, 4);
-    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = 1920.0f;
-    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = 1080.0f;
+    if (!(cw >= 100.0f && cw <= 8192.0f)) cw = (float)d1_render_width();
+    if (!(ch >= 100.0f && ch <= 8192.0f)) ch = (float)d1_render_height();
 
     // If a modal popup just closed, sync the restored menu cursor to where the pointer ended up.
     int synced = 0;

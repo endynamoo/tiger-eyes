@@ -63,6 +63,7 @@ static void projection(float fov, float m[16]) {
     memset(m, 0, 64);
     m[0] = 1 / tanf(fov / 2);
     m[5] = m[0] * 16 / 9;
+    m[10] = -1.0001f; m[11] = -1; m[14] = -0.1f;
 }
 static void learn(void) {
     D1VrCam c = camera(0, 0), aim;
@@ -77,19 +78,22 @@ static void fresh(void) {
     atomic_store(&g_ready, 0); atomic_store(&g_hold, 0);
     g_carry = 0; g_have_look = 0; g_tracked = 1;
     env("D1_VR", "2");
+    env("D1_VR_FRUSTUM", "");
     d1_vr_ready(1);
 }
 static float dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
 static void test_geometry(void) {
-    for (int n = 0; n < 4000; n++) {
+    for (int n = 0; n < 6000; n++) {
+        int cut = n % 3;  // the game's own shape, one as narrow as both eyes allow, each eye's own
         fresh();
+        env("D1_VR_FRUSTUM", cut == 2 ? "eye" : "");
         head(0, 0, 0, 0, 0, 0, 0);
         learn();
         float hy = rnd(-3, 3), hp = rnd(-1.4f, 1.4f), hr = rnd(-0.7f, 0.7f), gy = rnd(-3, 3), late = rnd(-0.2f, 0.2f), ref = rnd(-3, 3);
         float x = rnd(-0.25f, 0.25f), y = rnd(-0.25f, 0.25f), z = rnd(-0.25f, 0.25f);
         head(hy, hp, hr, x, y, z, n & 1 ? 0.09f : 0);
-        float base = gy + late - ref, half[2] = {0, 0};
+        float base = gy + late - ref, seen[2][4], m[2][16];
         D1VrCam eye[2], aim[2], game = camera(gy, rnd(-1, 1));
         float shift[2][3];
         u32 tag[2];
@@ -97,15 +101,25 @@ static void test_geometry(void) {
             eye[e] = game;
             tag[e] = d1_vr_view(&eye[e], late, ref, 1, &aim[e], shift[e]);
             assert(tag[e] && d1_vr_eye(tag[e]) == e);
-            float m[16];
-            projection(eye[e].fov, m);
-            d1_vr_projection(tag[e], eye[e].fov, m);
+            projection(eye[e].fov, m[e]);
+            if (cut) {
+                float was = m[e][0];
+                assert(d1_vr_frustum(tag[e], m[e]) && m[e][0] > was && m[e][10] == -1.0001f && m[e][11] == -1 && m[e][14] == -0.1f);
+            }
+            d1_vr_projection(tag[e], eye[e].fov, m[e]);
         }
+        assert(fabsf(V.k - 1) < 1e-4f && fabsf(V.aspect - 16.0f / 9) < 1e-4f);  // our own shape is not taken for the game's
         assert(d1_vr_pair(tag[0]) == d1_vr_pair(tag[1]));
         D1VrPose drawn[2];
         u64 ns;
-        assert(d1_vr_drawn(d1_vr_pair(tag[0]), drawn, half, &ns) && !memcmp(drawn, g_head.eye, sizeof drawn));
-        assert(half[0] >= 1.376f - 1e-3f && half[1] >= 1.28f - 1e-3f);  // the picture covers both eyes
+        assert(d1_vr_drawn(d1_vr_pair(tag[0]), drawn, seen, &ns) && !memcmp(drawn, g_head.eye, sizeof drawn));
+        for (int e = 0; e < 2; e++) {  // the picture covers its eye, and no more than was asked for
+            const float *s = seen[e], *t = g_head.tan[e];
+            assert(s[0] < t[0] + 1e-3f && s[1] > t[1] - 1e-3f && s[2] > t[2] - 1e-3f && s[3] < t[3] + 1e-3f);
+            if (cut == 2) for (int i = 0; i < 4; i++) assert(fabsf(s[i] - t[i]) < 1e-3f);
+            else assert(fabsf(s[0] + s[1]) < 1e-4f && fabsf(s[2] + s[3]) < 1e-4f && !memcmp(seen[0], seen[1], sizeof seen[0]));  // straight ahead in the middle
+            if (cut == 1) assert(fabsf(s[1] - 1.376f) < 1e-3f && fabsf(s[2] - 1.28f) < 1e-3f);
+        }
         // a point ahead of the player, where it is in the room and in the game
         for (int k = 0; k < 8; k++) {
             float room[3] = {rnd(-4, 4), rnd(-3, 3), rnd(-4, 4)}, world[3];
@@ -124,6 +138,10 @@ static void test_geometry(void) {
                 float depth = dot(g, f), gx = -dot(g, left) / depth, gy2 = dot(g, u) / depth;
                 if (fabsf(hx) > 3 || fabsf(hy2) > 3) continue;
                 assert(depth > 0 && fabsf(gx - hx) < 2e-3f && fabsf(gy2 - hy2) < 2e-3f);
+                // and in the picture: where the game's matrix puts it is where the headset looks for that angle
+                const float *q = m[e], *s = seen[e];
+                float px = gx * q[0] - q[8], py = gy2 * q[5] - q[9];
+                assert(fabsf(px - (2 * (hx - s[0]) / (s[1] - s[0]) - 1)) < 5e-3f && fabsf(py - (2 * (hy2 - s[3]) / (s[2] - s[3]) - 1)) < 5e-3f);
             }
         }
         // the eyes: 64 mm apart, the right one on the right; the weapon goes the other way
@@ -143,7 +161,7 @@ static void test_pairs(void) {
     learn();
     assert(strstr(g_said, "projection understood"));
     D1VrCam a = camera(0.5f, 0), b = camera(0.5f, 0), aim;
-    float sh[3], m[16], half[2];
+    float sh[3], m[16], half[2][4];
     D1VrPose p[2];
     u64 ns;
     u32 l = d1_vr_view(&a, 0, 0, 1, &aim, sh);
@@ -183,6 +201,22 @@ static void test_pairs(void) {
     c = camera(0, 0);
     d1_vr_projection(0, 1.2f, m);
     assert(!d1_vr_view(&c, 0, 0, 1, &aim, sh) && c.fov == 1.2f);
+    // and one laid out in another way than the game's is never given other edges
+    fresh();
+    learn();
+    u32 v = d1_vr_view(&c, 0, 0, 1, &aim, sh);
+    float bad[16];
+    static const int at[] = {1, 2, 3, 4, 6, 7, 11, 0, 5};
+    projection(c.fov, m);
+    assert(v && !d1_vr_frustum(0, m) && !d1_vr_frustum(v + 2, m));
+    for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
+        memcpy(bad, m, sizeof bad);
+        bad[at[i]] = i < 7 ? 0.5f : -1;
+        float was[16];
+        memcpy(was, bad, sizeof was);
+        assert(!d1_vr_frustum(v, bad) && !memcmp(was, bad, sizeof was));
+    }
+    assert(d1_vr_frustum(v, m) && strstr(g_said, "each eye's picture is 108.0 by 104.0 degrees"));
 }
 
 // Every second of real time reaches the game, and none passes between the eyes

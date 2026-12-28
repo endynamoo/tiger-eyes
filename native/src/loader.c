@@ -823,7 +823,8 @@ static int res_put(u64 va, u64 want_old, u64 val, int bytes, int dry) {
 // The Director's map (found and fixed first in that fork, d1_video.cpp): most of it scales with the
 // screen height, but the nodes for the Tower, the events and a few more are placed at plain 1080p
 // pixels (eboot+0x9DEC60). x, then y, is in xmm0 on its way to the frame there.
-static int g_render_h = 1080;
+static int g_render_w = 1920, g_render_h = 1080;
+int d1_render_width(void) { return g_render_w; }
 int d1_render_height(void) { return g_render_h; }
 static void on_node(u64* r, float* x) { (void)r; x[0] = roundf(x[0] * (float)g_render_h / 1080.0f); }
 
@@ -878,6 +879,7 @@ static void apply_resolution(void) {
         return;
     }
     res_all(w, h, pool, arena, 0);
+    g_render_w = (int)w;
     g_render_h = (int)h;
     static const u8 store[] = {0xC5, 0xFA, 0x11, 0x85, 0x78, 0xFF, 0xFF, 0xFF};  // vmovss [rbp-0x88], xmm0
     int nodes = d1_detour(0x9DEDA3, store, sizeof store, on_node) && d1_detour(0x9DEE01, store, sizeof store, on_node);

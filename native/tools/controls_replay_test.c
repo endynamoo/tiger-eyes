@@ -23,6 +23,7 @@ static bool keys[512];
 static int panel;
 static int render_h=1080;
 int d1_render_height(void) { return render_h; }
+int d1_render_width(void) { return d1_render_height() * 16 / 9; }
 static int prompts_pad=-1; // what the prompts were last told was used
 void d1_prompts_input(int pad) { prompts_pad=pad; }
 static int orbit_vis;
