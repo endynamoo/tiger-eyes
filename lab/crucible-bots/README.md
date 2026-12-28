@@ -119,13 +119,14 @@ Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would t
   Trials and the Iron Banner, a sherpa what drops in the raids, a grinder what the Vanguard, the factions and the strikes give, a casual whatever they picked up. Never
   more than one exotic. The same name always wears the same; only where two in one place would look alike does the later one change (about two in a hundred, with 16 people
   out of a thousand). `how_many` counts the looks in the pools: 1.2 to 65 million for each kind in each class. It is for your class, the one they all have. `CB_PEOPLE_LOOKS=0`:
-  your armour. **Not seen in the game yet**: how a body comes by its armour was read in the code of 56578 (`phantom.py`, above `SHADER`), and the tests are offline.
+  your armour. How a body comes by its armour was read in the code of 56578 (`phantom.py`, above `SHADER`). Seen in Skirmishes with five of them, all Titans: everybody
+  in armour and colours of their own, after a respawn too. Hunters and Warlocks have not been seen.
 - **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
   have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
 - `people` includes `keys`: the host scores each bot. For the score on the HUD the host has to give each bot a seat of its own (`MatchRegistry::seat_for`): without that they
   all sat on the player's, and it stayed at 0.
 
-Seen in a Skirmish with five of them: names, reactions, teams, guns with their own magazines, and the score. Not seen: strikes and raids with `people`, more than five, and
+Seen in a Skirmish with five of them: names, reactions, teams, guns with their own magazines, armour, and the score. Not seen: strikes and raids with `people`, more than five, and
 whether they feel right to play with.
 
 ## Bots every player sees (`together.py`)

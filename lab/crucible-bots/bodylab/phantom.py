@@ -340,7 +340,7 @@ def arm(blob, start, guns):
     return done
 
 
-# Armour. What follows was read in the code of 56578 and in the item tables, and has not been seen in the game yet.
+# Armour. What follows was read in the code of 56578 and in the item tables. In the game five bots, all Titans, wore what it gave them (28 Dec).
 # - The entries: 1 helmet, 2 arms, 3 chest, 4 legs, 5 class item, 13 shader. The table's column equip_slot is the item definition's own byte for it, and
 #   every item with a name that has one of these numbers is of that kind.
 # - The character data begins with class, gender and race, a byte each (0x54DFF0 copies them there from the peer view's +0xA, +9 and +8). The class is the
