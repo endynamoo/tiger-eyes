@@ -3,13 +3,15 @@
 //
 // The public events of the ambient worlds (ambient.mjs writes them beside the squad groups). An event is a prefab: the same
 // rows below `pf_event_<kind>[n].` in every area that has it, so one script a kind does for all. Written so far: the
-// extraction crews (`pf_event_dropship_multipoint_fallen`) and the Warsat (`pf_event_countdown_*`). What an event does is ours, from the names of its rows, what a
+// extraction crews (`pf_event_dropship_multipoint_fallen`), the Warsat (`pf_event_countdown_*`), the Fallen Walker
+// (`pf_event_tank_drop`), the target (`pf_event_patrol`) and the Vex's sacrifices (`pf_event_vex_block`). What an event does is ours, from the names of its rows, what a
 // recorded patrol shows of one (notes/d1-live-captures-patrol-tower-2026-11-06.md: how long after the area's start it comes,
 // its first half minute, its tiers) and what players wrote down of it in 2014 (the crews, their clocks, the Warsat's bar).
 import { HDR, comment } from "../strike-gen/lib.mjs";
 
 export const FIRST = 465; // capture: an instance's first event was announced 463 and 472 s after the instance started
-export const NEXT = 480; // open value (ours): from an event's end to the next one; no recording has a second event
+export const NEXT = 420; // open value (ours): from when the patrol is back after an event to the next one; no recording has a second event
+export const BACK = 60; // open value (ours): from an event's end until the patrol's enemies who made room for it come back
 export const COMING = 20; // capture: 13 and 31 s from the announcement to the start
 export const MEET = 60; // players' notes: a minute to get to the first drill
 export const CREWS = [90, 60, 60]; // players' notes: a minute and a half for the first crew, a minute for each after it
@@ -72,6 +74,60 @@ export const PAUSE = 15; // open value (ours): and the shortest, once the last o
 export const WALKERS = { ambient_cosmo: { "7c2845cf": 3 }, ambient_moon: { c37ff456: 1 }, ambient_venus: { "5617fd19": 1 } };
 const WALKER = "pf_event_tank_drop";
 
+// The target ("Eliminate the Target").
+export const HUNT = 300; // players' notes: five minutes to kill him
+export const LAST_RUN = 30; // open value (ours): seconds left when he starts on the last part of his way
+export const ARRIVES = 30; // ours: he counts as there so long after his orders if the game never said that he left; the longest part of a way is some 145 m
+export const STUCK = 60; // ours: so long after his orders, if he is still not there, he gets the next ones
+// What the original's scripts tell enemies who are to go somewhere while they are shot at (recorded in its raids: as the Vex of the Vault
+// of Glass make for a plate, and with new orders in King's Fall). Without it the target stayed and fought at his first place (seen in the
+// game). The second name is in every kind of enemy's list as well, and no recording has it: that he is told so as he runs is ours. So is
+// the third: a Minotaur who has lost his head went for the player instead of his next place (seen in the game: some 50 s from one to the
+// next, where others took about 10). With it one was seen trying to get there.
+export const GOES = "temper_always_move";
+export const RUNS = "temper_combat_flee";
+export const LEAVES_BE = "temper_combat_no_melee";
+export const FLEES = 0.33; // players' notes: with a third of his health left he runs for it and waits nowhere
+// by world, bundle and variation: how many places his way has, the last one being where he gets away (content). Two of the ways have
+// their orders the other way round after the first: 0, 4, 3, 2, 1 for the places 0 to 4 (content: which hill an order names).
+// `out`: the orders for the last place, the first ones of another objective in the area, as [its bundle, its row]. On Mars (48) the last
+// hill is some ten metres below the ground (content: the object there, `o_goal`, stands on it, and so do the other ways' last hills):
+// the target was seen to stay where he was, for as long as he lived. A post of the patrol's enemies is around the same object.
+const back = (places, out) => ({ places, back: true, out });
+export const TARGETS = {
+  ambient_cosmo: { "358ebae1": [5], "0eac8b67": [5, 6], "3d2fa81a": [back(5), 4] },
+  ambient_moon: { e95e66c4: [9, 4], c37ff456: [4] },
+  ambient_venus: { "5e4d227e": [7, 8] },
+  ambient_mars: { a15f3eaf: [6, 6], e0984f46: [back(5, ["4b13d95c", "pf_encounter_dropship_bunker._objective"])], ad076d44: [7, 8], "9f5429a5": [6, 4], c46e75ef: [5, 8] },
+};
+const TARGET = "pf_event_patrol";
+
+// The Vex's sacrifices ("Prevent Vex Sacrifices").
+export const HOLD = 240; // players' notes: four minutes to hold them off
+export const LOSES = 10; // players' notes: the tenth sacrifice ends it, and one is too many for gold
+export const SOME = 3; // open value (ours): with no more than so many it is silver, with more bronze
+export const MANY = 5; // open value (ours): at so many the Ghost says something
+export const MARCHING = 10; // open value (ours): no small group comes while so many are on their way
+export const PACE = [16, 13, 10]; // open values (ours): seconds from one small group to the next, in the first, second and last third
+export const LOST_FOR = 75; // ours: a group that is still out after so long is taken away before it comes again
+// The small groups in turn, the three big ones and the two that guard: the squads (content: their names, and that each has one, two or
+// three kinds of Vex) and how many bodies each has, which the content has not (ours, after the names).
+const GROUPS = [["sq_goblin_double", 2], ["sq_goblin_triple", 3], ["sq_hobgoblin_goblin_double", 4], ["sq_minotaur_single", 1], ["sq_minotaur_goblin_double", 2]];
+const BIG = [["sq_big_wave_1st", 4, 55], ["sq_big_wave_2nd", 6, 120], ["sq_big_wave_3rd", 6, 185]]; // and when each comes (ours)
+const GUARDS = [["sq_harpies", 3, 35], ["sq_hydra", 1, 95], ["sq_harpies", 3, 155]];
+const FIRST_ONES = 3; // ours: Goblins around the conflux when it appears (players' notes: a group of them)
+// What the original told the Vex who go for a Conflux in the Vault of Glass, whose objective has an order of the same name as this one's
+// (recorded; the README of venus_raid_1). Three of the names are not known.
+const MARCH = ["temper_vex_block_sacrifice", "temper_always_walk", "temper_combat_no_teleport_path", "0xE41EE95C", "0x8FBE64B1", "0x61902440"];
+// The orders of its objective (content), by their names' hashes: the conflux itself, the ground around it, and a place to go away to.
+const [TO_IT, AROUND_IT] = ["0x44F6FE73", "0x28BB3C5F"];
+// Recorded (one event, on Venus, won with silver): the conflux and its cover stand at 0 all along, and at its end go to these.
+export const GOES_OUT = 0.5;
+export const COVER_GOES = 0.4;
+// by world and bundle: the variations of the bundle (content)
+export const SACRIFICES = { ambient_venus: { "5e4d227e": 3, "900b8f02": 3 } };
+const SACRIFICE = "pf_event_vex_block";
+
 // The Warsats by world and bundle: the prefab, how many of it, its ships and the order that has a wave come close (content).
 // `only`: ships bring every wave; else every second one, and the others have a place of their own on the ground.
 const [SKIFF, HARVESTER, TOMB_SHIP, CLOUD] = ["skiff", "harvester", "tomb_ship", "cloud"];
@@ -126,7 +182,8 @@ const OURS = "Generated (tools/script-host/tools/story-gen/events.mjs). Row: the
 // Whether a group of a bundle's squads is an event written here (ambient.mjs says so in its README).
 export function isWritten(world, hex, group) {
   const at = /^(\w+)\[(\d+)\]$/.exec(group);
-  const count = at?.[1] === PREFAB ? DRILLS[world]?.[hex]?.length : at?.[1] === WALKER ? WALKERS[world]?.[hex] : WARSATS[world]?.[hex]?.find((w) => w.prefab === at?.[1])?.count;
+  const counts = { [PREFAB]: DRILLS[world]?.[hex]?.length, [WALKER]: WALKERS[world]?.[hex], [TARGET]: TARGETS[world]?.[hex]?.length, [SACRIFICE]: SACRIFICES[world]?.[hex] };
+  const count = at?.[1] in counts ? counts[at[1]] : WARSATS[world]?.[hex]?.find((w) => w.prefab === at?.[1])?.count;
   return Number(at?.[2]) < (count ?? 0);
 }
 const kind = (world, sites) => `${world}_event_crews_${sites.length}`;
@@ -1166,8 +1223,8 @@ def run():
         cover.create()
     o_event_dropship_beacon_pt.create()
     comes = true
-    sleep(1)  # the marker hangs on it, and the game has to have it first
-    pf_preset.po_event_tank.nav_point_activate(o_event_dropship_beacon_pt)
+    sleep(1)  # the marker hangs on the drill, and the game has to have it first; on Venus the beacon is 14 m below the ground (content)
+    pf_preset.po_event_tank.nav_point_activate(o_event_fiction_device_temp)
     sleep(3)  # the two ships come nearly the same way
     fighting = true
     sleep_until_timeout(landed, 60)
@@ -1204,6 +1261,480 @@ ${everyone.map((sq) => `    gone(${sq})
 `;
 }
 
+function targetPreset(world) {
+  return `${head(world, `${world}_event_target_preset.esu`)}${comment(`What is said and shown of the target (rows <event>.pf_preset.*): the objective, the Ghost's lines and the music. Recorded (three events, two won with gold and one that nobody took part in): which lines there are at the announcement, as somebody hits him, as the objective's count goes up and at the end. ${OURS}`)}
+
+player_objective po_event_patrol
+sequence seq_intro_behavior
+sequence seq_patrol_announce
+sequence seq_patrol_engage
+sequence seq_patrol_update_progress
+sequence seq_patrol_ending_progress
+sequence seq_patrol_complete_gold_generic
+sequence seq_patrol_complete_silver_generic
+sequence seq_patrol_complete_bronze_generic
+sequence seq_patrol_complete_failure
+sequence seq_patrol_music1
+
+def announce():
+    po_event_patrol.set_incoming()
+    seq_intro_behavior.start()
+    seq_patrol_announce.start()
+
+# The count is of the places on his way that he came to: the HUD calls them "Checkpoints Reached".
+def begins(places):
+    seq_intro_behavior.stop()
+    po_event_patrol.set_active()
+    po_event_patrol.progress_activate(0, places)
+    po_event_patrol.timer_activate(${HUNT})
+    po_event_patrol.timer_start()
+
+def engage():
+    seq_patrol_engage.start()
+    seq_patrol_music1.start()
+
+# The original's tiers: killed in time gold, nearly silver, else bronze (0 none, 1 bronze, 2 silver, 3 gold; the split is ours). Recorded:
+# the line of a lost one when nobody took part.
+def result(tier):
+    seq_patrol_music1.stop()
+    if tier == 0:
+        po_event_patrol.set_failed()
+        seq_patrol_complete_failure.start()
+    else:
+        po_event_patrol.set_public_event_tier(tier)
+        po_event_patrol.set_complete()
+        if tier == 3:
+            seq_patrol_complete_gold_generic.start()
+        elif tier == 2:
+            seq_patrol_complete_silver_generic.start()
+        else:
+            seq_patrol_complete_bronze_generic.start()
+
+def over():
+    seq_intro_behavior.stop()
+    seq_patrol_music1.stop()
+    po_event_patrol.clear()
+`;
+}
+
+function targetText(world) {
+  return `${head(world, `${world}_event_target.esu`)}${comment(`"Eliminate the Target" (rows <event>.*). One strong enemy goes from place to place and gets away at the last one, or when ${HUNT / 60} minutes are up; until then he has to be killed. He stays at each place for his share of the time, and runs for it once he is badly hurt. Players' notes of 2014: the minutes, the places and the way out, the run. Content: who he is, where he appears, his orders, one for each place of his way, and the object at the last one. Recorded: the lines. ${OURS}`)}
+
+${world}_event_target_preset pf_preset
+squad sq_boss
+squad_member sq_boss__cell_boss
+objective obj_boss_path
+object o_goal
+
+int places = 0
+bool from_the_end = false
+bool other_way_out = false
+int way_out = 0  # gets_away_by()'s
+
+def arm():
+    sq_boss.set_objective(obj_boss_path)
+
+def goes_to(n, reversed):
+    places = n
+    from_the_end = reversed
+
+def gets_away_by(orders):
+    way_out = orders
+    other_way_out = true
+
+# His orders for a place: on some ways those after the first have the last place first.
+def goes_on_to(place):
+    sq_boss.activate_temperament("${GOES}")
+    if other_way_out and place + 1 == places:
+        sq_boss.set_objective(way_out)
+        sq_boss.set_task(0)
+    elif from_the_end:
+        sq_boss.set_task(places - place)
+    else:
+        sq_boss.set_task(place)
+
+# Until he is killed, gets away or the time is up: his health at the end, 0 when he is killed, or 2 when nobody hurt him. The count of
+# his squad is of those who stand where their orders are, so it goes to 0 as he leaves and is 1 once he is there; his own health says
+# whether he lives. A host that keeps back a count of 0 never says that he left.
+def hunt():
+    stay = ${HUNT - LAST_RUN} / (places - 1)
+    at = 0
+    there = false
+    left = false
+    away = false
+    under_way = 0
+    engaged = false
+    halfway = false
+    runs = false
+    health = 1
+    while health > 0 and not away and not pf_preset.po_event_patrol.timer_is_complete():
+        sleep(1)
+        health = sq_boss__cell_boss.get_health_fraction()
+        if not engaged and health < 1:
+            engaged = true
+            pf_preset.engage()
+        if health > 0 and not runs and health <= ${FLEES}:
+            runs = true
+            sq_boss.activate_temperament("${RUNS}")
+            sq_boss.activate_temperament("${LEAVES_BE}")
+        go = false
+        if health > 0 and not there:
+            under_way = under_way + 1
+            standing = sq_boss.count_at_firing_area()
+            if standing == 0:
+                left = true
+            if standing > 0 and (left or under_way >= ${ARRIVES}):
+                there = true
+                if not runs:
+                    sq_boss.deactivate_temperament("${GOES}")
+                pf_preset.po_event_patrol.progress_update(at + 1)
+                if at + 1 == places:
+                    away = true
+                elif engaged and at + 2 == places:
+                    pf_preset.seq_patrol_ending_progress.start()
+                elif engaged and not halfway and (at + 1) * 2 >= places:
+                    halfway = true
+                    pf_preset.seq_patrol_update_progress.start()
+            elif under_way >= ${STUCK} and at + 1 < places:
+                go = true
+        elif health > 0:
+            go = runs or pf_preset.po_event_patrol.timer_get_current() <= ${HUNT} - stay * (at + 1)
+        if go:
+            at = at + 1
+            goes_on_to(at)
+            there = false
+            left = false
+            under_way = 0
+    if not engaged:
+        return 2
+    return health
+
+def run():
+    pf_preset.announce()
+    sleep(${COMING})
+    arm()
+    sq_boss.set_task(0)
+    o_goal.create()
+    sq_boss__cell_boss.place()
+    pf_preset.begins(places)
+    pf_preset.po_event_patrol.nav_point_activate(sq_boss__cell_boss)
+    health = hunt()
+    pf_preset.po_event_patrol.nav_point_clear()
+    if health <= 0:
+        pf_preset.result(3)
+    elif health <= ${NEARLY}:
+        pf_preset.result(2)
+    elif health <= 1:
+        pf_preset.result(1)
+    else:
+        pf_preset.result(0)
+    if health > 0:
+        sq_boss.activate_temperament("${FADES}")
+    sleep(${FADING})
+    sq_boss__cell_boss.remove()
+    for name in ["${GOES}", "${RUNS}", "${LEAVES_BE}", "${FADES}"]:
+        sq_boss.deactivate_temperament(name)
+    o_goal.delete_object()
+    sleep(${SHOWN - FADING})
+    pf_preset.over()
+`;
+}
+
+// ---- the Vex's sacrifices ----
+
+function vexPreset(world) {
+  return `${head(world, `${world}_event_vex_preset.esu`)}${comment(`What is said and shown of the Vex's sacrifices (rows <event>.pf_preset.*): the objective, the Ghost's lines and the music. Recorded (one event, on Venus, won with silver): the lines at the announcement, as somebody comes and at the end, and the music. ${OURS}`)}
+
+player_objective po_event_vex_block
+sequence seq_intro_behavior
+sequence seq_vex_block_announce
+sequence seq_vex_block_engage
+sequence seq_vex_block_update_hostile
+sequence seq_vex_block_complete_gold
+sequence seq_vex_block_complete_silver
+sequence seq_vex_block_complete_bronze
+sequence seq_vex_block_complete_failure
+sequence seq_vex_block_music1
+
+def announce():
+    po_event_vex_block.set_incoming()
+    seq_intro_behavior.start()
+    seq_vex_block_announce.start()
+
+def clock(seconds):
+    po_event_vex_block.timer_activate(seconds)
+    po_event_vex_block.timer_start()
+
+# The count is of the sacrifices that are left (players' notes: "Sacrifices Remaining").
+def stands():
+    seq_intro_behavior.stop()
+    po_event_vex_block.progress_activate(${LOSES}, ${LOSES})
+    po_event_vex_block.set_active()
+    clock(${MEET})
+
+def engage():
+    seq_vex_block_engage.start()
+    seq_vex_block_music1.start()
+    clock(${HOLD})
+
+# The tiers: none got through gold, a few silver, else bronze (0 none, 1 bronze, 2 silver, 3 gold; the split of the last two is ours).
+def result(tier):
+    seq_vex_block_music1.stop()
+    if tier == 0:
+        po_event_vex_block.set_failed()
+        seq_vex_block_complete_failure.start()
+    else:
+        po_event_vex_block.set_public_event_tier(tier)
+        po_event_vex_block.set_complete()
+        if tier == 3:
+            seq_vex_block_complete_gold.start()
+        elif tier == 2:
+            seq_vex_block_complete_silver.start()
+        else:
+            seq_vex_block_complete_bronze.start()
+
+def over():
+    seq_intro_behavior.stop()
+    seq_vex_block_music1.stop()
+    po_event_vex_block.clear()
+`;
+}
+
+function vexCloud(world) {
+  return `${head(world, `${world}_event_vex_cloud.esu`)}${comment(`One of the three Vex clouds of an event (rows <event>.pf_point[n].*). Its own place is below the conflux (content), so it goes to one of the event's points first, stands there, lets a squad out and is taken away. The seconds are ours. ${OURS}`)}
+
+squad_member sq_vex_cloud__pilot
+bool open = false
+bool busy = false
+
+def starts():
+    open = true
+
+# The event is over: it lets nobody out any more.
+def stops():
+    open = false
+
+def is_free():
+    return not busy
+
+command_script cs_appears(where):
+    snap_to(where, 0)
+
+# The squad is out once this is over. The longest wait (12 s for the drop) is ours.
+def bring(sq, bodies, where):
+    busy = true
+    sq_vex_cloud__pilot.place()
+    sq_vex_cloud__pilot.execute(cs_appears(where))
+    sleep(2)
+    if open:
+        sq_vex_cloud__pilot.drop_squad(sq, bodies)
+        sleep(1)
+        sleep_until_timeout(not sq_vex_cloud__pilot.is_dropping(), 12)
+        sleep(1)
+    sq_vex_cloud__pilot.remove()
+    busy = false
+`;
+}
+
+function vexText(world) {
+  const small = GROUPS.map(([sq]) => sq), big = BIG.map(([sq]) => sq), guards = [...new Set(GUARDS.map(([sq]) => sq))];
+  const marching = [...small, ...big], all = [...marching, ...guards, "sq_initial_vex"];
+  return `${head(world, `${world}_event_vex.esu`)}${comment(`"Prevent Vex Sacrifices" (rows <event>.*). A conflux stands there with a few Goblins around it; once somebody comes, Vex appear out of clouds on all sides and walk to it to give themselves up, more and stronger ones as time goes on. For ${HOLD / 60} minutes they have to be stopped; the tenth who gets through ends it. Players' notes of 2014: all of that, that they kneel first, and that gold takes none getting through. Content: the squads, the clouds, the eight points they come at and the ones for the big groups and the guards, the orders. Recorded: the lines, and what the conflux and its cover are told; from the Vault of Glass: how Vex behave who go for a Conflux. ${OURS}`)}
+
+${world}_event_vex_preset pf_preset
+static_array<${world}_event_vex_cloud, 3> pf_point
+${all.map((sq) => `squad ${sq}
+`).join("")}objective obj_vex_block
+object o_vex_block
+static_array<object, 6> o_vex_cov
+object o_event_beacon
+trigger_volume tv_engagement
+player_trigger pt_engagement bind(tv_engagement)
+action_point ps_initial_drop_point
+action_point ps_big_wave_drop
+action_point ps_guards_drop
+static_array<action_point, 8> ps_drop_point
+
+bool fighting = false
+bool leaving = false
+int point = 0  # goes on from one event to the next
+
+def arm():
+    sc_small.wake()
+    sc_big.wake()
+    sc_guards.wake()
+    sc_gone.wake()
+
+# Those who go for the conflux walk to it whatever they are shot with; the others stay around it.
+def ready():
+    for sq in [${marching.join(", ")}]:
+        sq.set_objective(obj_vex_block)
+        sq.set_task("${TO_IT}")
+        for name in [${MARCH.map((n) => `"${n}"`).join(", ")}]:
+            sq.activate_temperament(name)
+    for sq in [${[...guards, "sq_initial_vex"].join(", ")}]:
+        sq.set_objective(obj_vex_block)
+        sq.set_task("${AROUND_IT}")
+
+def elapsed():
+    return ${HOLD} - pf_preset.po_event_vex_block.timer_get_current()
+
+# A small group every few seconds, on another side each time, unless it is still out itself or too many are on their way. One that
+# is gone is cleared away a moment later (ours).
+script sc_small():
+    while true:
+        sleep_until(fighting)
+        groups = [${small.join(", ")}]
+        bodies = [${GROUPS.map(([, n]) => n).join(", ")}]
+        came = [${GROUPS.map(() => -1).join(", ")}]
+        gone = [${GROUPS.map(() => 0).join(", ")}]
+        next = 0
+        wait = 0
+        while fighting:
+            out = 0
+            for i in range(0, ${GROUPS.length}):
+                if came[i] >= 0:
+                    left = bodies[i] - groups[i].count_lost()
+                    if left <= 0:
+                        gone[i] = gone[i] + 1
+                    elif elapsed() - came[i] > ${LOST_FOR}:
+                        gone[i] = 5
+                    else:
+                        out = out + left
+                    if gone[i] >= 5:
+                        groups[i].remove()
+                        came[i] = -1
+            wait = wait - 1
+            if wait <= 0 and out < ${MARCHING}:
+                tries = 0
+                while came[next] >= 0 and tries < ${GROUPS.length}:
+                    next = (next + 1) % ${GROUPS.length}
+                    tries = tries + 1
+                if came[next] < 0:
+                    came[next] = elapsed()
+                    gone[next] = 0
+                    point = (point + 3) % 8
+                    pf_point[0].bring(groups[next], bodies[next], ps_drop_point[point])
+                    next = (next + 1) % ${GROUPS.length}
+                    wait = ${PACE[0]}
+                    if elapsed() > ${(HOLD * 2) / 3}:
+                        wait = ${PACE[2]}
+                    elif elapsed() > ${HOLD / 3}:
+                        wait = ${PACE[1]}
+                    wait = wait - 4  # a cloud took so long
+            sleep(1)
+
+script sc_big():
+    while true:
+        sleep_until(fighting)
+${BIG.map(([sq, n, at]) => `        sleep_until(not fighting or elapsed() >= ${at})
+        if fighting:
+            pf_point[1].bring(${sq}, ${n}, ps_big_wave_drop)
+`).join("")}        sleep_until(not fighting)
+
+script sc_guards():
+    while true:
+        sleep_until(fighting)
+${GUARDS.map(([sq, n, at], i) => {
+    const again = GUARDS.findIndex(([other]) => other === sq) < i; // unless the first ones still stand
+    return `        sleep_until(not fighting or elapsed() >= ${at})
+        if fighting${again ? ` and ${sq}.count_lost() >= ${n}:\n            ${sq}.remove()\n            sleep(1)` : ":"}
+            pf_point[2].bring(${sq}, ${n}, ps_guards_drop)
+`;
+  }).join("")}        sleep_until(not fighting)
+
+script sc_gone():
+    while true:
+        sleep_until(leaving)
+        leaving = false
+        sleep(${LEAVE})  # open value, ours
+        o_event_beacon.delete_object()
+        o_event_beacon.set_device_position(0)
+        o_vex_block.delete_object()
+        o_vex_block.set_device_position(0)
+        for cover in o_vex_cov:
+            cover.delete_object()
+            cover.set_device_position(0)
+
+def conflux_goes():
+    pf_preset.po_event_vex_block.nav_point_clear()
+    o_event_beacon.set_device_position(${BEACON_OUT})
+    o_vex_block.set_device_position(${GOES_OUT})
+    for cover in o_vex_cov:
+        cover.set_device_position(${COVER_GOES})
+    pt_engagement.disable()
+    leaving = true
+
+# Until the time is up or the last sacrifice is made: how many there were. The game says each one (its incident "vex_block_sacrifice").
+def hold_off():
+    before = pf_preset.po_event_vex_block.count_incident("vex_block_sacrifice")
+    through = 0
+    said = false
+    while through < ${LOSES} and not pf_preset.po_event_vex_block.timer_is_complete():
+        sleep(0.5)
+        now = pf_preset.po_event_vex_block.count_incident("vex_block_sacrifice") - before
+        if now > ${LOSES}:
+            now = ${LOSES}
+        if now != through:
+            through = now
+            pf_preset.po_event_vex_block.progress_update(${LOSES} - through)
+        if not said and through >= ${MANY}:
+            said = true
+            pf_preset.seq_vex_block_update_hostile.start()
+    return through
+
+def run():
+    ready()
+    pf_preset.announce()
+    sleep(${COMING})
+    o_vex_block.create()
+    for cover in o_vex_cov:
+        cover.create()
+    o_event_beacon.create()
+    sleep(1)  # the marker hangs on the conflux, and the game has to have it first; the beacon is 13 m below the ground (content)
+    pf_preset.po_event_vex_block.nav_point_activate(o_vex_block)
+    for cloud in pf_point:
+        cloud.starts()
+    pt_engagement.reset()
+    pf_preset.stands()
+    pf_point[0].bring(sq_initial_vex, ${FIRST_ONES}, ps_initial_drop_point)
+    sleep_until_timeout(pt_engagement.is_triggered() or sq_initial_vex.count_lost() > 0, ${MEET - 5})
+    came = pt_engagement.is_triggered() or sq_initial_vex.count_lost() > 0
+    through = 0
+    if came:
+        pf_preset.engage()
+        fighting = true
+        through = hold_off()
+        fighting = false
+    for cloud in pf_point:
+        cloud.stops()
+    conflux_goes()
+    if not came:  # it goes as it came, with no result
+        pf_preset.over()
+    elif through == 0:
+        pf_preset.result(3)
+    elif through <= ${SOME}:
+        pf_preset.result(2)
+    elif through < ${LOSES}:
+        pf_preset.result(1)
+    else:
+        pf_preset.result(0)
+    everyone = [${all.join(", ")}]
+    for sq in everyone:
+        for name in [${MARCH.map((n) => `"${n}"`).join(", ")}]:
+            sq.deactivate_temperament(name)
+        sq.activate_temperament("${FADES}")
+    sleep(${FADING})
+    sleep_until_timeout(pf_point[0].is_free() and pf_point[1].is_free() and pf_point[2].is_free(), 15)
+    for sq in everyone:
+        sq.remove()
+        sq.deactivate_temperament("${FADES}")
+    if came:
+        sleep(${SHOWN - FADING})
+        pf_preset.over()
+`;
+}
+
 // A bundle's events, the kinds in turn: [array, its class, how many].
 function rotation(arrays) {
   const longest = Math.max(...arrays.map(([, , n]) => n));
@@ -1217,15 +1748,19 @@ function bundleText(world, place, hex, regions, patrol) {
   const classes = [...new Set(drills.map((s) => kind(world, s)))];
   if (classes.length > 1) throw new Error(`${world} ${hex}: variations of different sizes`);
   const walkers = WALKERS[world]?.[hex] ?? 0;
-  const arrays = [...warsats.map((w) => [w.prefab, warsatKind(world, w), w.count]), ...(drills.length ? [[PREFAB, classes[0], drills.length]] : []), ...(walkers ? [[WALKER, `${world}_event_walker`, walkers]] : [])];
+  const targets = TARGETS[world]?.[hex] ?? [];
+  const sacrifices = SACRIFICES[world]?.[hex] ?? 0;
+  const arrays = [...warsats.map((w) => [w.prefab, warsatKind(world, w), w.count]), ...(drills.length ? [[PREFAB, classes[0], drills.length]] : []), ...(walkers ? [[WALKER, `${world}_event_walker`, walkers]] : []), ...(targets.length ? [[TARGET, `${world}_event_target`, targets.length]] : []), ...(sacrifices ? [[SACRIFICE, `${world}_event_vex`, sacrifices]] : [])];
   const lands = warsats.filter((w) => w.lands).flatMap((w) => w.lands.map((ships, i) => ships
     .map(([ship, way, marker, turns = false]) => `    ${w.prefab}[${i}].pf_point[${ship}].comes_from(${way}, ${marker}, ${turns})\n`).join("")
     + `    ${w.prefab}[${i}].ships(${ships[0][0]}, ${ships.at(-1)[0]})\n`)).join("");
   const others = warsats.filter((w) => w.others).flatMap((w) => w.others.flatMap((ships, i) => ships
     .map(([ship, how, ...at]) => `    ${w.prefab}[${i}].pf_point[${ship}].${how}(${at.join(", ")})\n`))).join("");
-  const said = [...(warsats.length ? [`the Warsat, ${warsats.reduce((n, w) => n + w.count, 0)}`] : []), ...(drills.length ? [`the extraction crews, ${drills.length}`] : []), ...(walkers ? [`the Fallen Walker, ${walkers}`] : [])];
+  const ways = targets.map((way, i) => `    ${TARGET}[${i}].goes_to(${way.places ?? way}, ${way.back ?? false})\n`).join("");
+  const outs = Object.fromEntries(targets.flatMap((way, i) => (way.out ? [[`${TARGET}[${i}]`, `        ${TARGET}[${i}].gets_away_by(bundle_${way.out[0]}.${way.out[1]})\n`]] : [])));
+  const said = [...(warsats.length ? [`the Warsat, ${warsats.reduce((n, w) => n + w.count, 0)}`] : []), ...(drills.length ? [`the extraction crews, ${drills.length}`] : []), ...(walkers ? [`the Fallen Walker, ${walkers}`] : []), ...(targets.length ? [`the target, ${targets.length}`] : []), ...(sacrifices ? [`the Vex's sacrifices, ${sacrifices}`] : [])];
   const one = said.length === 1 && said[0].endsWith(" 1");
-  return `${head(world, `${world}\\bundle_${hex}.es`)}${comment(`${place[0].toUpperCase()}${place.slice(1)}, slice set ${regions.join(", ")}: its public events (bundle 0x${hex}), one after the other: ${said.length > 1 ? `${said.slice(0, -1).join(", ")}, and ${said.at(-1)}` : said[0]} ${one ? "variation" : "variations"}. Capture: the first comes ${FIRST} s after the area's start. Ours: the order, and ${NEXT} s from one's end to the next. Not written: the bundle's other events. ${OURS}`)}
+  return `${head(world, `${world}\\bundle_${hex}.es`)}${comment(`${place[0].toUpperCase()}${place.slice(1)}, slice set ${regions.join(", ")}: its public events (bundle 0x${hex}), one after the other: ${said.length > 1 ? `${said.slice(0, -1).join(", ")}, and ${said.at(-1)}` : said[0]} ${one ? "variation" : "variations"}. Capture: the first comes ${FIRST} s after the area's start. Ours: the order, and ${BACK + NEXT} s from one's end to the next, ${BACK} of them until the patrol's enemies come back. Not written: the bundle's other events. ${OURS}`)}
 
 @activity_bundle(0x${hex})
 ${patrol.map((b) => `encounter_handle bundle_${b}\n`).join("")}${arrays.map(([name, cls, n]) => `static_array<${cls}, ${n}> ${name}\n`).join("")}int first_event = ${FIRST}
@@ -1233,13 +1768,13 @@ int next_event = ${NEXT}
 
 @startup()
 script sc_public_events():
-${lands}${others}${arrays.map(([name]) => `    for event in ${name}:\n        event.arm()\n`).join("")}    sleep(first_event)
+${lands}${others}${ways}${arrays.map(([name]) => `    for event in ${name}:\n        event.arm()\n`).join("")}    sleep(first_event)
     while true:
-${rotation(arrays).map((e) => `${patrol.map((b) => `        bundle_${b}.make_room()\n`).join("")}        ${e}.run()\n${patrol.map((b) => `        bundle_${b}.event_is_over()\n`).join("")}        sleep(next_event)\n`).join("")}`;
+${rotation(arrays).map((e) => `${outs[e] ?? ""}${patrol.map((b) => `        bundle_${b}.make_room()\n`).join("")}        ${e}.run()\n        sleep(${BACK})\n${patrol.map((b) => `        bundle_${b}.event_is_over()\n`).join("")}        sleep(next_event)\n`).join("")}`;
 }
 
 // The bundles of a world that have public events written here.
-export const eventBundles = (world) => [...new Set([...Object.keys(DRILLS[world] ?? {}), ...Object.keys(WARSATS[world] ?? {}), ...Object.keys(WALKERS[world] ?? {})])];
+export const eventBundles = (world) => [...new Set([...Object.keys(DRILLS[world] ?? {}), ...Object.keys(WARSATS[world] ?? {}), ...Object.keys(WALKERS[world] ?? {}), ...Object.keys(TARGETS[world] ?? {}), ...Object.keys(SACRIFICES[world] ?? {})])];
 
 // The files of a world's public events: [path below es/<world>, text]. `regions(hex)`: the slice sets a bundle is in; `patrol(hex)`: the
 // bundles with squad groups that share one of them.
@@ -1265,6 +1800,15 @@ export function eventFiles(world, place, regions, patrol) {
     ...(WALKERS[world] ? [
       [`${world}_event_walker_preset.esu`, walkerPreset(world)],
       [`${world}_event_walker.esu`, walkerText(world)],
+    ] : []),
+    ...(TARGETS[world] ? [
+      [`${world}_event_target_preset.esu`, targetPreset(world)],
+      [`${world}_event_target.esu`, targetText(world)],
+    ] : []),
+    ...(SACRIFICES[world] ? [
+      [`${world}_event_vex_preset.esu`, vexPreset(world)],
+      [`${world}_event_vex_cloud.esu`, vexCloud(world)],
+      [`${world}_event_vex.esu`, vexText(world)],
     ] : []),
     ...[...classes].map(([name, text]) => [`${name}.esu`, text]),
     ...bundles.map((hex) => [`${world}/bundle_${hex}.es`, bundleText(world, place, hex, regions(hex), patrol(hex))]),
