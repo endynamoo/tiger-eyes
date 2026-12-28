@@ -55,6 +55,10 @@ static void ability_colour(void* u, int rgb) {
     else printf("abilities %06x\n", (unsigned)rgb);
 }
 
+static void sprint_cooldown(void* u, int on) {
+    printf("sprint cooldown %s\n", on ? "the game's own" : "none");
+}
+
 /* "travel 93 !94": in a social space, let into 93 and not into 94; "travel": not in one */
 static int in_social, let_in[32], shut_out[32], n_in, n_out;
 static int listed(const int* list, int n, int activity) {
@@ -120,7 +124,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    D1ModHost host = {NULL, rect, text, text_width, clip, line, send_json, capture, join, ability_colour, travel};
+    D1ModHost host = {NULL, rect, text, text_width, clip, line, send_json, capture, join, ability_colour, sprint_cooldown, travel};
     D1ModGame game = {"orbit", "", "You", 0, ""};
     char where[16] = "orbit", element[8] = "";
     float w = 1920, h = 1080;

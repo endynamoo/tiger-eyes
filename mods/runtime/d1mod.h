@@ -37,6 +37,9 @@ typedef struct {
     /* the player's own ability boxes on the game's HUD: 0xRRGGBB, or -1 for the game's own colour,
      * which the runtime also asks for once the mod that set one is off */
     void (*ability_colour)(void*, int rgb);
+    /* the cooldown of the player's own sprint: 0 = none, 1 = the game's own rule, which the runtime also
+     * asks for once no running mod wants it away */
+    void (*sprint_cooldown)(void*, int on);
     /* from a social space straight to a destination (an activity's index): what is asked is one of D1MOD_TRAVEL_* */
     int (*travel)(void*, int ask, int activity);
 } D1ModHost;

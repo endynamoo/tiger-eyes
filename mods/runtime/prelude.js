@@ -100,6 +100,12 @@
                 host.abilityColour(rgb);
             },
         },
+        player: {
+            sprintCooldown(on) {
+                if (on !== undefined && typeof on !== 'boolean') throw new Error('sprintCooldown needs true or false');
+                host.sprintCooldown(on !== false);
+            },
+        },
         travel: {
             here: () => host.travel(0, 0),
             may(activity) {
