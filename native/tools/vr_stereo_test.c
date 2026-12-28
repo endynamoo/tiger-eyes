@@ -537,6 +537,17 @@ static void test_gun_in_hand(void) {
             for (int i = 0; i < 3; i++)  // the game draws the model at the eye, turned by aim, moved by shift
                 assert(fabsf(eye[e].pos[i] + shift[e][i] + f[i] * bone[0] + left[i] * bone[1] + u[i] * bone[2] - palm[i]) < 2e-4f);
         }
+        // the body under the headset (d1body.c) is told of the same places
+        D1VrBody you;
+        assert(d1_vr_body(p->id * 2, &you) && you.armed && you.gun == g_two.gun && fabsf(you.base - p->base) < 1e-6f && you.hand[you.gun].holds == -1 && !you.hand[!you.gun].placed);
+        assert(dot(you.hand[you.gun].ahead, points) > 0.99999f && fabsf(dot(you.hand[you.gun].up, points)) < 1e-4f && !d1_vr_body(0, &you) && !d1_vr_body((p->id + 1) * 2, &you));
+        assert(d1_vr_body(p->id * 2, &you));
+        for (int i = 0; i < 3; i++) assert(fabsf(you.hand[you.gun].at[i] - palm[i]) < 2e-4f && fabsf(you.eye[i] - game.pos[i] - p->lean[i]) < 2e-4f);
+        h->holds = D1VR_GUN_TOO;  // the weapon logic has the hand on the gun, a little aside of where it is
+        h->shown = h->grip;
+        h->shown.q[3] = 1;
+        h->shown.pos[1] += 0.03f;
+        assert(d1_vr_body(p->id * 2, &you) && you.hand[you.gun].holds == 1 && fabsf(you.hand[you.gun].at[2] - palm[2] - 0.03f) < 2e-4f);
         D1VrBarrel b;
         assert(d1_vr_barrel(base, 0, &b) && dot(b.dir, points) > 0.99999f);
         for (int i = 0; i < 3; i++) assert(fabsf(game.pos[i] + b.muzzle[i] - (at[i] + points[i] * 0.3f)) < 2e-4f);

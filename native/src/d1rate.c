@@ -77,6 +77,7 @@
 #include "d1pacer.h"
 #include "d1rules.h"
 #include "d1vr.h"
+#include "d1body.h"
 #include "d1vrgun.h"
 #include "settings.h"
 
@@ -1194,6 +1195,7 @@ static void install_vr(void) {
     }
     d1_vr_ready(d1_detour(0x591710, s_upd, 6, on_vr_clock));
     d1_vr_gun_install();
+    d1_body_install();
     d1_vr_effects_boot();
 }
 

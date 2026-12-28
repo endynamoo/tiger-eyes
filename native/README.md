@@ -537,9 +537,13 @@ In stereo the gun is in the hand. Tried on a Quest 3: the aim follows the hand w
   view and says nothing about the gun.
 - The head looks around freely, and walking goes where the player looks. Grenades, melee and the aim help go by the gun.
 - While sprinting, on vehicles, with a sword, in third person and in menus the head aims, and so it does without a controller.
+- The body under the headset is the Guardian's own, in the armour it wears. **Not yet tried in a headset.** The head is where the
+  player's is, the chest turns after head and hands, the legs walk as the game has them walk. The gun and the fingers around it
+  are still the first-person model's, and the arm goes to them. The other arm goes to the other controller, and to the gun while
+  that hand holds it, too. The helmet is only left out before the player's own eyes: the shadow has it.
 - The first-person model is put so that the weapon's own first bone lies in the palm; what the game's animation does to its place (sights,
   a reload, running) is taken out again within a tenth of a second, and so are the few degrees the game holds the barrel off straight ahead.
-  `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is held. The arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
+  `D1_VR_GUN_AHEAD`, `_LEFT` and `_UP` move the point that is held. With `D1_VR_BODY=0` the arms come along as they are: they don't reach for the player's shoulders. The log says where the parts and bones are.
 
 Weapons are drawn, held and loaded by hand, in stereo with controllers. **Not yet tried in a headset**; each part can be turned off.
 
@@ -586,6 +590,9 @@ What these say is read when the game starts: a change takes a restart (but for w
 | `D1_VR_CURVE` | 1 | that screen is bent round the player, as wide to the eye as the flat one: all of it is equally far away. 0: flat. It is flat as well where the headset's program can't do it (`XR_KHR_composition_layer_cylinder`); the log says so |
 | `D1_VR_FOLLOW` | 1 | the screen comes round when you have faced more than 30 degrees away from it for half a second (on a wide one: past its edge), or walked 75 cm. 0: it stays until you recentre |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. The interface is laid out for 16:9 in the middle of it, and the flat screen and the window show that part only |
+| `D1_VR_BODY` | 1 | the player's own Guardian in stereo: chest, arms and legs under the headset, the arms by both controllers. `arms`: no chest; 0: the game's own arms, which end at the shoulder |
+| `D1_VR_BODY_WRIST` | 0 | degrees a free hand is bent up on its controller (-90 to 90) |
+| `D1_VR_BODY_HIDE` | - | models that are not to be drawn before the player's own eyes, by the numbers the log gives them (`[body] model 0x...`), with commas |
 | `D1_VR_HUD` | 0.7 with `D1_VR_EYE`, else 1 | the interface's size in stereo (0.2 to 1), around the middle of the picture, or 0 for none |
 | `D1_VR_HUD_DISTANCE` | 0 | how far away it stands, metres; 0: as far as the sky. With `D1_VR=3` it is always that far |
 | `D1_VR_TURN` | 120 | smooth turning: how fast the stick turns the body, degrees a second (0 to 720) |

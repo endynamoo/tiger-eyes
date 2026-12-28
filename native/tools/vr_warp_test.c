@@ -14,6 +14,13 @@ static int test_clock(struct timespec* ts) {
 #include "../src/d1vr.c"
 #include "../src/d1interp.c"
 #include "../src/d1mouse.c"
+
+// The body under the headset has tests of its own (body_test.c)
+int d1_body_on(void) { return 0; }
+void d1_body_view(u64 packet, u32 tag, const float cam[3]) { (void)packet, (void)tag, (void)cam; }
+int d1_body_mine(u64 packet, u64 acc, u64 rec) { (void)packet, (void)acc, (void)rec; return 0; }
+void d1_body_third(u64 packet, u64 acc, u64 rec, const BodyXf* first, const BodyXf* first_nodes) { (void)packet, (void)acc, (void)rec, (void)first, (void)first_nodes; }
+void d1_body_first(u64 packet, u64 rec) { (void)packet, (void)rec; }
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
