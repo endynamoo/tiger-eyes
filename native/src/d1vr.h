@@ -36,6 +36,10 @@ int d1_vr_wanted(void);        // D1_VR=2 or 3
 int d1_vr_both_wanted(void);
 void d1_vr_both_eyes(int can, const char* why);
 int d1_vr_both(void);
+// How much of what the frames need is still being made (draw.c: pipelines, whose draws are left out meanwhile). When the
+// player arrives somewhere the headset stays on the flat screen until little is missing: d1_vr_settling.
+void d1_vr_waits_for(int (*missing)(void));
+int d1_vr_settling(void);
 // The newest frames' cameras for the renderer, newest first: how many. Only with d1_vr_both().
 int d1_vr_cams(EyeCams* out, int max);
 int d1_vr_eye_size(u32* w, u32* h);  // D1_VR_EYE: the size of an eye's picture, for the game to draw at. 0: none asked for

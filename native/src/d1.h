@@ -365,6 +365,7 @@ const char* const* d1_window_vk_extensions(u32* n);
 int d1_window_vk_surface(void* instance, void* surface_out);
 
 // renderer front end (render.c)
+int d1_draw_flip(u64 addr);  // draw.c: 1: no whole new picture there, keep showing the last one
 void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* drawinfo);
 int d1_render_cp_write(u64 addr, const void* src, u64 len);  // 1: the renderer queued the write itself
 int d1_render_ce_dump(u64 addr, const void* src, u64 len); // 1: a private copy was kept for the draws
