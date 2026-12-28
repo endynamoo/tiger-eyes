@@ -971,7 +971,7 @@ static void test_panel(void) {
             assert(F.panel_flat.layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT && fabsf(p->y + 1.4f * sinf(down)) < 1e-4f);
             assert(fabsf(p->x + 1.4f * cosf(down) * sinf(0.4f)) < 1e-4f && fabsf(F.panel_flat.size.width / F.panel_flat.size.height - 16 / 9.0f) < 1e-4f);
         }
-        d1_vr_gun(1, 0, 10);
+        d1_vr_gun(1, (D1VrKick){0, 0}, 10);
         assert(headset_frame() && F.layers == 3 && F.panel && fabsf(F.mark.pose.position.x - 0.2f) < 1e-5f);  // the mark over it
         // looking about it stays; turned away it comes, and with a new pair or without
         F.yaw = 0.7f;
@@ -1007,7 +1007,7 @@ static void test_panel(void) {
         screen_free(&xr.eyes);
         screen_free(&xr.hud);
         screen_free(&xr.mark);
-        d1_vr_gun(0, 0, 0);
+        d1_vr_gun(0, (D1VrKick){0, 0}, 0);
     }
     g_with_panel = 0;
     d1_vr_hand_source(NULL);
