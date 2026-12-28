@@ -173,7 +173,7 @@ class BreachWaves(unittest.TestCase):
 class HandPlayed(unittest.TestCase):
     """agr-steps-hand-played.txt, the schedule a person plays: what the Ghost says and when the lamps come on (#1520)."""
     FOLDER = ROOT / 'ps4/fixtures/56578/mission'
-    LAMPS = ((M.BREACH, '0x4', 0), (M.BREACH, '0x4', 4))  # o_breach_control, o_breach_gating_lights
+    LAMPS = ((M.BREACH, '0x4', 0), (M.BREACH, '0x4', 1), (M.BREACH, '0x4', 4))  # o_breach_control, o_breach_doors_lights (the plate before the rifle), o_breach_gating_lights
 
     def setUp(self):
         lines = [l.split('#')[0].split() for l in (self.FOLDER / 'agr-steps-hand-played.txt').read_text(encoding='utf-8').splitlines()]
@@ -204,6 +204,9 @@ class HandPlayed(unittest.TestCase):
         ghost = self.first(15)  # "Another one of these hardened military systems..."
         for row in self.LAMPS:
             self.assertEqual((position(ghost, row), position(ghost + 1, row)), ((0, 0, 0.0), (1, 0, 1.0)))
+        for _, rows, _ in self.steps[ghost + 1:]:  # and nothing shuts the way again
+            for row in self.LAMPS:
+                self.assertIn(row not in rows or struct.unpack_from('<iif', bytes.fromhex(rows[row]), 0x58), (True, (1, 0, 1.0)))
         self.assertTrue(self.steps[ghost][0].startswith('^0x992bb471/0x1d/34|') and self.steps[ghost + 1][0].startswith('+'))
         self.assertTrue(self.steps[ghost + 1][2][4].startswith('incident=1851:'), 'the way to it opens: the rifle has to lie there')
 
