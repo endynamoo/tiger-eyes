@@ -19,6 +19,7 @@ typedef struct {
     // positions count bytes from the start and never wrap; each side's own on its own cache lines
     _Alignas(128) u64 put, sent, seen;       // the putting thread's: written up to, shown to the other side, its last look at `done`
     u64 waits;                               // times it waited because the queue was full
+    u64 wait_ns;                             // how long it waited, for room or for everything to be run
     _Alignas(128) _Atomic u64 head;          // messages up to here may be run
     _Alignas(128) _Atomic u64 done;          // messages up to here have been run
     _Alignas(128) _Atomic u64 want;          // the putting thread sleeps until `done` is here (~0: it doesn't sleep)

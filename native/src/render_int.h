@@ -38,6 +38,7 @@ typedef struct ShaderEnt {
     u32 used;  // the frame it was last drawn in
     u64 link;  // PS: hash of its input setup
     struct ShaderEnt* canon;  // the same code translated before at another address: its module is shared
+    u64 same_at;              // d1_signal_epoch() + 1 when its code was last found unchanged
     void* module;  // VkShaderModule (CS: its VkPipeline), made on first draw (on canon, when there is one). Last: only the recording thread touches it
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
@@ -92,6 +93,10 @@ static inline StageKey d1_stage_key(u64 addr, u64 fetch, u32 ps_ena, u32 ps_addr
 
 typedef struct { const u32* user; } DescCtx;
 int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]);
+// Descriptors of one stage read one after the other mostly come out of the same table: the pointers followed to it are
+// kept from one to the next (the same memory at the same moment). `out` is all zeros when it can't be read.
+typedef struct { const GcnRef* ref; u64 p; } DescChase;  // {0} to begin
+void d1_desc_next(const u32* user, const GcnRef* r, int dwords, u32 out[8], DescChase* c);
 
 // The split (off with D1_DRAW_SPLIT=0): the "d1 GPU" thread reads the command streams and hands what it finds to a second
 // thread, which records it (draw.c, "The split"; hle_gpu.c, recorder_run). NULL: one thread does both.
@@ -101,11 +106,19 @@ enum { DM_DRAW = DQ_USER, DM_CTX, DM_SYNC, DM_DROP, DM_FENCE, DM_DMA, DM_FLUSH, 
 enum { DRAIN_WRITE, DRAIN_COPY, DRAIN_DMA, DRAIN_ROOM, DRAIN_STATS, DRAIN_SWITCH, DRAIN_N };
 extern u64 d1_split_drains[DRAIN_N];
 void d1_split_drain(int why);
+u64 d1_signal_epoch(void);   // counts those moments: memory the game submitted earlier still holds the same while it stands
 void d1_split_signal(void);  // the game is about to learn that memory it submitted is free
 int d1_split_dma(u64 dst, u64 src, u64 n);
 int d1_draw_split(DrawQ* q);
 void d1_draw_run(const u32* ctx, const void* msg);
 void d1_draw_region(u32 r);
+
+// D1_AB=1: one run that compares: each of these is off for 10 s in turn, between 10 s with all of them on, and the log
+// says what a frame and a draw cost with and without it (hle_gpu.c, ab_tick). D1_AB_OFF=keep,core: off for the whole run.
+enum { D1_AB_KEEP = 1, D1_AB_CORE = 2, D1_AB_CODE = 4, D1_AB_SAME = 8, D1_AB_WINDOW = 16 };
+extern _Atomic u32 d1_ab_off;
+static inline int d1_ab_on(u32 what) { return !(atomic_load_explicit(&d1_ab_off, memory_order_relaxed) & what); }
+u64 d1_draw_count(void);  // draws recorded so far
 
 // draw.c
 void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di, const DrawImages* img);

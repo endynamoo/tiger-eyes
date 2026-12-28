@@ -84,12 +84,17 @@ void dq_send(DrawQ* q) {
 
 static void dq_wait(DrawQ* q, u64 until) {
     dq_send(q);
-    if ((q->seen = dq_look(&q->done, until)) >= until) return;
-    pthread_mutex_lock(&q->m);
-    atomic_store(&q->want, until);
-    while ((q->seen = atomic_load(&q->done)) < until) pthread_cond_wait(&q->room, &q->m);
-    atomic_store(&q->want, ~0ull);
-    pthread_mutex_unlock(&q->m);
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    if ((q->seen = dq_look(&q->done, until)) < until) {
+        pthread_mutex_lock(&q->m);
+        atomic_store(&q->want, until);
+        while ((q->seen = atomic_load(&q->done)) < until) pthread_cond_wait(&q->room, &q->m);
+        atomic_store(&q->want, ~0ull);
+        pthread_mutex_unlock(&q->m);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    q->wait_ns += (u64)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec));
 }
 
 void* dq_put(DrawQ* q, u32 kind, u32 bytes) {

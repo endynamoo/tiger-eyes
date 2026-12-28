@@ -612,8 +612,15 @@ static int headset_frame(void) {
     return 1;
 }
 
+#ifdef _WIN32
+void d1w_prof_add(const char* name);  // win32.c
+#endif
 static void* headset_thread(void* arg) {
     (void)arg;
+    pthread_setname_np(pthread_self(), "d1 headset");  // for the log's [cpu] line
+#ifdef _WIN32
+    d1w_prof_add("headset");
+#endif
     while (pump_events()) {
         if (!atomic_load(&xr.running)) usleep(20000);
         else if (!headset_frame()) break;

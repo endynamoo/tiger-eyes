@@ -11,6 +11,7 @@ static long replay_ms=123;
 static int replay_time(clockid_t id,struct timespec *t) { (void)id; t->tv_sec=1000+replay_ms/1000; t->tv_nsec=replay_ms%1000*1000000; return 0; }
 #define clock_gettime replay_time
 #include "../src/input.c"
+_Atomic u32 d1_ab_off;  // draw.c
 #include "../src/d1mouse.c"
 #include "../src/settings.c"
 #undef clock_gettime

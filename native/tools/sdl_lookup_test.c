@@ -20,6 +20,7 @@ static void *symbol(void *lib,const char *name) {
 #define dlopen library
 #define dlsym symbol
 #include "../src/input.c"
+_Atomic u32 d1_ab_off;  // draw.c
 #undef dlsym
 #undef dlopen
 void d1_log(const char *fmt,...) { (void)fmt; }

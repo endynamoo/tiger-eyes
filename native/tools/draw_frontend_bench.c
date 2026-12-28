@@ -18,6 +18,9 @@ int d1_mem_valid(u64 a, u64 n) {
     return a >= b && a - b <= sizeof prog && n <= sizeof prog - (a - b);
 }
 u64 d1_prof_now(void) { return 0; }
+_Atomic u32 d1_ab_off;
+static unsigned drawn;
+u64 d1_signal_epoch(void) { return drawn / 1000; }  // authored: a patrol's frame has some 17,000 draws and 15 to 20 epochs
 int d1_vk_enabled(void) { return 1; }  // enter the real frontend, with a recording sink instead of Vulkan
 int d1_draw_flatten(void) { return 0; }
 int d1_draw_direct_vsharp(void) { return 0; }
@@ -51,6 +54,7 @@ static u64 measure(int phase) {
     u32 tex[STAGE_MAX_RES][8];
     u64 begin = now();
     for (int i = 0; i < DRAWS; i++) {
+        drawn++;
         ctx[0x191] = (i / 16) & 1;  // authored cadence: two link states in groups of sixteen
         __asm__ volatile ("" : : : "memory");
         if (phase == 0) d1_render_draw(ctx, sh, uc, &di);
