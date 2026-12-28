@@ -81,6 +81,7 @@ enum {
     VA_RENDER_PACKET    = 0x26E3BE8,  // Y packet, published by 0x7EACA0 and cleared at 0x7EB51A
     VA_MAIN_VIEW        = 0x26F1360,  // world render view (built at 0x814A51, copied to FP_VIEW 0x26EFD50 at 0x814AD0)
     VA_FP_VIEW          = 0x26F1770,  // secondary render view (lea r14 at 0x814ADD)
+    VA_WEAPON_VIEW      = 0x26EFD50,  // the world view's copy with the weapon's own projection (0x814AD0, 0x814AD8)
     VA_VIEW_BUILD_FN    = 0x26F1FA0,  // -> view builder callback (0x52CE20)
     VA_PREVIEW_SCENE    = 0x27B9100,  // aligned scene base at 0xACD27D..0xACD293
     VA_PREVIEW_SCALE    = 0x167CB5C,  // RIP-relative scalar load at 0xACBB04
@@ -1966,7 +1967,21 @@ static int prepare_world_view(void) {
     return 1;
 }
 
+// Every matrix of the frame is there and nothing has read one yet: the world's, the weapon's, and the world's again
+// behind each of the two.
+static void stereo_frustum(void) {
+    if (!tl_vr.tag || !tl_vr.served) return;
+    float *world = (float*)(EB + VA_MAIN_VIEW + VIEW_PROJECTION), *weapon = (float*)(EB + VA_WEAPON_VIEW + VIEW_PROJECTION), was[16];
+    memcpy(was, world, sizeof was);
+    if (!d1_vr_frustum(tl_vr.tag, world)) return;
+    if (!memcmp(world + 16, was, sizeof was)) memcpy(world + 16, world, sizeof was);
+    if (!memcmp(weapon + 16, was, sizeof was)) memcpy(weapon + 16, world, sizeof was);
+    static int said;
+    if (!d1_vr_frustum(tl_vr.tag, weapon) && !said++) d1_log("[vr] the weapon's projection makes no sense: it will not be at its real depth");
+}
+
 static void on_view_fp(void) {
+    stereo_frustum();
     if (prepare_world_view()) {
         u64 fn = 0;
         memcpy(&fn, (const void*)(EB + VA_VIEW_BUILD_FN), 8);

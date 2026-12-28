@@ -457,7 +457,8 @@ What to know:
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
 | `D1_VR_LEAN` | 0.5 | how far the head may move from the game's camera, metres (0 to 5) |
 | `D1_VR_WORLD_SCALE` | 1 | game units in a metre (0.05 to 20). That it is 1 is not checked yet |
-| `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160). A 16:9 picture has to be this wide to be high enough |
+| `D1_VR_MAX_FOV` | 140 | the widest picture, degrees (60 to 160) |
+| `D1_VR_FRUSTUM` | `both` | `both`: the picture is as wide and as high as both eyes together need, with straight ahead in its middle. `eye`: only what that eye sees, which is less to draw, but what the game draws on the screen (crosshair, HUD) no longer meets between the eyes |
 
 ## Network (Project Tiger This PC servers)
 

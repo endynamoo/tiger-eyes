@@ -40,7 +40,8 @@ typedef struct {
     D1VrHead head;
     D1VrCam game;
     float base, lean[3];  // the body's yaw; the head's place from the game's camera, game axes, metres
-    float half[2][2];     // per eye, the picture's half angles as drawn (tangents); 0: its projection made no sense
+    float tan[2][4];      // per eye, the picture's edges as drawn (as in D1VrHead); all 0: its projection made no sense
+    int cut[2];           // d1_vr_frustum gave that eye's view its own edges
     u64 ns;
 } Pair;
 
@@ -58,7 +59,8 @@ static struct {
     u32 pairs, moved;     // for the log
     u64 log_ns;
     float knob[4];
-    int have_knobs;
+    int have_knobs, own_edges;
+    int cut_said;
 } V;                      // under g_m
 static atomic_int g_ready, g_clock_ok, g_hold;
 static _Atomic(D1VrSource) g_source;
@@ -74,6 +76,8 @@ static float knob(int i) {  // under g_m
         V.knob[MAX_FOV] = d1_vr_env("D1_VR_MAX_FOV", 140.0f, 60.0f, 160.0f);  // degrees across: 16:9 has to be this wide to be high enough
         V.knob[TURN] = d1_vr_env("D1_VR_TURN", 120.0f, 0.0f, 720.0f);         // degrees a second at full stick
         V.knob[LEAN] = d1_vr_env("D1_VR_LEAN", 0.5f, 0.0f, 5.0f);             // metres the head may leave the game's camera by
+        const char* e = getenv("D1_VR_FRUSTUM");  // both: straight ahead in the middle, wide enough for both eyes; eye: each eye's own
+        V.own_edges = e && !strcmp(e, "eye");
         V.have_knobs = 1;
     }
     return V.knob[i];
@@ -298,22 +302,69 @@ u32 d1_vr_view(D1VrCam* game, float late_yaw, float ref_yaw, int first_person, D
     return tag;
 }
 
+static Pair* pair_of(u32 tag) {  // under g_m
+    Pair* p = &V.pair[d1_vr_pair(tag) % PAIRS];
+    return tag && p->id == d1_vr_pair(tag) ? p : NULL;
+}
+
+// The game's matrix has x' = m0 x + m8 z, y' = m5 y + m9 z and w' = -z (row vectors): its middle needn't be straight
+// ahead, and across and up are separate, so the edges can be any four. The picture keeps its size in pixels.
+int d1_vr_frustum(u32 tag, float m[16]) {
+    if (!d1_vr_on() || !tag) return 0;
+    if (m[1] != 0 || m[2] != 0 || m[3] != 0 || m[4] != 0 || m[6] != 0 || m[7] != 0 || m[11] != -1 || !(m[0] > 0) || !(m[5] > 0)) return 0;
+    int e = d1_vr_eye(tag), say = 0;
+    float t[4], was[2] = {atanf(1 / m[0]), atanf(1 / m[5])};
+    pthread_mutex_lock(&g_m);
+    Pair* p = pair_of(tag);
+    if (p) {
+        float max = tanf(knob(MAX_FOV) * 0.5f * k_deg);
+        memcpy(t, p->head.tan[e], sizeof t);
+        if (!V.own_edges) {  // what is drawn in the middle of the screen (the crosshair) must be straight ahead for both eyes
+            float x = 0, y = 0;
+            for (int i = 0; i < 2; i++) {
+                x = fmaxf(x, fmaxf(fabsf(p->head.tan[i][0]), fabsf(p->head.tan[i][1])));
+                y = fmaxf(y, fmaxf(fabsf(p->head.tan[i][2]), fabsf(p->head.tan[i][3])));
+            }
+            t[0] = -x; t[1] = x; t[2] = y; t[3] = -y;
+        }
+        for (int i = 0; i < 4; i++) t[i] = fmaxf(-max, fminf(max, t[i]));
+        if (!(t[1] - t[0] > 0.1f) || !(t[2] - t[3] > 0.1f)) p = NULL;
+    }
+    if (p) {
+        m[0] = 2 / (t[1] - t[0]);
+        m[5] = 2 / (t[2] - t[3]);
+        m[8] = (t[1] + t[0]) / (t[1] - t[0]);
+        m[9] = (t[2] + t[3]) / (t[2] - t[3]);
+        p->cut[e] = 1;
+        say = !V.cut_said++;
+    }
+    pthread_mutex_unlock(&g_m);
+    if (say) d1_log("[vr] each eye's picture is %.1f by %.1f degrees (the game's own shape would be %.1f by %.1f)", (atanf(t[1]) - atanf(t[0])) / k_deg,
+                    (atanf(t[2]) - atanf(t[3])) / k_deg, 2 * was[0] / k_deg, 2 * was[1] / k_deg);
+    return p != NULL;
+}
+
 void d1_vr_projection(u32 tag, float fov, const float m[16]) {
     if (!d1_vr_on()) return;
     float x = fabsf(m[0]), y = fabsf(m[5]), t = tanf(radians(fov) * 0.5f);
     float half[2] = {1 / x, 1 / y}, aspect = y / x, k = half[0] / t;
+    float edge[4] = {(m[8] - 1) / x, (m[8] + 1) / x, (m[9] + 1) / y, (m[9] - 1) / y};
     int good = isfinite(half[0]) && isfinite(half[1]) && isfinite(k) && half[0] > 0.05f && half[0] < 12 && half[1] > 0.05f && half[1] < 12 &&
-               aspect > 0.4f && aspect < 4 && k > 0.2f && k < 5;
+               fabsf(m[8]) < 1 && fabsf(m[9]) < 1;
     int say = 0;
     pthread_mutex_lock(&g_m);
+    Pair* p = pair_of(tag);
+    int cut = p && p->cut[d1_vr_eye(tag)];  // then the shape is ours, and says nothing about the game's
+    if (!cut) good = good && aspect > 0.4f && aspect < 4 && k > 0.2f && k < 5;
     if (!good) {
         say = !V.bad_said++;
     } else {
-        if (V.k == 0) say = 2;
-        V.k = k;
-        V.aspect = aspect;
-        Pair* p = &V.pair[d1_vr_pair(tag) % PAIRS];
-        if (tag && p->id == d1_vr_pair(tag)) memcpy(p->half[d1_vr_eye(tag)], half, sizeof half);
+        if (!cut) {
+            if (V.k == 0) say = 2;
+            V.k = k;
+            V.aspect = aspect;
+        }
+        if (p) memcpy(p->tan[d1_vr_eye(tag)], edge, sizeof edge);
     }
     pthread_mutex_unlock(&g_m);
     if (say == 1) d1_log("[vr] no stereo: the view's projection makes no sense (%g, %g for a field of view of %g)", m[0], m[5], fov);
@@ -321,13 +372,13 @@ void d1_vr_projection(u32 tag, float fov, const float m[16]) {
                          2 * atanf(half[0]) / k_deg, 2 * atanf(half[1]) / k_deg, fov);
 }
 
-int d1_vr_drawn(u32 pair, D1VrPose eye[2], float half[2], u64* ns) {
+int d1_vr_drawn(u32 pair, D1VrPose eye[2], float tan[2][4], u64* ns) {
     pthread_mutex_lock(&g_m);
     const Pair* p = &V.pair[pair % PAIRS];
-    int ok = pair && p->id == pair && p->half[0][0] > 0 && p->half[1][0] > 0 && fabsf(p->half[0][0] - p->half[1][0]) < 1e-3f * p->half[0][0];
+    int ok = pair && p->id == pair && p->tan[0][1] > p->tan[0][0] && p->tan[1][1] > p->tan[1][0] && p->cut[0] == p->cut[1];
     if (ok) {
         memcpy(eye, p->head.eye, sizeof p->head.eye);
-        memcpy(half, p->half[0], sizeof p->half[0]);
+        memcpy(tan, p->tan, sizeof p->tan);
         *ns = p->ns;
     }
     pthread_mutex_unlock(&g_m);
