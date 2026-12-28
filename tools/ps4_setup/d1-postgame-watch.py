@@ -16,7 +16,7 @@ Two ways to reach those states:
   store on    D1_STORE=1: the fixtures would replace the tester's own Guardian in the per-player store, so the
               states go through the store's command file (D1_STORE_CONTROL) instead, and the store pushes its
               own profile to the client: `activity 164` + `xp 0`; `xp 900`; `complete 164`, then
-              `give 2390487995` (the Arcadia). Equipping it at the ship slot has no store command: left out.
+              `give 2390487994` (the Arcadia). Equipping it at the ship slot has no store command: left out.
 The mode is decided at each profile state, and the store counts as on if ANY source says D1_STORE=1: the env var,
 LOGS/server-environment.txt, RUN/server-environment.txt, RUN/store.env (what the responder itself ran with; this
 process may not inherit the set's environment). D1_STORE_CONTROL comes from the same sources. If no source can be
@@ -34,7 +34,7 @@ Sends no input and reads no game memory. Ends when the activity host (AH_PID; on
 from collections import deque
 import os, re, shutil, subprocess, sys, tempfile, time
 
-ARCADIA_HASH = 2390487995  # the Arcadia's item hash, as the brief's `give` line names it
+ARCADIA_HASH = 2390487994  # the Arcadia the original gave, which the results screen shows (the store gives it once)
 ACTIVITY = 164             # A Guardian Rises (index)
 # The servers colour their logs, inside the `conn{s=N}` span too.
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')

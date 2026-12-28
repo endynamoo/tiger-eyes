@@ -67,6 +67,16 @@ class Watch(unittest.TestCase):
     def settings(self, env=None):
         return watch.store_settings(str(self.run_dir), str(self.logs), env or {})
 
+    def test_the_ship_given_is_the_one_the_results_screen_shows(self):
+        """#1503: the served board names an item of its own; both are the ship with the orange panels of the original."""
+        fixtures = REPO / 'ps4/fixtures/56578'
+        items = (l.split('\t') for l in (fixtures / 'items/item-content-index.tsv').read_text(encoding='utf-8').splitlines() if l.startswith('0x'))
+        given = next(int(index) for hash_, index, *_ in items if int(hash_, 16) == watch.ARCADIA_HASH)
+        board = (fixtures / 'postgame/agr-postgame-scoreboard-arcadia-ratio30.draft.txt').read_text(encoding='utf-8')
+        image = bytes.fromhex(next(l.split()[6] for l in board.splitlines() if l.startswith('0x4786c0e0 0xf 0 ')))
+        reward = 0x10 + 0x120 + 0x10  # the first player row's reward, past its type (scoreboard_rows.rs)
+        self.assertEqual([int.from_bytes(image[reward + at:reward + at + 2], 'little') for at in (0x24, 0xBC)], [given, given])
+
     def quick_cue(self):
         (self.logs / 'activity-host.log').write_text('activity 0x6e0dae89 complete\n')
 
@@ -75,7 +85,7 @@ class Watch(unittest.TestCase):
 
     def test_store_on_sends_the_states_through_the_control_file_and_never_pushes_a_profile(self):
         self.assertEqual(self.watcher(True, control=True).run_loop(), 0)
-        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487995']])
+        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487994']])
         self.assertEqual(self.pushed, [])
         self.assertFalse((self.run_dir / 'profile-push.bin').exists())
         self.assertFalse((self.run_dir / 'profile-push.item').exists())
@@ -125,7 +135,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.taken.pop(0), ['kill 0x7'])
         a, b = '0xd10100000aaaa101', '0xd10100000bbbb101'
         self.assertEqual(self.taken, [[f'as {c} {line}' for line in batch]
-                                     for batch in (['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487995'])
+                                     for batch in (['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487994'])
                                      for c in (a, b)])
         self.assertEqual([p.split()[0] for p in self.published], ['postgame@5', 'postgame@7'])
 
@@ -134,7 +144,7 @@ class Watch(unittest.TestCase):
         now = 0
         w.clock = lambda: now
         w.sleep = lambda _: self.fail('the host must remain responsive')
-        w.store_state(['give 2390487995'], 'reward', self.control)
+        w.store_state(['give 2390487994'], 'reward', self.control)
         w.flush_store()
         now += w.taken_wait
         w.flush_store()
@@ -143,7 +153,7 @@ class Watch(unittest.TestCase):
         self.sleep(0)
         w.flush_store()
         self.sleep(0)
-        self.assertEqual(self.taken, [['give 2390487995']])
+        self.assertEqual(self.taken, [['give 2390487994']])
 
     def test_batches_still_queued_when_the_host_stops_are_all_sent(self):
         w = self.watcher(True, control=True)
@@ -161,7 +171,7 @@ class Watch(unittest.TestCase):
         (self.logs / 'activity-host.log').write_text('\n'.join(CUES) + '\n')
         w.start_timeout = -1  # the host is already gone at the first poll
         self.assertEqual(w.run_loop(), 0)
-        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487995']])
+        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487994']])
         self.assertNotIn('unsent', self.log())
 
     def test_a_store_that_is_gone_too_does_not_keep_the_watcher(self):
@@ -202,7 +212,7 @@ class Watch(unittest.TestCase):
 
         w.sleep = advance
         self.assertEqual(w.run_loop(), 0)
-        self.assertIn('as 0xd10100000aaaa101 give 2390487995', sum(self.taken, []))
+        self.assertIn('as 0xd10100000aaaa101 give 2390487994', sum(self.taken, []))
         self.assertLess(when['postgame@5'], 30)
         self.assertGreaterEqual(when['postgame@7'], 60)
         self.assertIn('without the rewards: not taken (connection 7)', self.log())
@@ -227,7 +237,7 @@ class Watch(unittest.TestCase):
         w.sleep = advance
         self.assertEqual(w.run_loop(), 0)
         self.assertEqual(len(self.published), 1)
-        self.assertEqual(self.taken, [['complete 164', 'give 2390487995']])
+        self.assertEqual(self.taken, [['complete 164', 'give 2390487994']])
 
     def test_pending_host_does_not_block_ordered_store_updates_or_settling(self):
         w = self.watcher(True, control=True)
@@ -264,7 +274,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(w.run_loop(), 0)
         self.assertEqual(attempts, [None, None])
         self.assertEqual(len(self.published), 1)
-        self.assertEqual(self.taken, [['complete 164', 'give 2390487995']])
+        self.assertEqual(self.taken, [['complete 164', 'give 2390487994']])
 
     def test_a_missing_board_still_requests_continue_and_a_slow_take_is_not_replayed(self):
         (self.fx / 'postgame/agr-postgame-scoreboard-arcadia-ratio30.draft.txt').unlink()
@@ -328,7 +338,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.settings(), (True, True, ''))
         (self.run_dir / 'store.env').write_text(f'D1_STORE=1\nD1_STORE_CONTROL={self.control}\n')
         self.assertEqual(self.watcher(None).run_loop(), 0)
-        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487995']])
+        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487994']])
         self.assertEqual(self.pushed, [])
 
     def test_no_readable_settings_pushes_no_profile_and_still_publishes(self):
@@ -360,7 +370,7 @@ class Watch(unittest.TestCase):
     def test_the_quick_cue_store_on_writes_no_profile_file(self):
         self.quick_cue()
         self.assertEqual(self.watcher(True, control=True).run_loop(), 0)
-        self.assertEqual(self.taken, [['complete 164', 'give 2390487995']])
+        self.assertEqual(self.taken, [['complete 164', 'give 2390487994']])
         self.assertEqual((self.pushed, self.extras), ([], []))
         self.assertIn('Breach rifle grant is skipped', self.log())
         self.assertEqual(len(self.published), 1)
@@ -398,8 +408,8 @@ class Watch(unittest.TestCase):
         # Each player's stages run once, on their own character; none is untargeted.
         self.assertEqual(self.taken, [[f'as {a} activity 164', f'as {a} xp 0'], [f'as {b} activity 164', f'as {b} xp 0'],
                                       [f'as {a} xp 900'], [f'as {b} xp 900'],
-                                      [f'as {a} complete 164', f'as {a} give 2390487995'],
-                                      [f'as {b} complete 164', f'as {b} give 2390487995']])
+                                      [f'as {a} complete 164', f'as {a} give 2390487994'],
+                                      [f'as {b} complete 164', f'as {b} give 2390487994']])
         # ...and the lists go to the connection that finished, scoreboard then phase 7, each time.
         self.assertEqual([p.split()[0] for p in self.published], ['postgame@5', 'postgame@7'])
         for pair in self.published:
@@ -414,7 +424,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(w.run_loop(), 0)
         self.assertEqual(len(self.published), 1)
         self.assertEqual({p.split()[0] for p in self.published}, {'postgame@5'})
-        self.assertEqual(self.taken[-1], ['as 0xd10100000aaaa101 complete 164', 'as 0xd10100000aaaa101 give 2390487995'])
+        self.assertEqual(self.taken[-1], ['as 0xd10100000aaaa101 complete 164', 'as 0xd10100000aaaa101 give 2390487994'])
 
     def test_mp_a_character_the_logs_do_not_name_gets_no_store_line_and_never_the_hosts(self):
         self.mp_logs([5])
