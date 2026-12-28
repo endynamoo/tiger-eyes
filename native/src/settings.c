@@ -601,7 +601,7 @@ static int legacy_key_taken(u16 sc, int exclude_act) {
 
 // The settings both the launcher's environment and F10 set (d1_env_value). settings.ini has the value in force,
 // "env.<name>": the launcher's at the last start ("-": none), and "was.<name>": the value before the launcher's.
-enum { E_FPS, E_FPS_GUARD, E_INTERP, E_PACE, E_MOUSE_REFRESH, E_FSR, E_FSR_SHARP, E_LOOK, E_ADS, E_INVERT, E_MOUSE, E_STATS, E_PROMPTS, E_FULLSCREEN, E_N };
+enum { E_FPS, E_FPS_GUARD, E_INTERP, E_PACE, E_MOUSE_REFRESH, E_FSR, E_FSR_SHARP, E_LOOK, E_ADS, E_INVERT, E_MOUSE, E_STATS, E_PROMPTS, E_VR_ICONS, E_FULLSCREEN, E_N };
 static const struct { const char *name, *env, *env2; size_t at; int real; } k_env[E_N] = {
 #define F(f) offsetof(D1Settings, f)
     [E_FPS] = {"fps", "D1_FPS", NULL, F(fps), 0},
@@ -618,6 +618,7 @@ static const struct { const char *name, *env, *env2; size_t at; int real; } k_en
     [E_MOUSE] = {"mouse", "D1_MOUSE", NULL, F(mouse), 0},
     [E_STATS] = {"stats", "D1_OVERLAY", NULL, F(stats), 0},   // the launcher's "Show the frame rate"
     [E_PROMPTS] = {"prompts", "D1_KBM_PROMPTS", NULL, F(prompts), 0},  // "Keyboard keys in the game's prompts"
+    [E_VR_ICONS] = {"vr_icons", "D1_VR_ICONS", NULL, F(vr_icons), 0},
     [E_FULLSCREEN] = {"fullscreen", "D1N_FULLSCREEN", "D1_FULLSCREEN", F(fullscreen), 0},
 #undef F
 };
@@ -641,6 +642,7 @@ static float from_env(int i, const char* e, float was) {
     case E_STATS: return !on ? 0 : was ? was : 2;
     // off is the controller's buttons; on is the choice made in F10 (or, when that was the controller, the last used)
     case E_PROMPTS: return !on ? 2 : was == 2 ? 0 : was;
+    case E_VR_ICONS: return !strcasecmp(e, "touch") ? 1 : !strcasecmp(e, "index") ? 2 : !strcasecmp(e, "game") ? D1_VR_ICONS_GAME : 0;  // else "auto"
     // anything but these means fullscreen (the Project Tiger launcher sets "borderless")
     case E_FULLSCREEN: return on && strcasecmp(e, "false") && strcasecmp(e, "no") && strcasecmp(e, "off") && strcasecmp(e, "windowed");
     default: return (float)on;
@@ -664,6 +666,7 @@ void d1_settings_load(void) {
     g_set.volume = 100;
     g_set.stats = 0;
     g_set.prompts = 0;
+    g_set.vr_icons = 0;
     d1_settings_default_mouse();
     d1_settings_default_keys();
     memset(g_env, 0, sizeof g_env);
@@ -703,6 +706,7 @@ void d1_settings_load(void) {
             else if (!strcmp(k, "volume")) g_set.volume = atoi(v);
             else if (!strcmp(k, "stats")) g_set.stats = atoi(v);
             else if (!strcmp(k, "prompts")) g_set.prompts = atoi(v);
+            else if (!strcmp(k, "vr_icons")) g_set.vr_icons = atoi(v);
             else if (!strcmp(k, "keys_newer")) ini_keys_newer = atoi(v) != 0;
             else if (!strncmp(k, "key.", 4)) {
                 int a = atoi(k + 4);
@@ -805,6 +809,7 @@ void d1_settings_load(void) {
     if (g_set.volume < 0) g_set.volume = 0;
     if (g_set.volume > 100) g_set.volume = 100;
     if (g_set.prompts < 0 || g_set.prompts > 2) g_set.prompts = 0;
+    if (g_set.vr_icons < 0 || g_set.vr_icons > D1_VR_ICONS_GAME) g_set.vr_icons = 0;
     if (!(g_set.look_sens > 0.01f && g_set.look_sens < 50)) g_set.look_sens = 1;
     if (!(g_set.ads_mult > 0.01f && g_set.ads_mult < 10)) g_set.ads_mult = 0.75f;
     if (!(g_set.cursor_sens > 0.01f && g_set.cursor_sens < 50)) g_set.cursor_sens = 1;
@@ -850,6 +855,7 @@ static void write_ini(void) {
     fprintf(f, "mouse = %d\nlook_sensitivity = %.3f\nads_multiplier = %.3f\ncursor_speed = %.3f\ninvert_y = %d\n", g_set.mouse,
             g_set.look_sens, g_set.ads_mult, g_set.cursor_sens, g_set.invert_y);
     fprintf(f, "volume = %d\nstats = %d\nprompts = %d\n", g_set.volume, g_set.stats, g_set.prompts);
+    if (g_set.vr_icons) fprintf(f, "vr_icons = %d\n", g_set.vr_icons);
     if (g_keys_newer) fprintf(f, "keys_newer = 1\n");
     // Keep writing key.N lines to settings.ini as a fallback/mirror (protects against read-only
     // or damaged cvars.xml and lets older builds read bindings back).

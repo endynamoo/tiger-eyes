@@ -637,8 +637,10 @@ int main(void) {
     vr_pad = (PadState){B_CROSS,128,60,100,128,0,255};
     s = busy; poll_vr(&s);  // used: the game reads the pad from here on, and shows its buttons
     assert(s.buttons == (B_SQUARE | B_CROSS) && s.ly == 10 && s.rx == 200 && s.l2 == 90 && s.r2 == 255);
-    assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD && prompts_pad == 1);
-    replay_ms += 1000; vr_pad = rest; s = rest; poll_vr(&s);
+    assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD && prompts_pad == 2);
+    prompts_pad = 1; s = busy; poll_vr(&s); assert(prompts_pad == 2);  // said again for as long as they are held
+    prompts_pad = 1; vr_pad = rest; s = rest; poll_vr(&s); assert(prompts_pad == 1);  // in the lap: whatever else is used
+    replay_ms += 1000;
     keys[26] = 1; sample(); assert(d1_input_active_device() == D1_INPUT_DEV_KBM);  // and the keyboard takes over again
     keys[26] = 0; sample(); vr_there = 0;
     d1_input_rumble(200, 30);

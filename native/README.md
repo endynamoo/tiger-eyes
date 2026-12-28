@@ -215,7 +215,7 @@ Useful environment variables:
 | `D1_COMPUTE=1` | run the game's compute shaders (experimental, off by default: none are run, only the SDK image copy). Each dispatch is waited for, so it is slow. A dispatch with anything not supported is not run at all and is named once in the log (`[compute]`) |
 | `D1_FEEDBACK_LOOP=1` | with `VK_EXT_attachment_feedback_loop_layout`: tell the driver when a draw samples a colour or depth buffer it also writes (experimental, off by default) |
 | `D1_PRESENT=immediate\|fifo\|mailbox` | choose the present mode (default mailbox, else immediate, else FIFO) |
-| `D1_PROMPTS_DEBUG=1` | show each button icon in the game's prompts as its code, e.g. `[E002]`, to find out which button it is |
+| `D1_PROMPTS_DEBUG=1` | show each button icon in the game's prompts as its code, e.g. `[E002]`, to find out which button it is. `vr`: as the buttons of a VR headset's controllers, without one |
 | `D1_USER_NAME=...` | the PSN name the game sees (default "Guardian") |
 | `D1_GAMEMODE=0` | Linux: `d1native-emu.sh` starts the game without `gamemoderun` (by default it asks for [GameMode](https://github.com/FeralInteractive/gamemode) when `gamemoderun` is installed) |
 
@@ -299,7 +299,8 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
   **Buttons in the game's prompts** (above the keys): pictures of your keys and of the mouse, such as
   "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Last used* follows
   whichever you touched last; prompts in menus change at once, ones in the world the next time they
-  appear. The other two keep to the keyboard and mouse or to the controller.
+  appear. The other two keep to the keyboard and mouse or to the controller. With a VR headset "controller" means its
+  controllers' own buttons too (see [VR headsets](#vr-headsets-experimental-off-by-default)).
   Icons with no key of their own keep the controller's picture.
   The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
   d1native: off is the controller's buttons, on is the choice made here (*Last used* if that was the
@@ -393,7 +394,7 @@ Closing the window stops the game and prints the summary.
 ### VR headsets (experimental, off by default)
 
 For PC VR headsets, through OpenXR. **Not yet run with the game**: `make check` covers it with a made-up headset
-(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
+(`tools/xr_screen_test.c`, `tools/xr_input_test.c`, `tools/vr_stereo_test.c`, `tools/vr_icons_test.c`), and `make vr_room` builds a room of plain shapes that shows the same
 head tracking and stereo in a real one.
 
 - `D1_VR=1`: the window's picture on a large flat screen. The game does not change.
@@ -451,11 +452,28 @@ mouse work beside them. **Not yet tried in a headset.**
 - `D1_VR_HAND=left` is for left-handed players: everything above with the hands the other way round (X is cross, A is square), but
   for Touch's menu button, which only the left controller has.
 
+The game's prompts show these buttons instead of the DualShock 4's while the headset's controllers are used: in menus and messages, in
+"Hold to pick up" and in the Ghost's menu. **Not yet seen in a headset.** What is drawn is asked of the layout itself, so it is always
+what the buttons do:
+
+- A, B, X and Y in a ring. An Index has A and B twice: a small L or R says which hand's.
+- A handle with an L or R: the arrow above it pulls the trigger, the one at its side squeezes the grip.
+- A ring with an L or R is a stick, with an arrow for a direction; a filled one is its click.
+- Two with a **+**: hold the first, use the second. The touchpad is a filled R + X, the d-pad a filled R + the left stick with an arrow.
+- They follow what was used last, as set in F10 > Controls: "Last used", or "Controller" for the headset's or a gamepad, whichever it was.
+  A gamepad takes over after a tenth of a second in which the headset's controllers aren't used, because some programs (Virtual
+  Desktop) can make a second, false gamepad out of them.
+- Whose buttons: F10 > Controls > "VR controllers' buttons", or `D1_VR_ICONS`. Automatic takes the controllers that
+  OpenXR names: Touch, Index or its simple controller.
+- `D1_PROMPTS_DEBUG=vr` shows them without a headset. `vr_icons_test sheet.ppm` draws them all.
+- What stays the game's: the two pictures of a stick with LS and RS on them, and whatever the controllers have no button for.
+
 | variable | default | |
 |---|---|---|
 | `D1_VR_HAND` | right | the hand that has the gun: `right` or `left` |
 | `D1_VR_RUMBLE` | 1 | how strong the controllers vibrate (0, off, to 4) |
 | `D1_VR_INPUT` | 1 | 0: the headset's controllers are not used at all |
+| `D1_VR_ICONS` | auto | the buttons in the game's prompts: `auto`, `touch`, `index`, or `game` for the DualShock 4's. F10 changes it while the game runs |
 | `D1_VR_SCREEN_WIDTH`, `D1_VR_SCREEN_DISTANCE` | 3, 2.5 | the flat screen, metres (0.5 to 20) |
 | `D1_VR_EYE` | - | the size of an eye's picture, such as `2688x2880`: the game renders in the shape of an eye instead of 16:9, so no width is drawn that nobody sees. Wins over `D1_RESOLUTION`. Menus have the same shape then |
 | `D1_VR_TURN` | 120 | how fast the stick turns the body, degrees a second (0 to 720) |
@@ -579,6 +597,7 @@ Not yet tested in the game, or between two PCs.
 - `src/d1xr.c`: the VR headset, through OpenXR: the flat screen (`D1_VR=1`) and showing the eyes
 - `src/d1vr.c`: head tracking and stereo (`D1_VR=2`): the eyes' cameras, the held clock, the aim
 - `src/d1xrinput.c`, `src/d1vrpad.h`: the headset's controllers: their OpenXR actions, vibration and where the hands are; the layout
+- `src/d1prompts.c`, `src/d1vrart.h`: keys, mouse buttons and the headset's controllers' buttons in the game's prompts; the pictures of the latter
 - `src/hle_net.c`: sockets, epoll, resolver, NetCtl, NP sign-in state, HTTP/HTTPS client
 - `d1native-emu.sh`: runs d1native from Project Tiger's `d1-linux.sh` (`run` or `hosted`)
 - `launcher/`, `Play-Native.sh`: Project Tiger: Native, the launcher (GPL-2.0-or-later)

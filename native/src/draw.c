@@ -3507,8 +3507,8 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
     VkBufferImageCopy rg[16];
     u64 o = start_off;
     // a picture that may be a pad button's is untiled here first and looked at: the staging memory is slow to read
-    static u8 small[128 * 128 * 4];
-    int look = type == 9 && L->bpe == 4 && L->blk == 1 && L->w == L->h && L->w >= 30 && L->w <= 128 && ((t[1] >> 20) & 0x3f) == 10;
+    static u8 small[64 * 64 * 4];
+    int look = type == 9 && L->bpe == 4 && L->blk == 1 && L->w == L->h && L->w >= 30 && L->w <= 64 && ((t[1] >> 20) & 0x3f) == 10;
     x->icon = 0;
     for (u32 l = 0; l < L->levels; l++) {
         u32 lw = L->w >> l ? L->w >> l : 1, lh = L->h >> l ? L->h >> l : 1;
@@ -3579,23 +3579,23 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
 #define TEX_FILM_NS 2000000000ull
 static int tex_film(const Tex* x) { return x->film && D.now - x->film < TEX_FILM_NS; }
 static u64 tex_look(const Tex* x, const u8* p, u64 n) { return tex_sum(p, n, x->film ? 4096 : 32); }
-// The view of a ready texture. A pad button's picture shows the key or mouse button instead while
-// those are in use; chosen at each draw, so it follows whichever was used last.
+// The view of a ready texture. A pad button's picture shows the key, the mouse button or the headset's controller's button
+// instead while those are in use; chosen at each draw, so it follows whichever was used last.
 static VkImageView tex_shown(Tex* x) {
     x->use_batch = D.flushes + 1;
     x->use_draw = D.draws;
     if (!x->icon) return x->view;
     int pic = d1_prompts_button(x->icon - 1);
-    static Tex shown[256];
-    if (pic <= 0 || pic >= 256) return x->view;
+    static Tex shown[3 * 256];
+    if (pic <= 0 || pic >= 3 * 256) return x->view;
     Tex* k = &shown[pic];
     if (k->view) { k->use_batch = D.flushes + 1; k->use_draw = D.draws; return k->view; }
-    enum { N = 84 };  // twice the game's 42
-    static u8 px[N * N * 4];
+    static u8 px[168 * 168 * 4];
+    const u32 N = d1_render_height() > 2160 ? 168 : 84;  // twice the game's 42, or four times for a large eye picture
     u32 t[8] = {0, (10u << 20) | (x->key[1] & (0xfu << 26)), (N - 1) | (N - 1) << 14, 0xfac | 8u << 20 | 9u << 28, (N - 1) << 13};
     TexLayout L;
     if (tex_layout(t, 9, &L)) return x->view;
-    d1_prompts_button_draw(pic, px, N);
+    d1_prompts_button_draw(pic, px, (int)N);
     if (tex_upload(k, t, 9, &L, px)) return x->view;
     k->use_batch = D.flushes + 1;
     k->use_draw = D.draws;

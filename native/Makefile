@@ -271,7 +271,7 @@ ifeq ($(CHECK_PLATFORM),linux)
 check: $(if $(filter fsr_test,$(CHECK_NAMES)),build/check/fsr_test) check-interp check-settings
 endif
 check: $(CHECK_RUNS)
-$(filter-out run-offline-xlate_vktest run-offline-settings_path_test,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
+$(filter-out run-offline-xlate_vktest run-offline-settings_path_test run-offline-vr_icons_test,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
 	./$<
 
 run-offline-xlate_vktest: xlate_vktest
@@ -280,6 +280,10 @@ run-offline-xlate_vktest: xlate_vktest
 	D1_DIRECT_VSHARP=1 X8=1 ./$<
 	D1_DIRECT_VSHARP=1 VERTEX=1 ./$<
 	D1_SHADER_IFS=0 ./$<
+
+run-offline-vr_icons_test: build/check/vr_icons_test$(CHECK_SUFFIX)
+	./$<
+	./$< left
 
 run-offline-settings_path_test: build/check/settings_path_test
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; env -i ./$< "$$tmp"
@@ -315,7 +319,7 @@ build/check/rate_pacer_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread -lm
 ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
-build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
+build/check/button_picture_test: src/d1prompts.c src/d1vrart.h src/d1vrpad.h src/d1xrinput.h src/d1.h src/settings.h
 build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
 # Same-translation-unit tests retain only the offline functions they exercise.
 build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
@@ -356,6 +360,11 @@ ifeq ($(CHECK_PLATFORM),windows)
 $(VR_TESTS): CHECK_SOURCES := src/win32.c
 $(VR_TESTS): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections -fno-asynchronous-unwind-tables
 endif
+# the pictures of the controllers' buttons; vr_icons_test <file>.ppm draws them all
+build/check/vr_icons_test$(CHECK_SUFFIX): src/d1prompts.c src/d1vrart.h src/d1vrpad.h src/d1xrinput.c src/d1xrinput.h src/d1vr.c src/d1vr.h src/d1.h src/settings.h
+build/check/vr_icons_test$(CHECK_SUFFIX): CHECK_SOURCES := src/d1xrinput.c src/d1vr.c $(if $(filter windows,$(CHECK_PLATFORM)),src/win32.c)
+build/check/vr_icons_test$(CHECK_SUFFIX): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections $(if $(filter windows,$(CHECK_PLATFORM)),-fno-asynchronous-unwind-tables)
+build/check/vr_icons_test$(CHECK_SUFFIX): CHECK_LIBS := -pthread
 build/check/net_bind_test: src/hle_net.c src/d1.h src/d1_moved.h
 build/check/net_moved_test$(CHECK_SUFFIX): src/d1_moved.h
 build/check/net_bind_test: CHECK_LIBS := -pthread -ldl

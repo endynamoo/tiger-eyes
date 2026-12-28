@@ -7,7 +7,13 @@ static long g_ms = 5000;  // the test's own clock
 static int test_clock(clockid_t id, struct timespec* t) { (void)id; t->tv_sec = g_ms / 1000; t->tv_nsec = g_ms % 1000 * 1000000; return 0; }
 #undef clock_gettime
 #define clock_gettime test_clock
+// The layout, or another one in its place, to see that the pictures' names follow it
+#include "../src/d1vrpad.h"
+static __attribute__((unused)) int g_other_layout;
+static __attribute__((unused)) int layout(D1VrPad* p, const D1VrControls* in, u64 now, PadState* out);
+#define d1vp_step layout
 #include "../src/d1xrinput.c"
+#undef d1vp_step
 #include "../src/d1vr.c"
 #undef clock_gettime
 #include <stdarg.h>
@@ -51,6 +57,22 @@ static void env(const char* name, const char* value) {
 #define KEY_X FAKE_L "input/x/click"
 #define KEY_Y FAKE_L "input/y/click"
 #define KEY_MENU FAKE_L "input/menu/click"
+
+// Free grips: their buttons are under the held menu button, and the touchpad is a long press of A.
+static int layout(D1VrPad* p, const D1VrControls* c, u64 now, PadState* out) {
+    if (!g_other_layout) return d1vp_step(p, c, now, out);
+    D1VrControls h = *c;
+    static u64 since[2];
+    u64* a_at = &since[p == &in.pad];
+    *a_at = !c->a ? 0 : *a_at ? *a_at : now;
+    h.l1 = c->menu ? c->l2 : 0;
+    h.r1 = c->menu ? c->r2 : 0;
+    if (c->menu) h.l2 = h.r2 = 0;
+    h.menu = 0;
+    int r = d1vp_step(p, &h, now, out);
+    if (*a_at && now - *a_at > 1000) out->buttons = (out->buttons & ~(u32)D1VP_CROSS) | D1VP_TOUCHPAD;
+    return r;
+}
 
 static const XrSession k_session = (XrSession)(uintptr_t)2;
 static u32 g_ever;  // every button of the pad seen so far
@@ -522,6 +544,121 @@ static void test_left_handed(void) {
     env("D1_VR_HAND", "");
 }
 
+// What a picture's name says, pressed on the controllers: the game gets that very button, and no other.
+static void part_of(const char** name, const char* holds, char path[96], float* x, float* y, char* way) {
+    const char* s = *name;
+    int touch = !strcmp(holds, FAKE_TOUCH), simple = !strcmp(holds, FAKE_SIMPLE), right = *s == 'A' || *s == 'B';
+    if ((*s == 'L' || *s == 'R')) right = *s++ == 'R';
+    char what = *s++;
+    *way = *s && strchr("!_^v<>", *s) ? *s++ : 0;
+    *name = s;
+    *x = 1;
+    *y = 0;
+    const char* part = what == 'T' ? simple ? "select/click" : "trigger/value" : what == 'G' ? touch ? "squeeze/value" : "squeeze/force" : what == 'M' ? "menu/click"
+                     : what == 'P' ? "trackpad/force" : what == 'S' ? *way == '!' || *way == '_' ? "thumbstick/click" : "thumbstick" : NULL;  // (a held one is held longer)
+    char key[] = {(char)(what | 0x20), '/', 'c', 'l', 'i', 'c', 'k', 0};
+    if (!part) assert(what == 'A' || what == 'B' || what == 'X' || what == 'Y');
+    snprintf(path, 96, "%sinput/%s", right ? FAKE_R : FAKE_L, part ? part : key);
+    if (what == 'S' && !strcmp(part, "thumbstick")) {
+        *x = (float)(*way == '>') - (float)(*way == '<') + (float)!*way;
+        *y = (float)(*way == '^') - (float)(*way == 'v');
+    }
+}
+static u32 seen_in(int ms) {
+    u32 all = 0;
+    for (int t = 0; t < ms; t += 11) {
+        frame();
+        PadState p = pad();
+        all |= p.buttons | (p.lx != 128 || p.ly != 128 ? D1_XRIN_LSTICK : 0) | (p.rx != 128 || p.ry != 128 ? D1_XRIN_RSTICK : 0);
+    }
+    return all;
+}
+static u32 pressed_by(const char* name, const char* holds) {
+    char one[96], two[96], way;
+    float x, y;
+    u32 got = 0;
+    part_of(&name, holds, one, &x, &y, &way);
+    fake_push(one, x, y);
+    if (*name == '+') {
+        assert(!seen_in(300) || g_other_layout);
+        name++;
+        part_of(&name, holds, two, &x, &y, &way);
+        fake_push(two, x, y);
+        got = seen_in(80);
+        fake_push(two, 0, 0);
+        got |= seen_in(110);
+        fake_push(one, 0, 0);
+        assert(!(seen_in(300) & ~got) || g_other_layout);
+    } else {
+        got = seen_in(way == '_' ? 1600 : 80);
+        if (way == '_') got &= ~(u32)D1VP_CROSS;  // (before it was long)
+        fake_push(one, 0, 0);
+        got |= seen_in(300);
+    }
+    assert(!*name);
+    return got;
+}
+static void test_shows(void) {
+    static const char* const holds[] = {FAKE_TOUCH, FAKE_INDEX, FAKE_SIMPLE};
+    for (int other = 0; other < 2; other++)
+        for (int left = 0; left < 2; left++)
+            for (int k = 0; k < 3; k++) {
+                env("D1_VR_HAND", left ? "left" : "");
+                g_other_layout = other;
+                memset(&K, 0, sizeof K);
+                begin(holds[k]);
+                after(11);
+                int shown_n = 0;
+                char name[D1_XRIN_NAME], fixed[D1_XRIN_NAME];
+                for (int bit = 0; bit < 23; bit++) {
+                    if (!d1_xrin_shows(1u << bit, D1_XRIN_AUTO, name)) { assert(!name[0]); continue; }
+                    shown_n++;
+                    u32 got = pressed_by(name, holds[k]);
+                    if (got != 1u << bit) printf("%s, %s%s: %s gives %06x, not %06x\n", holds[k], left ? "left" : "right", other ? ", other layout" : "", name, got, 1u << bit);
+                    assert(got == 1u << bit);
+                    assert(k == 2 || (d1_xrin_shows(1u << bit, k ? D1_XRIN_INDEX : D1_XRIN_TOUCH, fixed) && !strcmp(name, fixed)));
+                }
+                assert(shown_n == (k == 2 ? other ? 4 : 4 : other ? 17 : 18));  // every button there is; options has no place in the other one
+            }
+    // the names themselves
+    static const struct { u32 button; const char *touch, *index, *touch_left; } want[] = {
+        {D1VP_CROSS, "A", "RA", "X"}, {D1VP_CIRCLE, "B", "RB", "Y"}, {D1VP_SQUARE, "X", "LA", "A"}, {D1VP_TRIANGLE, "Y", "LB", "B"},
+        {D1VP_L2, "LT", "LT", "RT"}, {D1VP_R2, "RT", "RT", "LT"}, {D1VP_L1, "LG", "LG", "RG"}, {D1VP_R1, "RG", "RG", "LG"},
+        {D1VP_L3, "LS!", "LS!", "RS!"}, {D1VP_R3, "RS!", "RS!", "LS!"}, {D1VP_OPTIONS, "LM", "LP", "LM"}, {D1VP_TOUCHPAD, "RS_+X", "RS_+LA", "LS_+A"},
+        {D1_XRIN_LSTICK, "LS", "LS", "RS"}, {D1_XRIN_RSTICK, "RS", "RS", "LS"}, {D1VP_UP, "RS_+LS^", "RS_+LS^", "LS_+RS^"},
+        {D1VP_LEFT, "RS_+LS<", "RS_+LS<", "LS_+RS<"}, {D1VP_UP | D1VP_DOWN, "RS_+LS|", "RS_+LS|", "LS_+RS|"},
+        {D1VP_UP | D1VP_DOWN | D1VP_LEFT | D1VP_RIGHT, "RS_+LS", "RS_+LS", "LS_+RS"}, {D1VP_CROSS | D1VP_CIRCLE, "", "", ""}, {D1VP_UP | D1VP_CROSS, "", "", ""}, {0, "", "", ""}};
+    g_other_layout = 0;
+    for (int left = 0; left < 2; left++) {
+        env("D1_VR_HAND", left ? "left" : "");
+        for (int started = 0; started < 2; started++) {  // the same before there is a headset
+            memset(&shown.known, 0, sizeof shown.known);
+            if (started) fresh();
+            for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
+                char name[D1_XRIN_NAME];
+                assert(d1_xrin_shows(want[i].button, D1_XRIN_TOUCH, name) == (want[i].touch[0] != 0) && !strcmp(name, left ? want[i].touch_left : want[i].touch));
+                if (!left) assert(d1_xrin_shows(want[i].button, D1_XRIN_INDEX, name) == (want[i].index[0] != 0) && !strcmp(name, want[i].index));
+            }
+        }
+    }
+    env("D1_VR_HAND", "");
+    // it follows the controllers in the hands, one of them asleep too; and a layout that changes while the game runs
+    char name[D1_XRIN_NAME];
+    fresh();
+    after(11);
+    assert(d1_xrin_shows(D1VP_SQUARE, D1_XRIN_AUTO, name) && !strcmp(name, "X"));
+    K.holds = FAKE_INDEX;
+    after(1100);
+    assert(d1_xrin_shows(D1VP_SQUARE, D1_XRIN_AUTO, name) && !strcmp(name, "LA"));
+    K.off[1] = 1;
+    after(1100);
+    assert(d1_xrin_shows(D1VP_SQUARE, D1_XRIN_AUTO, name) && !strcmp(name, "LA"));
+    g_other_layout = 1;
+    after(3300);
+    assert(d1_xrin_shows(D1VP_L1, D1_XRIN_TOUCH, name) && !strcmp(name, "LM_+LT") && d1_xrin_shows(D1VP_TOUCHPAD, D1_XRIN_TOUCH, name) && !strcmp(name, "A_"));
+    g_other_layout = 0;
+}
+
 static void test_without(void) {
     PadState p;
     memset(&K, 0, sizeof K);
@@ -560,6 +697,7 @@ int main(void) {
     test_kinds();
     test_hands();
     test_left_handed();
+    test_shows();
     test_without();
     puts("xr_input_test: ok");
     return 0;
