@@ -25,11 +25,18 @@ MEM = os.path.join(HERE, 'brain-memory.json')
 STYLES = ['wide-strafe', 'tight-strafe', 'push', 'circle']
 JUMP = 0x10
 # 15:50 (your inputs recorded at 60 Hz, p0actions.py): reload = +4 bit 0x20000000 (after a 0.1 s 0x800000),
-# grenade = 0x80000000, crouch = 0x1, jump = 0x10 (+0x20 with it), melee = +0x78 pulse 3 -> 1 -> 0,
+# grenade = 0x80000000, crouch = 0x1, jump = 0x10 (+0x20 with it), reload = +0x78 pulse 3 -> 1 -> 0,
 # weapon switch = +0x80 1 -> 0.
 RELOAD, GRENADE, CROUCH, JUMP2 = 0x20000000, 0x80000000, 0x1, 0x20  # 56578 eboot address, unverified
 INTERACT = 0x8        # read in the executable (56578): action +4 bit 3 = "use this" (see USE_CONTROL)
-MELEE_FIELD = 0x78
+SQUARE = 0x78         # reload; 3: Square is down
+# One byte for each ability slot: +0x34 grenade, +0x35 super, +0x36 melee, +0x37 jump, +0x38 sprint. Read in the executable (56578): the control map writes them (0x748CB1,
+# 0x748DE7 to 0x748DFF), the component of each slot reads its own (0x5AB60F, 0x5AB630). A super that cannot start presses +0x36 itself (0x5AB90B): so the bots' "melee" on
+# +0x35 did punch, and spent a super that was charged. A player's own record agrees: the Golden Gun came with +0x35, R1 with a sword is +0x36. +0x3A is the Ghost, +0x3C an
+# emote. CB_OLD_ABILITY_BYTES=1 is as it was
+ABILITIES, SPRINT_WORD = 0x34, 0x38
+GRENADE_B, SUPER_B, MELEE_B = 1, 1 << 8, 1 << 16
+OLD_ABILITY_BYTES = os.environ.get('CB_OLD_ABILITY_BYTES', '0') == '1'
 FIRE = 0x00800000    # action +4 flag: fire (12:47 UTC: R2 pad replay on you -> your action carries +4 bit 0x800000 | 56578, unverified
                      # and +0x70 = 1.0 exactly while control 1 (fire) is held). +0x70 stays 1.0 in every bot action.
 FOCUS = None          # a player index every enemy of it hunts (tests: 0 = you)
@@ -219,6 +226,7 @@ class Brain:
         self.heavy_at, self.heavy_until = time.time() + random.uniform(20, 40), 0.0               # player -> last time this bot fired at him (kill credit)            # aim / fight knobs; the learner sets them per life
         self.trigger_time = 0.0          # seconds of trigger since the last reload
         self.reload_until = 0.0
+        self.saw_t = -9.0                   # when somebody was last in sight and in range (may_run)
         self.melee_at, self.melee_step = 0.0, 0
         self.grenade_at, self.grenade_until = 0.0, 0.0
         self.crouch_until = 0.0
@@ -606,6 +614,13 @@ class Brain:
             over += [(0x20, 0.0), (0x24, 0.0)]
         over.append((0x38, int(mv_.get(0x38, 0)) & ~1))
 
+    def may_run(self, forward, sideways, seen, now):
+        """On the way to somewhere: straight on, half a second after the last sight of somebody (or they would take it up again at every corner), and not
+        with the hands on the magazine, which running would break off."""
+        if seen:
+            self.saw_t = now
+        return forward >= 0.7 and abs(sideways) < 0.4 and now - self.saw_t > 0.5 and now >= self.reload_until
+
     def hazard_guard(self, me, over):
         """The clamp only moved ROUTE goals, so fights, hunts, the nav planner's path and strafes still walked into the
         laser mesh. This is the last word on every move while a no-go circle is in force.
@@ -749,6 +764,13 @@ class Brain:
                     best, bd = pz[0], math.dist(me[:2], pz[0][:2])
         return best
 
+    def way_to(self, me, goal):
+        """(the way there, True), or when there is none (the way to where it gets nearest to that place, or None: it is there; False)."""
+        pth_ = on_ground(NAV.path(me, goal), me)
+        if pth_ or not hasattr(NAV, 'nearest'):
+            return pth_, True
+        return on_ground(NAV.nearest(me, goal), me), False
+
     def nav_waypoint_to(self, me, goal, now):
         """Next nav-mesh waypoint toward `goal` (re-planned each second); None when the straight way is fine."""
         dt_ = getattr(self, 'detour', None)
@@ -762,9 +784,11 @@ class Brain:
         if now >= getattr(self, 'navt_at', 0) or g_ is None or math.dist(g_[:2], goal[:2]) > 3.0:
             self.navt_goal = tuple(goal)
             self.navt_at = now + 1.5 + 0.07 * (self.i % 5)      # 21:45: staggered, a little less often
-            pth = on_ground(NAV.path(me, goal), me)
+            pth, there_ = self.way_to(me, goal)
             # a detour of more than 30 % means there is something in the way
-            if pth and len(pth) > 1:
+            if not there_:                       # (as near as one gets; straight on would be into what keeps it from there)
+                self.navt_path = pth
+            elif pth and len(pth) > 1:
                 L = sum(math.dist(pth[i][:2], pth[i + 1][:2]) for i in range(len(pth) - 1))
                 # a goal on another floor always takes the
                 # route (the straight line runs into the wall under the stairs), and so does a bot that just got stuck
@@ -824,7 +848,7 @@ class Brain:
                 self.nav_at = now + 0.3
                 self._nav_direct = True
             else:
-                self.nav_path = on_ground(NAV.path(me, goal), me) if goal else None
+                self.nav_path = self.way_to(me, goal)[0] if goal else None
                 if goal is not None and not self.nav_path and (STRIKE_ROUTE or HOLD_JOB.get('spots', {}).get(self.i) or (RAID is not None and RAID.on)):
                     # no route over the AI mesh (the bot or the goal is off it): head for the goal itself
                     # instead of a random heading
@@ -1861,9 +1885,20 @@ class Brain:
             self.dj_window = None
         return any(a_ <= now < b_ for a_, b_ in plan)
 
+    @staticmethod
+    def ability_word(grenade, melee, since_tap=None):
+        """(the word at +0x34, does it press any of them): a melee is the melee's byte and nothing else, a super the super's. since_tap: s since it began to press its super, or None."""
+        tap_ = since_tap is not None and since_tap < 0.16
+        if OLD_ABILITY_BYTES:                         # (L1 first, then R1, one press each; and R1 for a melee)
+            grenade, melee = ((1, 0) if since_tap < 0.07 else (0, 1)) if tap_ else (grenade, melee)
+            word_ = (GRENADE_B if grenade else 0) | (SUPER_B if melee else 0)
+        else:
+            word_ = SUPER_B if tap_ else (GRENADE_B if grenade else 0) | (MELEE_B if melee else 0)
+        return word_, bool(word_)
+
     def ability_swap(self, now, pressing):
         """13 Dec 19:59 (abilprobe 1 short swap, eboot 56578): a bot WITHOUT your identity does nothing on grenade
-        (+0x34) or melee (+0x35); with your identity (record +0x620) for the press + 0.3 s it throws / swings (melee
+        (+0x34) or melee (+0x35 then: the super's byte, see ABILITIES); with your identity (record +0x620) for the press + 0.3 s it throws / swings (melee
         timer reset, grenade + melee animations), and super works either way. So a non-local bot borrows your identity
         only while it presses grenade or melee, and gets its own back right after. Teammates that already carry it
         (localallies) are left alone. OPEN: whether a grenade / melee thrown under your identity can damage YOU (a
@@ -2488,6 +2523,12 @@ class Brain:
             if fw_s >= 0.7 and abs(st_s) < 0.4 and not seen_s and going_:
                 sprint_ = 1
                 SC['travel_sprint_steps'] = SC.get('travel_sprint_steps', 0) + 1
+        # the Crucible has no route and nobody to follow, so whoever was only getting somewhere walked all the way
+        if RUN and STREAMER and not STRIKE_ROUTE and not FOLLOW:
+            mv_s = dict(over)
+            if self.may_run(mv_s.get(0x20, 0.0), mv_s.get(0x24, 0.0), tgt and not hidden_ and dist < far_m_, now) and not sprint_:
+                sprint_ = 1
+                SC['travel_sprint_steps'] = SC.get('travel_sprint_steps', 0) + 1
         if firing or (tgt and not hidden_ and dist < far_m_ and now >= self.react_at):
             sprint_ = 0
         if STREAMER and now < getattr(self, 'slide_until', 0):
@@ -2732,8 +2773,7 @@ class Brain:
                     self.ammo_seen[k_] = (mag_, (self.ammo_seen.get(k_) or (None, None))[1])
             except Exception:  # noqa: BLE001  (step imports struct locally further down: no struct.error here)
                 self._mag_prev = None
-        # 16:09 (all your input fields, one action at a time): reload = +0x78 3 -> 1 -> 0, melee = +0x34 = 1
-        # (R1, ~0.2 s), grenade = +0x38 = 1 (L1), super = both (L1 + R1); a Golden Gun then shows weapon slot 3.
+        # 16:09 (all your input fields, one action at a time): reload = +0x78 3 -> 1 -> 0 (the abilities: see ABILITIES)
         # reload like a person: after ~2.5 s of trigger, or in a lull with a part-used magazine
         reload, lull_ = 0, False
         mag_ = getattr(self, '_mag_prev', None)
@@ -2890,9 +2930,9 @@ class Brain:
         # no aim rule for tethers: the tether's team is fixed in run_team, super_teams
         if SUPER_TAP and tgt and 8 < dist < 30 and good_moment_ and not hidden_ and not getattr(self, 'near_you_', False) and clear_of_you_ \
                 and now >= getattr(self, 'super_at', 0) and (abs(err) < 0.5 or god_on):
-            # 16 Dec 02:15 (superlog.py, YOUR Golden Gun): L1 one frame (grenade byte), R1 the next frame (melee byte),
+            # 16 Dec 02:15 (superlog.py, YOUR Golden Gun): L1 one frame (+0x34), then R1 with it (+0x35),
             # released; the gun becomes a new one 0.6 s later. No known charge field, so the tap is simply tried every
-            # 15 s at a good moment; an uncharged super does nothing (the slot logic sees no new gun)
+            # 15 s at a good moment; an uncharged super is a punch (0x5AB90B; the slot logic sees no new gun)
             self.super_at, self.super_tap_at = now + 15, now
             SC['super_presses'] = SC.get('super_presses', 0) + 1
             self.super_pressed_at = now
@@ -2905,35 +2945,23 @@ class Brain:
             self.super_pressed_at = now
             self.super_try_until = now + 2.0
         sup = 1 if now < getattr(self, 'super_until', 0) else 0
-        # 17:35 (padpoke.py: your input record pressed control by control; meleetest.py: bot 5 next to you killed you
-        # in 3.2 s): these are BYTES. Melee = byte +0x35, grenade = byte +0x38, super = byte +0x3A.
-        # 13:50 keyprobe.py (your keys, in world): grenade (q) = byte +0x34, sprint (shift + forward) = +0x38. The
-        # grenade used to sit on +0x38 and overwrote the sprint every step (no sprint, so no slides).
-        # input bytes (keyprobe 13:50 + padpoke 17:35): +0x34 grenade (L1), +0x35 melee (R1), +0x38 sprint (L3),
-        # +0x3A super
-        # 15:30 second audit: NOT L1+R1 - STATUS 17:35 padpoke found the super on its own byte +0x3A (pressing it brought
-        # your Golden Gun out), and pressing L1+R1 as well would throw a grenade and melee in the same instant
-        l1_b = 1 if l1 else 0
-        r1_b = 1 if r1 else 0
-        st_ = getattr(self, 'super_tap_at', None)
-        if st_ is not None and now - st_ < 0.16:      # the super tap: L1 first, then R1, one press each
-            l1_b, r1_b = (1, 0) if now - st_ < 0.07 else (0, 1)
         # 06:35 (supers cast at targets 57-69 m away, 0 hits in the next 10 s, though the super press needs a target
-        # within 25 m): grenade (L1) and melee (R1) held together IS the super on PS4. A grenade and a melee that
-        # overlap by chance spent the super; now never both in one step unless the super is meant
-        if l1_b and r1_b and not sup:
-            l1_b = 0
+        # within 25 m): grenade (L1) and melee (R1) held together IS the super on PS4. Nobody presses both and means both
+        if l1 and r1 and not sup:
+            l1 = 0
             SC['l1r1_split'] = SC.get('l1r1_split', 0) + 1
-        self.ability_swap(now, bool(l1_b or r1_b))
+        st_ = getattr(self, 'super_tap_at', None)
+        word_, press_ = self.ability_word(l1 if STREAMER else 0, r1, None if st_ is None else now - st_)
+        self.ability_swap(now, press_ or bool(l1))
         self._sprint_now = sprint_ if STREAMER else 0
-        over += [(0x34, (r1_b << 8) | (l1_b if STREAMER else 0)), (0x38, (sprint_ if STREAMER else l1) | (sup << 16))]
+        over += [(ABILITIES, word_), (SPRINT_WORD, (sprint_ if STREAMER else l1) | (sup << 16))]
         # crouch now and then behind a fight, like a person peeking
         # on a strike route this peek crouch came while the bot was walking your path; there only in a fight it stands in)
         if tgt and dist > 15 and random.random() < 0.002 and not (STRIKE_ROUTE and self.state not in ('fight', 'ambush')):
             self.crouch_until = now + random.uniform(0.6, 1.5)
         if now < self.crouch_until:
             flags |= CROUCH
-        over.append((MELEE_FIELD, reload))
+        over.append((SQUARE, reload))
         # 06:25 revive: next to where you fell, hold interact (and stop shooting, as a person reviving does)
         job_ = self.revive_job()
         # a bot reviving a teammate fights first if an opponent is in sight within 25 m (the revive waits)
@@ -2978,7 +3006,7 @@ class Brain:
                 yaw_, pitch_, fwd_, str_ = self.revive_you(me, now)
                 self.yaw, self.pitch = yaw_, pitch_
                 flags = (flags & ~(JUMP | JUMP2 | CROUCH | RELOAD | GRENADE)) | INTERACT
-                over += [(0x08, yaw_), (0x0C, pitch_), (0x20, fwd_), (0x24, str_), (0x34, 0), (0x38, 0), (MELEE_FIELD, 0)]
+                over += [(0x08, yaw_), (0x0C, pitch_), (0x20, fwd_), (0x24, str_), (ABILITIES, 0), (SPRINT_WORD, 0), (SQUARE, 0)]
         else:
             self.reviving = False
         # work for its hands (hands.py: a sword or a relic to pick up, to carry, to hit with): raid.py says the whole step
@@ -3002,10 +3030,10 @@ class Brain:
             flags = flags & ~(JUMP | JUMP2 | CROUCH | RELOAD | GRENADE | FIRE | self.fire | INTERACT)
             flags |= (INTERACT if st_.get('use') else 0) | (FIRE if st_.get('hit') else 0) | (JUMP if st_.get('jump') else 0)
             over += [(0x08, self.yaw), (0x0C, self.pitch), (0x20, math.cos(a_) * n_), (0x24, math.sin(a_) * n_ * self.strafe_sign),
-                     (0x34, (1 if st_.get('hit2') else 0) << 16), (0x38, 1 if st_.get('sprint') and abs(a_) < 0.6 else 0),
-                     # (+0x34, third byte: the right bumper with a blade in the hand. +0x70: how far the trigger is down; nobody sprints while it is)
+                     (ABILITIES, MELEE_B if st_.get('hit2') else 0), (SPRINT_WORD, 1 if st_.get('sprint') and abs(a_) < 0.6 else 0),
+                     # (the melee: the right bumper, with a blade in the hand too. +0x70: how far the trigger is down; nobody sprints while it is)
                      (0x70, 1.0 if st_.get('hit') else 0.0),
-                     (MELEE_FIELD, int(st_.get('square') or 0))]      # (+0x78 = 3: Square down, as a player's own record has it)
+                     (SQUARE, int(st_.get('square') or 0))]      # (+0x78 = 3: Square down, as a player's own record has it)
         # always write +4 ourselves: the slot starts as YOUR action, so without this a bot fires/jumps when you do
         import struct
         try:
@@ -4684,13 +4712,23 @@ class FloorNav:
 NAV_CACHE = {}          # path -> GameNav already built in this process (brainsrun's route fill)
 
 
+# What looking for a way may cost (navmesh.Budget): polygons, and s of the brains' own time as the last resort. On the Cosmodrome's 64,000 polygons a way to somewhere within
+# 90 m took 1,800 at most in nineteen of twenty cases, one of 750 m right across it 13,500 (33 ms on the PC it was measured on). Before, there was none, and where
+# no way exists all bots stood still for up to 24 s (seen in The Devils' Lair)
+PLAN_NODES, PLAN_S = 15000, 0.12
+LET_DOWN_MOST = 300.0      # m of edge looked at in one go for a way down (GameNav.let_down)
+NO_WAY_S, NO_WAY_AGAIN_S = 20.0, 2.0      # s nobody looks again where there is no way; and where the search was broken off
+NEAREST_M = 3.0            # m from the place where one is nearest to it: there one stands
+
+
 class GameNav:
     """03:00: the game's OWN nav mesh (decoded from your packages with the project's d1-oracle running the client's
     Oodle decoder; d1-navmesh decode_tag; navmesh-<map>.json). Routes with the project's planner (navmesh.py:
     A* over polygons + funnel), same interface as FloorNav."""
     def __init__(self, path):
         import navmesh as _nm
-        d = json.load(open(path))
+        with open(path) as f_:
+            d = json.load(f_)
         tiles = d['tiles'] if 'tiles' in d else [d]          # one tag (a Crucible map) or several world tiles (a strike)
         self.nm = _nm.NavMesh([_nm.Tile(t_.get('tag', 'map'), [tuple(v) for v in t_['layers'][0]['verts']],
                                         [tuple(q) for q in t_['layers'][0]['polys']], self.steps_down(t_['layers'][0])) for t_ in tiles if t_.get('layers')],
@@ -4761,32 +4799,49 @@ class GameNav:
         """(offline: a bot put on the ledge of the Templar's fifth ring stood there for the rest of the fight, against
         its edge): the walking map has ledges that Vex only teleport to, with no way off. From such a piece of floor a bot may
         step off the edge where there is floor at most `reach` m out and `deepest` m below (ours). Worked out once per piece, when
-        somebody stands on it and has no way; True if that gave a new way."""
-        nm_, new_ = self.nm, False
+        somebody stands on it and has no way; True if that gave a new way. LET_DOWN_MOST metres of edge are looked at in one go, the rest
+        when somebody asks again (`more_down` says that there is a rest)."""
+        nm_, new_, most = self.nm, False, LET_DOWN_MOST
         here_ = nm_.locate_all(at[0], at[1], at[2], 2.0, 1)
-        todo_ = [nm_.islands[here_[0][0]]] if here_ else []
-        if todo_ and self._area(todo_[0]) > small:          # (from a whole room: all the pieces it has steps down to cost 1.6 s at once)
+        todo_, seen_, self.more_down = [nm_.islands[here_[0][0]]] if here_ else [], set(), False
+        if todo_ and self._area(todo_[0]) > small:          # (from a whole room: it has its ways)
             return False
         for _ in range(6):                                 # (it may take more than one step down)
             next_ = set()
             for isl_ in todo_:
-                if isl_ not in self.let_down_done:
+                seen_.add(isl_)
+                if isl_ not in self.let_down_done and self._area(isl_) <= small:      # (all the pieces that hang together with a ledge of The Devils' Lair took 24 s at once)
+                    if most <= 0:
+                        self.more_down = True
+                        return new_
+                    most -= sum(math.dist(a_[:2], b_[:2]) for _, a_, b_ in self._pieces()[isl_][1])
                     self.let_down_done.add(isl_)
                     new_ = self._edges_down(isl_, reach, deepest, small) or new_
-                for i_, k_ in enumerate(nm_.islands):
-                    if k_ == isl_:
-                        next_.update(nm_.islands[j_[0]] for j_ in nm_.jump[i_])
-            todo_ = [k_ for k_ in next_ if k_ not in self.let_down_done]
+                for i_ in self._pieces()[isl_][0]:
+                    next_.update(nm_.islands[j_[0]] for j_ in nm_.jump[i_])
+            todo_ = sorted(k_ for k_ in next_ if k_ not in seen_)
             if not todo_:
                 break
         return new_
+
+    def _pieces(self):
+        """{piece of floor: (its polygons, its edges with nothing beside them)}. (To look for them in the whole map took a quarter of a second for each piece.)"""
+        nm_ = self.nm
+        if self.__dict__.get('pieces_of') is not nm_.islands:
+            all_, pts_ = {}, nm_._edge_points                  # (both ends of every edge only one polygon has, in pairs)
+            for i_, k_ in enumerate(nm_.islands):
+                all_.setdefault(k_, ([], []))[0].append(i_)
+            for e_ in range(0, len(pts_) - 1, 2):
+                all_[nm_.islands[pts_[e_][0]]][1].append((pts_[e_][0], pts_[e_][1], pts_[e_ + 1][1]))
+            self.pieces_of, self.pieces = nm_.islands, all_
+        return self.pieces
 
     def _area(self, isl):
         """Square metres of a piece of floor."""
         if isl not in self.areas:
             nm_ = self.nm
             self.areas[isl] = sum(abs(sum(p_[k_][0] * p_[(k_ + 1) % len(p_)][1] - p_[(k_ + 1) % len(p_)][0] * p_[k_][1] for k_ in range(len(p_)))) / 2
-                                  for p_ in (nm_.polys[i_] for i_, k_ in enumerate(nm_.islands) if k_ == isl))
+                                  for p_ in (nm_.polys[i_] for i_ in self._pieces()[isl][0]))
         return self.areas[isl]
 
     def _edges_down(self, isl, reach, deepest, small):
@@ -4795,12 +4850,11 @@ class GameNav:
             return False                                   # (a whole room: it has its ways)
         def floors_(x_, y_):
             return [(nm_.poly_z(nm_.polys[i_], x_, y_), i_) for i_ in nm_._grid.get((int(x_ // self.CELL), int(y_ // self.CELL)), ())
-                    if nm_._inside(nm_.polys[i_], x_, y_)]
-        best_, pts_ = {}, nm_._edge_points                 # (both ends of every edge only one polygon has, in pairs)
-        for e_ in range(0, len(pts_) - 1, 2):
-            (i_, a_), (_, b_) = pts_[e_], pts_[e_ + 1]
+                    if (box_ := nm_._bbox[i_])[0] <= x_ <= box_[2] and box_[1] <= y_ <= box_[3] and nm_._inside(nm_.polys[i_], x_, y_)]
+        best_ = {}
+        for i_, a_, b_ in self._pieces()[isl][1]:
             len_ = math.dist(a_[:2], b_[:2])
-            if nm_.islands[i_] != isl or len_ < 0.05:
+            if len_ < 0.05:
                 continue
             nx_, ny_ = (b_[1] - a_[1]) / len_, (a_[0] - b_[0]) / len_          # away from the polygon
             if (nm_.cent[i_][0] - a_[0]) * nx_ + (nm_.cent[i_][1] - a_[1]) * ny_ > 0:
@@ -4826,18 +4880,72 @@ class GameNav:
         return bool(best_)
 
     def path(self, a, b, limit=None):
+        """[(x, y, z)] from a to b, or None: there is no way, or none was found with what it may cost (navmesh.Budget). Nobody looks for that again for a while (NO_WAY_S,
+        and only a moment when the search was broken off); `nearest` says how near one gets."""
+        now_, key_ = time.time(), self._no_key(a, b)
+        no_ = self.__dict__.setdefault('no_way', {})
+        was_ = no_.get(key_)
         # the no-go circles in force (the laser mesh) are blockers for the planner (navmesh BLOCKER_COST)
         av_ = [(hx_, hy_, r_ + HAZARD_PAD + 0.5) for hx_, hy_, r_ in hazard_active()]
+        if was_ is not None and was_['links'] is self.nm._reach and was_['at'] <= now_ < was_['until']:
+            return None
+        budget_, near_ = self.budget(), None
         for _ in range(2):
             try:
-                return self.straightened([list(q) for q in self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_).points])
+                return self.straightened([list(q) for q in self.nm.route(tuple(a[:3]), tuple(b[:3]), avoid=av_, budget=budget_).points])
+            except self.NoTime as e_:
+                near_ = e_.way and tuple(e_.way.points[-1])
+                break
             except self.NoRoute:
                 try:
                     if not self.let_down(a):
-                        return None
+                        break
                 except (TypeError, ValueError, IndexError):
-                    return None
+                    break
+        SC['no_way'] = SC.get('no_way', 0) + 1
+        if len(no_) > 200:
+            for k_ in [k_ for k_, v_ in no_.items() if now_ >= v_['until']]:
+                del no_[k_]
+        short_ = budget_.out or getattr(self, 'more_down', False)
+        no_[key_] = {'at': now_, 'until': now_ + (NO_WAY_AGAIN_S if short_ else NO_WAY_S), 'near': near_, 'links': self.nm._reach, 'short': short_}
         return None
+
+    @property
+    def NoTime(self):
+        import navmesh as nm_
+        return nm_.NoTime
+
+    @staticmethod
+    def budget():
+        import navmesh as nm_
+        return nm_.Budget(PLAN_NODES, PLAN_S)
+
+    def _no_key(self, a, b):
+        """Who starts from the same piece of floor to the same few metres finds the same: nothing."""
+        on_ = self.nm.locate_all(a[0], a[1], a[2], 2.0, 1)
+        return self.nm.islands[on_[0][0]] if on_ else (int(a[0] // 4), int(a[1] // 4), int(a[2] // 4)), (int(b[0] // 3), int(b[1] // 3), int(b[2] // 3))
+
+    def lost(self, a, b):
+        """Has somebody looked for a way from here to there a moment ago, and there is none? (Not: there was no time to find it.)"""
+        no_ = self.__dict__.get('no_way', {}).get(self._no_key(a, b))
+        return no_ is not None and not no_['short'] and no_['links'] is self.nm._reach and no_['at'] <= time.time() < no_['until']
+
+    def nearest(self, a, b):
+        """Where path() found no way: the way to the place from where one is nearest to b, or None when that is here."""
+        no_ = self.__dict__.get('no_way', {}).get(self._no_key(a, b))
+        if no_ is None:
+            return None
+        if no_['near'] is None:
+            on_ = self.nm.locate_all(a[0], a[1], a[2], 8.0, 1)
+            no_['near'] = on_ and self.nm.nearest(on_[0][0], tuple(b[:3])) or tuple(a[:3])
+        if math.dist(no_['near'][:2], a[:2]) < NEAREST_M:
+            return None
+        try:
+            return self.straightened([list(q) for q in self.nm.route(tuple(a[:3]), no_['near'], budget=self.budget()).points])
+        except self.NoTime as e_:
+            return e_.way and [list(q) for q in e_.way.points]
+        except self.NoRoute:
+            return None
 
     def straightened(self, pts):
         """The way goes through the middles of
@@ -4867,13 +4975,16 @@ class GameNav:
         that routes to `at` without a long detour and has no enemy within avoid_r. None if there is none
         (then do NOT respawn: a made-up point crashed the game at 0x65B7F2)."""
         ax, ay, az = at[:3]
-        cand = []
-        for c_ in self.nm.cent:
+        cand, on_ = [], self.nm.locate_all(ax, ay, az, 2.0, 1)
+        for i_, c_ in enumerate(self.nm.cent):
+            if abs(c_[0] - ax) > rmax or abs(c_[1] - ay) > rmax:
+                continue
             d_ = math.hypot(c_[0] - ax, c_[1] - ay)
             if rmin <= d_ <= rmax and abs(c_[2] - az) < 1.5 and (RAID is None or RAID.may_be(c_)) and \
                     all(math.dist(c_, e_[:3]) > avoid_r for e_ in avoid):
-                cand.append((d_, c_))
+                cand.append((d_, c_, bool(on_) and self.nm.reaches(i_, on_[0][0])))
         random.shuffle(cand)
+        cand = [v_[:2] for v_ in cand if v_[2]] or [v_[:2] for v_ in cand]        # (first where a way leads from)
         for d_, c_ in cand[:12]:
             r_ = self.path(c_, at)
             if r_ and sum(math.dist(r_[k], r_[k + 1]) for k in range(len(r_) - 1)) < 2.0 * d_ + 2.0:
@@ -5206,6 +5317,7 @@ TRAP_DROP_S = float(os.environ.get('CB_TRAP_DROP_S', '8'))   # 16 Dec: seconds i
 NADE_LOB = float(os.environ.get('CB_NADE_LOB', '0.08'))   # 15 Dec: grenade aim lift, m per m of distance
 NADE_FWD = float(os.environ.get('CB_NADE_FWD', '0.8'))   # 15 Dec: eye this far ahead while throwing a grenade   # 12:25 aimlab: eye at the head (no forward offset), lead 0.1 s
 STREAMER = os.environ.get('CB_STREAMER', '1') != '0'
+RUN = os.environ.get('CB_RUN', '0') == '1'            # run between the fights of the Crucible (Brain.may_run). Off: not seen in the game yet
 STREAM_K = 0.9            # fraction of the torso half-size the real crosshair must be inside to fire
 HIT_YOU = {}
 # The scorecard (what makes the bots streamer-level; STATUS 'The bar'). Filled during a run, printed at the end.
@@ -6339,6 +6451,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         # fills (~35 s for the strike's 3.8 MB mesh) and this built it a second time (35 s more): reuse it
         NAV = (NAV_CACHE.get(os.path.normcase(os.path.abspath(mesh_))) or game_nav(mesh_)) if os.path.exists(mesh_) else None
         if NAV:
+            NAV._pieces()                    # (now, and not in the middle of a fight)
             say(f'brains: the game\'s own nav mesh: {len(NAV.c)} polygons')
     except Exception as exc:  # noqa: BLE001
         say(f'brains: nav mesh failed ({exc}); walked floor instead')
@@ -6555,7 +6668,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         if off_ in (8, 0xC, 0x20, 0x24, 0x70, 0xA0, 0xA4, 0xA8, 0xAC):
                             continue
                         v0_, v1_ = struct.unpack_from('<I', old0, off_)[0], struct.unpack_from('<I', a0, off_)[0]
-                        if v0_ != v1_ and (off_ == 4 or (v0_ < 0x10000 or v0_ == 0xFFFFFFFF) and (v1_ < 0x10000 or v1_ == 0xFFFFFFFF)):
+                        if v0_ != v1_ and (off_ in (4, ABILITIES) or (v0_ < 0x10000 or v0_ == 0xFFFFFFFF) and (v1_ < 0x10000 or v1_ == 0xFFFFFFFF)):
                             ch.append(f'+{off_:#x}:{v0_:#x}->{v1_:#x}')
                     if ch:
                         p0_log.write(f'{time.strftime("%H:%M:%S")} {now % 1000:.2f} ' + ' '.join(ch) + '\n'); p0_log.flush()

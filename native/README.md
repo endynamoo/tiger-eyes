@@ -214,6 +214,7 @@ Useful environment variables:
 | `D1_DRAW_SPLIT_AB=1` | turn the second thread on and off every 20 s in one run, to compare: `[split]` logs the frame rate of each stretch, and `[timeline]` lines say `split on`, `split off` or `split changed` |
 | `D1_DRAW_SPLIT_CHECK=1` | with both threads: read every draw a second time the way it is read without the split, and count the ones that differ (`[split] compared ...`). Slow |
 | `D1_DRAW_RECORD_THREADS=N` | threads that record the draws of long render passes for the drawing thread (0 to 4). `0` or not set: it records everything itself. Worth a try (`1` or `2`) where the drawing thread holds the picture rate back. A pass of 128 draws or more is handed over in runs of 128; targets, barriers, uploads and reads of game memory stay on the drawing thread, in the same order. Off during a frame capture and with `D1_GPU_PASSES`. `[record]` in the log says how much was handed over and how long the drawing thread waited for it |
+| `D1_JOB_THREADS=6,2` | the game's own job threads: how many for its frame work and how many for loading. Its own numbers are `4,4`, of 8 at most, which leaves three threads for the picture work; `6,2` makes that five. Worth a try on a processor with 12 or more threads. `[jobs]` in the log says what it runs with |
 | `D1_DRAW_RECORD_AB=1` | turn those threads on and off every 20 s in one run, to compare: `[record] last ... s on` / `off` gives the frame rate and the drawing thread's CPU time for each draw |
 | `D1_COMPUTE=1` | run the game's compute shaders (experimental, off by default: none are run, only the SDK image copy). Each dispatch is waited for, so it is slow. A dispatch with anything not supported is not run at all and is named once in the log (`[compute]`) |
 | `D1_FEEDBACK_LOOP=1` | with `VK_EXT_attachment_feedback_loop_layout`: tell the driver when a draw samples a colour or depth buffer it also writes (experimental, off by default) |
@@ -585,9 +586,13 @@ Settings (environment variables):
 - `D1_LOADS_ONE_LOOKUP=0`: shaders read the page table twice and pick an address per word for every load of
   several words, instead of once when the words are on one page (for A/B).
 - `D1_DROP_IDLE_PS=0`: depth-only draws keep a pixel shader that neither discards nor writes depth (for A/B).
+- `D1_NORM_EXACT=0`: vertex attributes stored as normalized integers are multiplied by a rounded reciprocal, as before
+  (for A/B). That is one step off for half of the 8-bit values, and the fronds of some trees spin about the wrong point.
 - `D1_PIPE_WAIT=1`: a draw whose pipeline is still being built waits for it instead of being skipped: nothing
   missing from the picture, but the game stalls on new shaders. Off by default.
 - `D1_NO_PIPELINE_CACHE=1`: don't load or save compiled pipelines in `~/.cache/d1native/pipelines.bin` (Windows: `%LOCALAPPDATA%\d1native\pipelines.bin`).
+- `D1_GCN_UNORM_PACK=0`: shaders pack unsigned normalized 16-bit exports signed, as before (for A/B). Only the shader
+  that makes the water's ripples does it: signed, still water gets a slope and the ripples half their height.
 - `D1_HLE_TRACE=1`: every X press writes a `[trace]` report to the log 6 s later, listing the system functions the game started calling after the press (for finding what a menu action waits on). Costs some frame rate.
 
 - `D1_CAPTURE_ALL_TEX=1`: a frame capture saves every texture the frame samples (up to 1 GB), not just the icons (up to 256x256) and a few of each other kind. Captures stay on your machine.
@@ -648,10 +653,12 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
   4K needs more GPU memory and is the less tested of the two.
 - `D1_CRASH_GUARDS=0`: leave out the null-pointer guards in the entity-bucket update loop (eboot+0x4cd7ea, a mid-mission crash with fault address 0x8) and the two handle-slot lookups that share its pattern (eboot+0x336b67, eboot+0xd2348). With them on, a null entry is skipped the way the game skips an empty one; the log says `[guard] ... caught a null pointer` when one fires.
 - `D1_CRASH_GUARDS` also covers the render guards (the fork's): a stale node in the per-frame cull loop (eboot+0x935322), a stale id array when a world is left (eboot+0x7d6aa6), an unregistered slice set on loading (eboot+0x3458d3) and the game's call-stack capture following a bad link (eboot+0x5d2ef..0x6494e). A guard whose bytes do not match is left out and the `[guard] render guards` line says NOT FOUND.
+- `D1_CRASH_GUARDS` also covers the session result (eboot+0x2b6294): a new session whose good answer arrives while the game asks about it no longer counts as failed, which put the player back at the title. The log says `[guard] session result` when it happens.
 - `D1_HITCH_HALT=1`: keep the game's own halt after a long pause. The game watches its jobs, and one that stood still for about 30 s made it write a report and stop itself (the thread `BLOCK_DETECT`, eboot+0xb40799). By default it writes the report and carries on, as the emulator does under the project's launchers. `D1_CRASH_GUARDS=0` keeps the halt too.
 - Ammo Synthesis (the fork's): using one fills that ammunition on your own Guardian; `[ammo]` in the log. `D1_AMMO_SYNTHESIS=0` turns it off.
 - Doors: an order also reaches a device the game holds as not active, and such a door opens for who comes near (the Exclusion Zone's garage door and the first door of The Coming War stayed shut); `D1_DEVICE_ORDERS_ALL=0` (or `D1_CRASH_GUARDS=0`) keeps the game's skip (eleven places from eboot+0x5d18c4 to +0x5d3eda, and +0x404178).
 - Ground probes: by default every character ground probe casts at once instead of spawning a background job (a job that finished late wrote into a recycled record: crashes at eboot+0xc5a2a9, +0x4d2ebf, +0x20f30c). `D1_GROUND_CAST_INLINE=0` keeps the jobs; a guard on the late store (eboot+0x20f34f) stays on with `D1_CRASH_GUARDS`.
+- `D1_GUEST_FP=0`: the game's threads compute with the PC's floating point state, as before (for A/B). By default they start with the PS4's (MXCSR 0x9FC0, the default environment in the game's `libc.prx`): numbers below a float's normal range count as zero. The game's vector code relies on that where it asks whether a length is zero; without it a cloth's points can become NaN and stay so.
 - GPU memory from the graphics driver: the Vulkan device is made before the game's first direct-memory map, and every direct map is allocated by the driver (CPU-cached system memory, exported as a dma-buf and mapped at the game's address). The game's own memory imported into Vulkan (the old way) made the amdgpu kernel driver re-walk all ~3.4 GB of it on every GPU submission. The log says `[vk] the game's GPU memory comes from the graphics driver` and `[vk] guest GPU memory: N maps (X MiB, Y MiB of it driver memory)`. `D1_DMEM=host` goes back to the old way; so does a driver that can't export dma-bufs, or a failed check of the first map (each logged).
 - GPU memory in 2 MiB pages (only with `D1_DMEM=host`): the graphics driver re-checks every page of the game's GPU memory on each submission, so every minute the log reports how much of it sits in 2 MiB pages (`[mem] GPU memory: ...`). Below 80%, d1native gathers it into 2 MiB pages in the background (MADV_COLLAPSE, Linux 6.1+; at most every 5 minutes). `D1_NO_COLLAPSE=1` leaves it alone.
 - `D1_FPS=N` (30..240): the game's frame rate, set at boot. Without it the patch file decides (60 with the lab-orbit 60 Hz patch, 30 without). Above 60 the 60 Hz patch's 60 fps cap on the present deadline is undone. The log shows `[rate] frame rate N` at start and, every 10 s, `[rate] last 10 s: ... frames/s, the engine at N ticks/s took X a second, game time Y x real`: game time below 1.00x means the engine can't simulate that many ticks a second there and the game runs in slow motion.
@@ -666,6 +673,9 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
   window, keeping its shape (black bars if the shapes differ).
 - `D1_NO_DEPTH_BOUNDS=1`: leave out the depth bounds test (the game limits its lights to a depth range
   with it; without it, light and shadow show as rectangles).
+- `D1_NO_DEPTH_CLAMP=1`: cut the shadow maps' casters off at the near and far plane, as before (for A/B). By default
+  they are drawn at that plane's depth, as the game asks for: what stands between the sun and a cascade's near plane
+  throws its shadow too.
 - `D1_SPARROW_GUARD=0`: leave out the guard for the null write at eboot+0x7423df when a Sparrow is
   summoned (found by the Project Tiger shadPS4 fork; on by default for build 56578).
 - `D1_FLIP_AHEAD=n` (default 1): a flip is reported done to the game once the GPU has finished the frame n flips back, so the game can build at most n frames ahead of the GPU. 0 is the strictest (the game waits for each frame to be drawn; lower frame rate).

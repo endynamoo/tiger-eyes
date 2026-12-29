@@ -566,6 +566,21 @@ static SpvId emit_phi_n(T* t, SpvId type, const SpvId* vals, const SpvId* blks, 
     spv_emit(t->out_sec, SpvOpPhi, w, 2 + 2 * n);
     return id;
 }
+// A normalized channel x of n bits as the vertex fetch gives it: x / (2^n - 1), rounded once. p is 2^-n and inv the
+// rounded 1 / (2^n - 1); x * p is exact, and x * p * (1 + inv) added up in this order is right for every x of 2 to 16
+// bits. x * inv alone is one step off for half of the 8-bit values, and the game compares such values for equality:
+// SpeedTree's vertex shaders ask 5 * (51 / 255) == 1 to tell a frond from a leaf, got 1.0000001, and turned the fronds
+// about the leaves' anchor (#1821).
+static SpvId norm(T* t, SpvId type, SpvId x, SpvId p, SpvId inv) {
+    static int exact = -1;
+    if (exact < 0) { const char* e = getenv("D1_NORM_EXACT"); exact = !e || strcmp(e, "0"); }
+    if (!exact) return emit(t, SpvOpFMul, type, 2, x, inv);
+    SpvId a = emit(t, SpvOpFMul, type, 2, x, p), b = emit(t, SpvOpFMul, type, 2, a, inv), sum = emit(t, SpvOpFAdd, type, 2, a, b);
+    deco(t, a, SpvDecorationNoContraction, 0);
+    deco(t, b, SpvDecorationNoContraction, 0);
+    deco(t, sum, SpvDecorationNoContraction, 0);
+    return sum;
+}
 static SpvId v4f_const(T* t, float a, float b, float c, float d) {
     SpvId p[4] = {kf(t, a), kf(t, b), kf(t, c), kf(t, d)};
     return spv_const_composite(&t->m, t->t_v4f, p, 4);
@@ -742,7 +757,7 @@ static void emit_helper_vbuf_load_fmt(T* t) {
     };
     spv_emit(t->out_sec, SpvOpSwitch, sw_df, 18);
 
-    SpvId df_ru[5], df_rs[5], df_iu[5], df_is[5], df_blk[5] = {l_df8, l_df16, l_df10_2, l_df2_10, l_df32};
+    SpvId df_ru[5], df_rs[5], df_iu[5], df_is[5], df_pu[5], df_ps[5], df_blk[5] = {l_df8, l_df16, l_df10_2, l_df2_10, l_df32};
 
     // Case 0: 8-bit formats (dfmt 1, 3, 10)
     emitv(t, SpvOpLabel, 1, l_df8);
@@ -756,6 +771,8 @@ static void emit_helper_vbuf_load_fmt(T* t) {
         df_rs[0] = emit(t, SpvOpCompositeConstruct, t->t_v4i, 4, s[0], s[1], s[2], s[3]);
         df_iu[0] = v4f_const(t, 1.0f / 255.0f, 1.0f / 255.0f, 1.0f / 255.0f, 1.0f / 255.0f);
         df_is[0] = v4f_const(t, 1.0f / 127.0f, 1.0f / 127.0f, 1.0f / 127.0f, 1.0f / 127.0f);
+        df_pu[0] = v4f_const(t, 0x1p-8f, 0x1p-8f, 0x1p-8f, 0x1p-8f);
+        df_ps[0] = v4f_const(t, 0x1p-7f, 0x1p-7f, 0x1p-7f, 0x1p-7f);
     }
     emitv(t, SpvOpBranch, 1, l_df_merge);
 
@@ -775,6 +792,8 @@ static void emit_helper_vbuf_load_fmt(T* t) {
         df_rs[1] = emit(t, SpvOpCompositeConstruct, t->t_v4i, 4, s0, s1, s2, s3);
         df_iu[1] = v4f_const(t, 1.0f / 65535.0f, 1.0f / 65535.0f, 1.0f / 65535.0f, 1.0f / 65535.0f);
         df_is[1] = v4f_const(t, 1.0f / 32767.0f, 1.0f / 32767.0f, 1.0f / 32767.0f, 1.0f / 32767.0f);
+        df_pu[1] = v4f_const(t, 0x1p-16f, 0x1p-16f, 0x1p-16f, 0x1p-16f);
+        df_ps[1] = v4f_const(t, 0x1p-15f, 0x1p-15f, 0x1p-15f, 0x1p-15f);
     }
     emitv(t, SpvOpBranch, 1, l_df_merge);
 
@@ -791,6 +810,8 @@ static void emit_helper_vbuf_load_fmt(T* t) {
         df_rs[2] = emit(t, SpvOpCompositeConstruct, t->t_v4i, 4, s[0], s[1], s[2], s[3]);
         df_iu[2] = v4f_const(t, 1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 3.0f);
         df_is[2] = v4f_const(t, 1.0f / 511.0f, 1.0f / 511.0f, 1.0f / 511.0f, 1.0f);
+        df_pu[2] = v4f_const(t, 0x1p-10f, 0x1p-10f, 0x1p-10f, 0x1p-2f);
+        df_ps[2] = v4f_const(t, 0x1p-9f, 0x1p-9f, 0x1p-9f, 0x1p-1f);
     }
     emitv(t, SpvOpBranch, 1, l_df_merge);
 
@@ -807,6 +828,8 @@ static void emit_helper_vbuf_load_fmt(T* t) {
         df_rs[3] = emit(t, SpvOpCompositeConstruct, t->t_v4i, 4, s[0], s[1], s[2], s[3]);
         df_iu[3] = v4f_const(t, 1.0f / 3.0f, 1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 1023.0f);
         df_is[3] = v4f_const(t, 1.0f, 1.0f / 511.0f, 1.0f / 511.0f, 1.0f / 511.0f);
+        df_pu[3] = v4f_const(t, 0x1p-2f, 0x1p-10f, 0x1p-10f, 0x1p-10f);
+        df_ps[3] = v4f_const(t, 0x1p-1f, 0x1p-9f, 0x1p-9f, 0x1p-9f);
     }
     emitv(t, SpvOpBranch, 1, l_df_merge);
 
@@ -819,6 +842,8 @@ static void emit_helper_vbuf_load_fmt(T* t) {
         df_rs[4] = emit(t, SpvOpBitcast, t->t_v4i, 1, loaded);
         df_iu[4] = v4f_const(t, iu32, iu32, iu32, iu32);
         df_is[4] = v4f_const(t, is32, is32, is32, is32);
+        df_pu[4] = v4f_const(t, 0x1p-32f, 0x1p-32f, 0x1p-32f, 0x1p-32f);
+        df_ps[4] = v4f_const(t, 0x1p-31f, 0x1p-31f, 0x1p-31f, 0x1p-31f);
     }
     emitv(t, SpvOpBranch, 1, l_df_merge);
 
@@ -827,6 +852,8 @@ static void emit_helper_vbuf_load_fmt(T* t) {
     SpvId raw_s = emit_phi_n(t, t->t_v4i, df_rs, df_blk, 5);
     SpvId inv_u = emit_phi_n(t, t->t_v4f, df_iu, df_blk, 5);
     SpvId inv_s = emit_phi_n(t, t->t_v4f, df_is, df_blk, 5);
+    SpvId p_u = emit_phi_n(t, t->t_v4f, df_pu, df_blk, 5);
+    SpvId p_s = emit_phi_n(t, t->t_v4f, df_ps, df_blk, 5);
 
     // Stage 3: convert unpacked components by nfmt (skipped via nfmt_eff=4 when is_raw).
     SpvId nfmt_eff = sel(t, t->t_u32, is_raw, ku(t, 4), nfmt);
@@ -843,14 +870,14 @@ static void emit_helper_vbuf_load_fmt(T* t) {
     // 0: UNORM
     emitv(t, SpvOpLabel, 1, l_nf[0]);
     nf_val[0] = emit(t, SpvOpBitcast, t->t_v4u, 1,
-                     emit(t, SpvOpFMul, t->t_v4f, 2, emit(t, SpvOpConvertUToF, t->t_v4f, 1, raw_u), inv_u));
+                     norm(t, t->t_v4f, emit(t, SpvOpConvertUToF, t->t_v4f, 1, raw_u), p_u, inv_u));
     nf_end[0] = t->cur_blk;
     emitv(t, SpvOpBranch, 1, l_nf_merge);
 
     // 1: SNORM
     emitv(t, SpvOpLabel, 1, l_nf[1]);
     {
-        SpvId f = emit(t, SpvOpFMul, t->t_v4f, 2, emit(t, SpvOpConvertSToF, t->t_v4f, 1, raw_s), inv_s);
+        SpvId f = norm(t, t->t_v4f, emit(t, SpvOpConvertSToF, t->t_v4f, 1, raw_s), p_s, inv_s);
         f = ext(t, t->t_v4f, GLSLNMax, 2, f, v4f_const(t, -1.0f, -1.0f, -1.0f, -1.0f));
         nf_val[1] = emit(t, SpvOpBitcast, t->t_v4u, 1, f);
     }
@@ -1709,10 +1736,11 @@ static void do_valu(T* t, const Valu* v) {
         return;
     } else if (!strcmp(nm, "v_cvt_pknorm_u16_f32") || !strcmp(nm, "v_cvt_pknorm_i16_f32")) {
         SpvId v2 = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, FS(0), FS(1));
-        // #1420 The old discriminator always selected signed packing. Match the decoded opcode.
-        const char* mode = getenv("D1_GCN_UNORM_PACK");
-        int pack = mode && !strcmp(mode, "1") && !strcmp(nm, "v_cvt_pknorm_u16_f32")
-                       ? GLSLPackUnorm2x16 : GLSLPackSnorm2x16;
+        // #1420 One pixel shader of build 56578 packs this way, the water's ripple gradient, unsigned for a UNORM16
+        // export (SPI_SHADER_COL_FORMAT 5). Packed signed, its neutral 0.5 came out of the export as 0.25: a slope
+        // everywhere, and half of the ripples' height.
+        const char* mode = getenv("D1_GCN_UNORM_PACK");  // 0: signed for both, as before
+        int pack = !strcmp(nm, "v_cvt_pknorm_u16_f32") && !(mode && !strcmp(mode, "0")) ? GLSLPackUnorm2x16 : GLSLPackSnorm2x16;
         vset(t, v->dst, ext(t, t->t_u32, pack, 1, v2));
         return;
     } else if (!strcmp(nm, "v_cvt_pk_u8_f32")) {
@@ -1894,10 +1922,10 @@ static SpvId unpack_comp(T* t, SpvId word, uint32_t bitoff, uint32_t bits, uint3
     SpvId raw = bits == 32 ? word : emit(t, SpvOpBitFieldUExtract, t->t_u32, 3, word, ku(t, bitoff), ku(t, bits));
     float maxu = (float)((1ull << bits) - 1), maxs = (float)((1ull << (bits - 1)) - 1);
     switch (nfmt) {
-    case 0: return U(t, emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpConvertUToF, t->t_f32, 1, raw), kf(t, 1.0f / maxu)));
+    case 0: return U(t, norm(t, t->t_f32, emit(t, SpvOpConvertUToF, t->t_f32, 1, raw), kf(t, ldexpf(1, -(int)bits)), kf(t, 1.0f / maxu)));
     case 1: {
         SpvId s = emit(t, SpvOpBitFieldSExtract, t->t_i32, 3, I(t, word), ku(t, bitoff), ku(t, bits));
-        SpvId f = emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpConvertSToF, t->t_f32, 1, s), kf(t, 1.0f / maxs));
+        SpvId f = norm(t, t->t_f32, emit(t, SpvOpConvertSToF, t->t_f32, 1, s), kf(t, ldexpf(1, 1 - (int)bits)), kf(t, 1.0f / maxs));
         return U(t, ext(t, t->t_f32, GLSLNMax, 2, f, kf(t, -1.0f)));
     }
     case 2: return U(t, emit(t, SpvOpConvertUToF, t->t_f32, 1, raw));  // uscaled
@@ -2143,6 +2171,14 @@ static SpvId depth_pass(T* t, SpvId func, SpvId ref, SpvId texel) {
 // Compared sample. The renderer's images are colour images, so the comparison is made here: a point filtered
 // S# compares the texel `point` sampled; a bilinear one compares four texels and weighs the results.
 // shortcut: the four texels are the base level's (core gather takes no LOD); matters only for mipped bilinear ones.
+// Some of the game's pixel shaders multiply a texture coordinate by a constant that is not a number (0xFFC00000). AMD's Windows driver
+// (32.0.32031.5009) crashes when it finds out that both coordinates of a read are always that (#1877). Only a constant lets it know, so only the
+// shaders with one are changed: such a coordinate is 0. Whole numbers below zero look the same (-128 is 0xFFFFFF80); for them this changes nothing.
+static int has_nan_literal(const T* t) {
+    for (int i = 0; i < t->ninst; i++)
+        if (t->insts[i].in.has_literal && (t->insts[i].in.literal & 0x7fffffffu) > 0x7f800000u) return 1;
+    return 0;
+}
 static SpvId shadow(T* t, unsigned ssamp, SpvId img, SpvId si, SpvId point, SpvId ref, SpvId coord, SpvId u, SpvId v, uint32_t type) {
     SpvId func = emit(t, SpvOpBitFieldUExtract, t->t_u32, 3, sget(t, ssamp), ku(t, 12), ku(t, 3));
     SpvId one = depth_pass(t, func, ref, emit(t, SpvOpCompositeExtract, t->t_f32, 2, point, 0));
@@ -2924,6 +2960,8 @@ static void do_mimg(T* t, const GcnInst* in) {
         }
         SpvId c[3] = {0};
         for (uint32_t i = 0; i < ncoord; i++) c[i] = F(t, ld(t, vreg(t, va++)));
+        if (has_nan_literal(t))  // see there
+            for (uint32_t i = 0; i < ncoord; i++) c[i] = sel(t, t->t_f32, emit(t, SpvOpIsNan, t->t_bool, 1, c[i]), kf(t, 0), c[i]);
         if (unorm && res->type != 11) {  // the instruction's UNORM bit: texel units (array slices stay indices)
             uint32_t n = res->type == 8 || res->type == 12 ? 1 : res->type == 10 ? 3 : 2;
             uint32_t q = res->type == 8 ? 1 : res->type == 10 || res->type == 13 ? 3 : 2;

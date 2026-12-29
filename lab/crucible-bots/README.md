@@ -35,9 +35,10 @@ re-deriving and review before anything here is trusted or wired into the launche
   - weapon slot +0x80 (0 primary, 1 special, 2 heavy);
   - the bot's own eye position +0xA0..+0xAC, without which its shots come from your camera;
   - reload: +0x78 held about 0.5 s;
-  - melee: byte +0x35;
-  - grenade: byte +0x38;
-  - super: byte +0x3A.
+  - one byte for each ability slot: grenade +0x34, super +0x35, melee +0x36, jump +0x37, sprint +0x38; the Ghost is +0x3A, an emote +0x3C. Read in the executable (56578).
+    Before, the bots hit out with +0x35: a super that is not charged presses the melee by itself (0x5AB90B), and one that is charged was spent on the punch. The super's byte
+    was seen in the game with bots, the melee's not yet: `CB_OLD_ABILITY_BYTES=1` brings the old ones back. `bodylab/p0flags.log` has your own presses, to compare
+    (R1: `+0x34:0x0->0x10000`, L1+R1: `0x100`).
 - **Brain** (`brain.py`, `Brain.step`, 15 Hz):
   - target choice and head aim with lead;
   - a fire gate, plus trigger pulsing for semi-automatic weapons;
@@ -99,6 +100,17 @@ and the `crucible-bot-join` / `crucible-bot-report` control lines only do someth
 
 This is a lab tool: every bot lives inside your one client, so a match simulates a 6v6 rather than exercising
 Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would test that, later.
+
+## The walking map (`navmaps.py`)
+
+The game has a walking map of its own for every place its enemies walk: patrol zones, strikes, raids, the Tower, some Crucible maps. When the bots come to a world they have no map
+of, `matchbots.py` has `navmaps.py` read it from your packages (some seconds, once for each world). It is made from game data, stays on your PC and is git-ignored
+(`bodylab/navmesh-<world>.json`). It needs `d1-oracle`, which a session has.
+
+Where the game has none (most Crucible maps) it is as before: a scan of the running game, else the floor the bots have learned. `bodylab/navmesh-<world>.tried` says so; delete it to
+have the packages read again.
+
+Known gap: the game's enemies stay in their areas, so its map ends at doorways. The planner steps over a gap of up to 4 m there, and that guess leads into a wall at times.
 
 ## Who they are (`people.py`)
 
@@ -339,12 +351,16 @@ The Crucible, strikes and patrols use the same brains. These are not behind a se
   together; standing where it was told to stand is not taken for being stuck; a reload is held for 0.9 s.
 - What a life against the game's own enemies teaches no longer moves the Crucible's knobs (`_learn_pve` in `brain-memory.json`).
 - Bots are put beside you only where there is floor.
+- Looking for a way may cost so much and no more (`PLAN_NODES`, `PLAN_S` in `brain.py`): in The Devils' Lair a search for a way that there is not once took 24 s, and all bots stood
+  still. Offline on that map (64,000 polygons, 200 pairs of places up to 120 m apart, a third of them without a way): 7.8 s at worst before, 0.14 s now, with the same ways found.
+  Nobody looks again for 20 s, or until the map has a new way; a bot without one goes as near as it gets.
 
 Off unless you ask for them:
 
 | Setting | What it does |
 |---|---|
 | `CB_DAMAGE_TEAMS=1` | A new bot's damage goes out with its team, so its shots spare its own side. Unset: in the raid only; `0`: nowhere |
+| `CB_RUN=1` | In the Crucible whoever is on the way to somewhere runs, half a second after the last sight of an enemy. Off: not seen in the game yet; watch whether more of them fall off edges |
 | `CB_CRASHCATCH=1` | `crashcatch.py` keeps who called whom when the game ends (`_private/crashes`, the game's memory: it stays on your PC) |
 | `CB_AIMLOG=1` | What every bot's aim did with the game's own enemies (`_private/tmp/aimlog-*.csv.gz`) |
 
@@ -438,7 +454,8 @@ a row says otherwise.
 | `bodylab/goto.py`, `bodylab/shot.py`, `bodylab/noafk.py` | Positions, window screenshots, the inactivity kick |
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
-| `bodylab/navscan.py`, `bodylab/navmesh.py` | The nav-data memory scan and routes (Rusted Lands only so far) |
+| `bodylab/navmaps.py`, `bodylab/navmesh.py` | The game's own walking maps, from your packages, and routes on them |
+| `bodylab/navscan.py` | The nav-data memory scan, where the packages give nothing |
 | `bodylab/guard*.py` | Crash guards (code caves) for client crashes seen in bot sessions |
 | `bodylab/godaim.py` | Lab-only aim probe: chains into the action cave, patches no game code itself |
 | `bodylab/raypulse.py` | Down rays over a small square, repeated: finds the cells of a floor that moves |

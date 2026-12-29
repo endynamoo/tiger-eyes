@@ -113,6 +113,8 @@ int d1_prompts_button(int button);                      // the picture to show f
 void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
 void d1_prompts_report(void);      // logs the symbols drawn as text (with a frame capture)
 void d1_guards_poll(void);
+void d1_jobs_boot(void);            // d1jobs.c: D1_JOB_THREADS
+int d1_job_threads_parse(const char* s, u8* job, u8* async);
 void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
 int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
 int d1_render_cap(void);            // host render limit, zero when uncapped or coupled
@@ -179,6 +181,7 @@ void d1_hle_trace_mark(const char* why); // D1_HLE_TRACE=1: report the HLE calls
 
 // calls a guest function on a terminal frame (see stub.S)
 PS4_SYSV_ABI u64 d1_call_guest(void* fn, u64 a0, u64 a1, u64 a2);
+void d1_guest_fp(void);  // hle_kernel.c: this thread computes as a PS4 thread does; call it before the game's code runs there
 
 // ---- event queues / memory (hle_kernel.c) ----
 typedef struct GEqueue GEqueue;
@@ -263,6 +266,7 @@ void d1w_timer_init(void);        // D1_TIMER_RES: 0.5 ms timer resolution, powe
 // Windows' write watch: fn is called with each written 4 KiB page of [addr, addr+len) since it
 // was last asked (and with every page it cannot answer for); reset returns 0 when it took
 void d1w_written(u64 addr, u64 len, void (*fn)(u64 page, void* arg), void* arg);
+void d1w_window_icon(void);
 int d1w_watch_reset(u64 addr, u64 len);
 unsigned long long d1w_ram(void);  // bytes installed
 void d1w_error_box(const char* text);

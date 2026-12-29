@@ -39,6 +39,7 @@ const LEFT = [
     act_moon_m7_selection: "4 pt_crota",
     act_venus_m02_southern_tides: "3 southern_tides_objective01, 4 pt_dome",
     act_venus_m06_ketch: "2 pt_goto_dock",
+    arena_angelfish: "3 airlock_player_monitor, 4 airlock_player_monitor",
     arena_champion: "2 airlock_player_monitor",
     cosmo_portal_1: "6 obj_s1_phase05_m1",
     cosmo_portal_2: "2 pt_md_10_40, 2 pt_cue3_start, 2 pt_objective_start01, 3 pt_dialog_70, 6 enc_dome_hive_portal2.arrived(), 6 obj_r1_s2_strike2_phase05_m1, 7 pt_awaken_boss01",
@@ -73,7 +74,6 @@ const LEFT = [
     strike_overlord: "3 pt_tank",
     strike_oyster: "2 pt_to_moonthrone",
     strike_pandora: "6 pt_bridge01, 7 pt_descended_into_pit01",
-    strike_reliquary: "4 pt_dialog_roomentry",
     strike_starfish: "2 pt_wake_trash01, 6 obj_s1_phase05_m1",
     strike_tracker: "2 pf_find_charge, 5 strike_tracker_tracker.revealed()",
     strike_turtle_dlc03: "1 pf_tv_uppercitadel_entrance, 1 pt_spawn_gate_guards, 1 pf_tv_objective_entrance, 4 pf_tv_wormway_entrance, 5 pt_chamber_entrance01, 5 pt_loadboss01",
@@ -142,9 +142,9 @@ const LEFT = [
 ];
 const LEFT_OUT = new Set(LEFT.flatMap(([, list]) => Object.entries(list).flatMap(([world, keys]) => keys.split(", ").map((k) => `${world} ${k}`))));
 
-// Waits on a fight, console or flag left as they are: why, then per world "phase what, phase what". Raids and the Prison of Elders are
+// Waits on a fight, console or flag left as they are: why, then per world "phase what, phase what". Raids and the elders' arenas are
 // left out whole: their encounters are gates.
-const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion"];
+const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish"];
 const HELD = [
   ["a boss or named target: its death is a step of its own", {
     act_moon_m6_reactor: "2 baron_dead",
@@ -157,7 +157,7 @@ const HELD = [
     mars_portal_3_com01: "1 taken_boss_cleared, 3 cyclops_dead, 3 interior_cleared",
     mission_darksnow: "4 knight_arrived, 4 knight_dead",
     mission_deja: "3 boss_cleared",
-    mission_memory: "2 boss_cleared, 3 fake_cleared, 4 ambush_cleared",
+    mission_memory: "3 fake_cleared, 4 ambush_cleared",
     mission_pursuit: "1 is_tank_done",
     mission_word: "2 miniboss_cleared",
     quest_hydrogen: "2 attack_cleared",

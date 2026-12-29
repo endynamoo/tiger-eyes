@@ -420,13 +420,17 @@ mod tests {
     /// chest before the run's own grant; a driver without the forwarder sends nothing.
     #[test]
     fn encounter_loot_and_the_chest_are_forwarded_as_items_grants() {
+        use crate::encounter_framework::paid_in;
         let lib = lib();
-        let def = lib.by_hash(1_836_893_116).cloned().expect("the Crota's End definition");
-        assert!(!def.encounters[0].rewards.is_empty() && !def.rewards.is_empty(), "stand-in loot lists");
-        let loot0: Vec<u32> = def.encounters[0].rewards.iter().filter(|r| r.activity_hashes.is_empty() || r.activity_hashes.contains(&1_836_893_116)).flat_map(|r| r.items.iter().copied()).collect();
-        let chest: Vec<u32> = def.rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
-        // The chest's other three lines are progress, not items.
-        assert!(chest.contains(&3_974_974_481) && chest.len() == 4, "{chest:?}");
+        // Crota's End as the week's featured raid: the only one of its difficulties whose own list names the Ornament token.
+        const FEATURED: u32 = 4_000_873_610;
+        let def = lib.by_hash(FEATURED).cloned().expect("the Crota's End definition");
+        let loot0 = paid_in(&def.encounters[0].rewards, FEATURED);
+        let chest = paid_in(&def.rewards, FEATURED);
+        // The chest's other two lines are progress, not items.
+        assert!(!loot0.is_empty() && chest.contains(&3_974_974_481) && chest.len() == 3, "{chest:?}");
+        let others = def.activity_hashes.iter().filter(|h| **h != FEATURED);
+        assert!(others.map(|h| paid_in(&def.rewards, *h)).all(|l| !l.contains(&3_974_974_481)));
         let chest = vec![3_974_974_481];
         let join = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let dir = std::env::temp_dir().join(format!("d1-raid-loot-drv-{}", std::process::id()));
@@ -444,7 +448,7 @@ mod tests {
         };
         let me = identity(0xD100_0000_0000_0101);
         let start = |loot: Option<GrantForwarder>| {
-            let (d, _) = RunDriver::start(&lib, Arc::new(MemoryCheckpointStore::new()), None, 1_836_893_116, std::slice::from_ref(&me), true, 1_000).unwrap();
+            let (d, _) = RunDriver::start(&lib, Arc::new(MemoryCheckpointStore::new()), None, FEATURED, std::slice::from_ref(&me), true, 1_000).unwrap();
             d.with_loot_push(loot)
         };
         // Off: nothing is written.
@@ -457,7 +461,7 @@ mod tests {
         let text = read(2);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
-        let tail = format!(" 0x6d7cc3bc completed page=crotas-end-reprised items={} source=encounter:{}", join(&loot0), def.encounters[0].id);
+        let tail = format!(" {FEATURED:#010x} completed page=crotas-end-reprised items={} source=encounter:{}", join(&loot0), def.encounters[0].id);
         assert!(lines[0].starts_with("grant id:") && lines[0].ends_with(&tail), "{}", lines[0]);
         assert!(lines[1].ends_with(&format!(" completed page=crotas-end-reprised items={} source=chest", join(&chest))), "{}", lines[1]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -503,7 +507,7 @@ mod tests {
         let store = Arc::new(MemoryCheckpointStore::new());
         let me = identity(0xD100_0000_0000_0101);
         let clear = |expect_locked: bool| {
-            let (d, _) = RunDriver::start(&lib, store.clone(), None, 1_836_893_116, std::slice::from_ref(&me), true, 1_000).unwrap();
+            let (d, _) = RunDriver::start(&lib, store.clone(), None, 4_000_873_610, std::slice::from_ref(&me), true, 1_000).unwrap();
             let mut d = d.with_loot_push(Some(f.clone()));
             let mut fx = d.feed(Event::EncounterCompleted);
             fx.extend(d.feed(Event::ActivityCompleted));
@@ -563,18 +567,26 @@ mod tests {
         assert!(store.load(key).is_none(), "a full clear spends the checkpoint");
     }
 
+    /// The library's Nightfalls are those since The Taken King: a death, or everybody's, does not end the run.
     #[test]
-    fn a_nightfall_wipe_ends_the_run_and_the_outcome_is_incomplete() {
+    fn a_nightfall_goes_on_after_a_death() {
         let lib = lib();
         let mut v: Vec<u32> = lib.catalog.activities.iter().filter(|c| c.category == "nightfall").map(|c| c.hash).filter(|h| lib.by_hash(*h).is_some()).collect();
         v.sort_unstable();
-        let Some(&hash) = v.first() else { panic!("a Nightfall the library runs") };
-        let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
-        let me = identity(0xD100_0000_0000_0101);
-        let (mut d, _) = RunDriver::start(&lib, Arc::new(MemoryCheckpointStore::new()), Some(dyn_rewards(&rewards)), hash, std::slice::from_ref(&me), false, 1_000).unwrap();
-        let fx = d.on_incidents(&[INCIDENT_PLAYER_DIED], &[], false);
-        assert!(fx.iter().any(|e| matches!(e, Effect::ReturnedToOrbit(EndReason::NightfallWipe))), "{fx:?}");
-        assert_eq!(rewards.lock().unwrap().grants[0].2, ActivityOutcome::EndedIncomplete);
+        assert!(!v.is_empty(), "a Nightfall the library runs");
+        for hash in v {
+            let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+            let me = identity(0xD100_0000_0000_0101);
+            let (mut d, _) = RunDriver::start(&lib, Arc::new(MemoryCheckpointStore::new()), Some(dyn_rewards(&rewards)), hash, std::slice::from_ref(&me), false, 1_000).unwrap();
+            let fx = d.on_incidents(&[INCIDENT_PLAYER_DIED], &[], false);
+            assert!(!fx.iter().any(|e| matches!(e, Effect::ReturnedToOrbit(_))), "{hash:#x}: {fx:?}");
+            assert!(!d.finished());
+            d.on_incidents(&INCIDENTS_PLAYER_SPAWNED[..1], &[], false);
+            d.feed(Event::ActivityCompleted);
+            assert_eq!(rewards.lock().unwrap().grants[0].2, ActivityOutcome::Completed, "{hash:#x}");
+        }
+        let year_one = lib.catalog.activities.iter().find(|c| c.skulls.iter().flatten().any(|s| s == "Nightfall"));
+        assert!(Modifiers::of_catalog(year_one.expect("a Weekly Nightfall Strike")).wipe_returns_to_orbit);
     }
 
     #[test]

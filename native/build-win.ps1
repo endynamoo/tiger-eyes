@@ -13,7 +13,7 @@ param([string]$Mingw = '', [string]$Names = '', [string]$VulkanInclude = $env:VU
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if ($Mingw) { $env:PATH = "$Mingw;$env:PATH" }   # else gcc is taken from PATH (MinGW-w64 x86_64)
-$srcs = 'loader','detour','d1guard','d1ammo','settings','d1mouse','d1tele','d1prompts','d1rate','d1interp','d1precomp','hle_kernel','hle_system','hle_av','hle_gpu','drawq','recpool','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1abilities','d1sprint','d1travel','d1discord' | ForEach-Object { "src/$_.c" }
+$srcs = 'loader','detour','d1guard','d1ammo','settings','d1mouse','d1tele','d1prompts','d1rate','d1interp','d1precomp','d1jobs','hle_kernel','hle_system','hle_av','hle_gpu','drawq','recpool','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1abilities','d1sprint','d1travel','d1discord' | ForEach-Object { "src/$_.c" }
 $hleSrcs = $srcs | Where-Object { $_ -notmatch 'win32|win_net' }   # the files with HLE( ) functions
 New-Item -ItemType Directory -Force build | Out-Null
 $gen = @('-I', 'gen_hle.py', 'build') + $hleSrcs
@@ -66,6 +66,9 @@ foreach ($c in '../mods/runtime/d1mod.c', '../mods/runtime/d1mod_os.c', "$qjs/qu
     if ($LASTEXITCODE) { throw "gcc failed on $c" }
     $objs += $o
 }
+& windres -O coff -o build/obj/icon.o src/d1native.rc
+if ($LASTEXITCODE) { throw 'windres failed on d1native.rc' }
+$objs += 'build/obj/icon.o'
 & gcc @cflags @opt -o d1native.exe @objs -static -pthread -lm -lshell32 -lws2_32
 if ($LASTEXITCODE) { throw 'gcc failed to link' }
 # A player's PC has no MinGW: the exe may only need Windows' own DLLs (libwinpthread-1.dll is linked in).

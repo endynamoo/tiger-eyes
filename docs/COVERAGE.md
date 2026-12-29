@@ -202,8 +202,8 @@ one unnamed cinematic (233). They play a video or launch another activity.
 | Strike worlds | yes | verified (the client's activity table: 230 generated); capture (9 cross-checked) | `D1_AH_WORLDS` | #314, stream Q | unit | Every one of the 239 strike rows (heroic, Nightfall, weekly and playlist copies) has a world and loads in the default full-game profile. The client's table moved 60 rows off the 2014 worlds (the Taken King's `mars_portal_*_com01`, `venus_portal_2_redux`, `strike_oyster`, `strike_lobster`, `strike_dolphin_dlc03`). Starts for uncaptured strikes are stand-ins. |
 | The 17 strikes | partial | scripts for all 17: The Devils' Lair, The Summoning Pits, The Nexus, The Undying Mind, The Shadow Thief (restored set); The Will of Crota, Dust Palace, Cerberus Vae III, Winter's Run (#506), The Wretched Eye, Sepiks Perfected, The Abomination Heist, Echo Chamber (#511), Fallen S.A.B.E.R., The Sunless Cell, Shield Brothers, Blighted Chalice (#514), authored from content rows (the project also has its own The Devils' Lair script, which ran whole in the lab with the assist on 22 December), with captures where they exist (The Will of Crota, Winter's Run, Cerberus Vae III, Dust Palace, Echo Chamber) | as above | #313, #506, #511, #514 | offline replay of every strike to activity_complete with the lab assist; four ran whole in the lab with the assist (5 Dec) | The Devils' Lair was played to its end by a tester (23 Dec, Our servers; it paid nothing and a door stood open too early). Nobody has played the others. Fallen S.A.B.E.R. (288) and Shield Brothers (294) stall in testers' notes: not a missing script, needs a lab run. Checkpoints and bosses taken from captures are our reading; stand-ins are labelled in each generated header. |
 | Strike playlists (Vanguard Legacy, Taken War, SIVA Crisis and Heroics) | partial | verified (manifest rows); members inferred and labelled | `D1_MP=1`, `D1_AH_ACTIVITY_FRAMEWORK` | #312, #313, #327 | unit | The year-one weekly rows name no strike. |
-| Nightfall | partial | verified (the skull's own text: a wipe returns to orbit) | `D1_AH_ACTIVITY_FRAMEWORK` | #313 | unit | Which strike and skulls run each week was server-side: no rotation is built. |
-| Heroic modifiers and skulls | partial | verified (skull definitions) | as above | #313 | unit | Noted on the run only; the clients simulate combat. |
+| Nightfall | partial | verified (the year-one skull's own text: a wipe returns to orbit; the unlock schedule in the client's content: the last five weeks' modifiers) | `D1_AH_ACTIVITY_FRAMEWORK`, `D1_AH_CONTENT_OPTIONS`, `D1_MODIFIER_FLAGS` | #313, #2148 | unit | The five weeks from 28 March 2017 repeat; the strike is still any of its strikes. |
+| Heroic modifiers and skulls | yes | verified (the client's option table and the content's option sets) | `D1_AH_CONTENT_OPTIONS`, `D1_MODIFIER_FLAGS` | #313, #2148 | unit | Sent with the activity state; the clients simulate combat. Not seen in game. The Heroic strikes and the weekly story lists have no calendar in the content: theirs is the Nightfall's, one and two weeks on. [Modifiers](../notes/ps4-56578-modifiers-2026-12-28.md). |
 | Strike rewards (Marks, playlist page, end-of-strike engrams) | partial | community (Cryptarch guide pages); placeholder (drop chances) | `D1_REWARDS=1` | #311, #313 | unit | The host never sends the reward page or the engram flag (review 24). |
 
 ## 7. Raids
@@ -224,7 +224,7 @@ one unnamed cinematic (233). They play a video or launch another activity.
 |---|---|---|---|---|---|---|
 | Prison of Elders (and Prison of Elders: Taken) | partial | world verified (the client's table: `arena_champion`, Taken `arena_goldfish`); community (five rounds, the last a boss) | `D1_AH_ACTIVITY_FRAMEWORK` | #313, stream Q | unit | Waves and bosses need evidence. The two arena playlists (332, 333, 334) name no world. |
 | Challenge arenas (Skolas's Revenge and the others) | partial | world verified (the client's table: `arena_champion`, Challenge of the Elders `arena_angelfish`); community | as above | #313, stream Q | unit | As above. |
-| Challenge of the Elders (scored rounds) | partial | placeholder (threshold 30,000) | as above | #313 | unit | Scoring needs evidence. |
+| Challenge of the Elders (scored rounds) | partial | script (`arena_angelfish`): rounds, bosses and weeks from the client's own lists, the order inside a round ours; score a placeholder (threshold 30,000) | as above | #313 | unit | Scoring needs evidence. |
 | Archon's Forge | partial | community, `needs-evidence` (no manifest row of its own) | as above | #313 | unit | The Plaguelands patrol (424) now has its world (`plaguelands_patrol`, the client's table). Rise of Iron was never on the 360, so no capture. Tiers, timer and SIVA offerings are unknown. |
 
 ## 9. Crucible, Iron Banner and Trials
@@ -291,7 +291,7 @@ one unnamed cinematic (233). They play a video or launch another activity.
 | Completion rewards (the activity's reward list) | yes | verified (manifest) | `D1_REWARDS=1`, `D1_STORE=1` | #311, #323, #327 | unit | Granted from scripted runs and `ActivityRun` only. Every item has a content index since #327. |
 | End-of-activity engram drops | partial | placeholder (level 15 or below: Uncommon 400‰; above: Rare 400‰, Legendary 100‰, Exotic 10‰) | `D1_REWARDS=1`, `D1_ACTIVITY_ENGRAMS=1` | #311, #1093 | unit | Rolls come from the time; the drop chances are placeholders. |
 | Engrams from killed enemies | partial | capture (44 Rare and 2 Legendary in 2,046 kills, build 51539) | `D1_REWARDS=1`, `D1_ENEMY_DROPS=1` | #1641 | unit; native on This PC with `all` (drop, pickup, decode; also from patrol enemies) | Every enemy has the same chance; a teammate's kill drops nothing; one picked up with no engram slot free is lost at the next sign-in. Two players not seen. |
-| Engram decryption | partial | verified (bucket, Uncommon → materials at 40); community (pools, class, minimum tier); placeholder (upgrade chance, fallback pool) | `D1_REWARDS=1` | #311 | unit | – |
+| Engram decryption | partial | verified (bucket, what a Common, Uncommon or Rare engram gives at each level, Uncommon → materials at 40); community (pools, class, minimum tier); placeholder (upgrade chance, fallback pool) | `D1_REWARDS=1` | #311 | unit | – |
 | Drop Light | partial | verified (caps 400 and 385, at-or-above rule, Rare 365, Exotic 400); community (Legendary 390, the basis); placeholder (spread, slow zone) | `D1_REWARDS=1` | #311 | unit | – |
 | Character Light | partial | community (DIM's weights) | – | #311 | unit | Read the client's own sum (`0x265EF0`). The lab Guardian is Light 385 throughout. |
 | Infusion (804) | partial | verified (the client's refusal mask, formula and rates); placeholder (no cost, level rounding, talent quality taken as 0) | `D1_REWARDS=1`, `D1_STORE=1` | #311, #318, #322, stream P | unit | Served; no reply or push was ever seen, so the push is by analogy. The category bits are not exported. |
@@ -491,27 +491,27 @@ Every index is grouped by kind and state. Per-index evidence, next step and arch
 | patrol / partial | 6 | 93-97, 424 |
 | patrol / offline only | 3 | 9-11 |
 | patrol / stub | 1 | 8 |
-| quest / works in game | 4 | 247, 249, 258, 265 |
-| quest / partial | 7 | 213, 222, 226, 250, 457, 459-460 |
+| quest / works in game | 8 | 222, 225, 244, 247, 249, 258, 261, 265 |
+| quest / partial | 6 | 213, 226, 250, 457, 459-460 |
 | quest / offline only | 5 | 248, 251-252, 264, 458 |
-| quest / stub | 22 | 225, 227-228, 237, 243-246, 253, 256-257, 261-263, 266-267, 339, 535, 539, 541, 543-544 |
-| raid / works in game | 2 | 15, 624 |
-| raid / partial | 3 | 12, 160, 380 |
+| quest / stub | 19 | 227-228, 237, 243, 245-246, 253, 256-257, 262-263, 266-267, 339, 535, 539, 541, 543-544 |
+| raid / works in game | 3 | 12, 15, 624 |
+| raid / partial | 2 | 160, 380 |
 | raid / offline only | 12 | 13-14, 16, 161, 381, 619-623, 625-626 |
 | social / partial | 3 | 0-1, 39 |
 | social / offline only | 17 | 2-7, 40, 162, 383, 397-399, 550-554 |
-| story / works in game | 46 | 166, 168-170, 172-176, 178, 180, 182-185, 187, 189-191, 193, 196, 198, 200, 202, 204, 207-209, 211-212, 214, 216, 218, 220, 223, 235, 241, 254, 270, 273, 275, 277, 387, 593, 599-600 |
-| story / partial | 9 | 164, 240, 259, 268, 389, 391, 393, 395, 606 |
-| story / offline only | 98 | 171, 177, 179, 181, 188, 192, 194, 197, 199, 201, 203, 205, 210, 215, 217, 219, 221, 224, 236, 238-239, 242, 255, 260, 269, 271-272, 274, 276, 278-279, 388, 390, 392, 394, 396, 520-534, 536-538, 540, 542, 545-549, 578-592, 594-598, 601-605, 607-618 |
+| story / works in game | 52 | 166, 168-170, 172-176, 178-180, 182-185, 187, 189-191, 193, 196, 198, 200, 202, 204, 207-212, 214-216, 218, 220, 223, 235, 240-241, 254, 259-260, 270, 273, 275, 277, 387, 593, 599-600 |
+| story / partial | 7 | 164, 268, 389, 391, 393, 395, 606 |
+| story / offline only | 94 | 171, 177, 181, 188, 192, 194, 197, 199, 201, 203, 205, 217, 219, 221, 224, 236, 238-239, 242, 255, 269, 271-272, 274, 276, 278-279, 388, 390, 392, 394, 396, 520-534, 536-538, 540, 542, 545-549, 578-592, 594-598, 601-605, 607-618 |
 | story / stub | 5 | 573-577 |
 | strike / works in game | 8 | 302-303, 305-307, 309-310, 473 |
 | strike / partial | 21 | 21, 72, 74, 78-86, 90-92, 288, 291, 294, 297, 555, 561 |
 | strike / offline only | 180 | 17-20, 22-26, 41-70, 73, 75-77, 87-89, 289-290, 292-293, 295-296, 300, 304, 308, 340-341, 426-456, 462-472, 474-482, 484-504, 506-519, 556-560, 562-569, 628-651 |
 | strike / stub | 6 | 71, 425, 461, 483, 505, 627 |
-| strike-playlist / works in game | 1 | 314 |
-| strike-playlist / offline only | 32 | 280-287, 298-299, 301, 311-313, 315-331, 342 |
+| strike-playlist / works in game | 2 | 314, 318 |
+| strike-playlist / offline only | 31 | 280-287, 298-299, 301, 311-313, 315-317, 319-331, 342 |
 
-Activity counts: works in game 66, partial 51, offline only 399, stub 137, missing 0. Total 653.
+Activity counts: works in game 78, partial 47, offline only 394, stub 134, missing 0. Total 653.
 
 
 ## Summary counts
@@ -580,7 +580,7 @@ emulator build.
 13. **The emulator PRs.** Deploy an integration build of fork #7 and #8 and run their A/B: the boot
     log lines, the PC layout, audio sync and the draw-stats medians.
 14. **A strike** through the framework (add one to `D1_AH_WORLDS_ACTIVITIES`, for example The
-    Devils' Lair): encounters open, a checkpoint is saved, Nightfall's wipe returns to orbit.
+    Devils' Lair): encounters open, a checkpoint is saved, a wipe starts the fight again.
 15. **Two clients** (after O3): two identities, one fireteam, one shared instance, grants to the
     right player.
 16. **A Crucible playlist or private match** on a generated map: the match state and the
@@ -600,7 +600,7 @@ emulator build.
 | Raid encounter lists, difficulties and Age of Triumph challenges | `definitions/raids.json` | Raid captures (none for King's Fall or Wrath of the Machine on the 360), or the raids' scripts |
 | Prison of Elders and Challenge of the Elders waves, scoring, threshold 30,000 | `definitions/arenas.json` | Arena captures, or the arena scripts |
 | Archon's Forge tiers and timer | `definitions/arenas.json` | A PS4 capture of Rise of Iron, or its scripts |
-| Weekly Heroic and Nightfall strike and skull rotation | `catalog.json` | A history of the weekly rotation (community archives), checked against a capture |
+| The Heroic strikes' and the weekly story lists' modifiers by week (the Nightfall's are in the content) | `modifier-weeks.tsv` | A history of the weekly rotation (community archives), checked against a capture |
 | "A respawn after a wipe ends it" | `activity_driver.rs` | An eboot read of the hard-wipe handshake, or a capture of a wipe |
 | Engram drop chances, the Light spread and slow zone, decrypt upgrades, the fallback pool | `rewards/placeholders.rs` | Counts from recordings or PS4 captures of Year 3 play (the 360 captures are Year 1) |
 | Legendary Marks weekly cap (100) | `rewards/placeholders.rs` | Rise of Iron patch notes or a capture that reaches the cap |

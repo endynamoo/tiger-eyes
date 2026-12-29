@@ -118,6 +118,10 @@ pub struct Account {
     /// When `account_user_data` last changed (unix seconds).
     #[serde(default)]
     pub account_user_data_at: u64,
+    /// The account flags of every item its Guardians ever held ([`crate::acquired`]). Filled for a record from before
+    /// from what it holds.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub acquired: std::collections::BTreeSet<u16>,
 }
 
 /// A vendor refund record (account field [20]; vendor.rs builds the object from these).
@@ -895,6 +899,8 @@ pub struct Store {
     glimmer_paid: Option<(u16, std::time::Instant)>,
     /// Items made or changed since they last went to the client ([`Store::unsent_items`]). Never written to the file.
     unsent: std::collections::BTreeSet<u64>,
+    /// [`Account::acquired`] has flags the game was not sent yet.
+    acquired_due: bool,
     /// The player a hosted "reset my Guardian" names, and the newest reset this copy was loaded after ([`crate::player_reset`]).
     reset_player: Option<String>,
     reset_at: u64,
@@ -926,7 +932,7 @@ impl Store {
     #[allow(dead_code)] // an entry point for streams I, M, J and H; not called by the responder yet
     pub fn in_memory(id: Identity, src: &Sources) -> Store {
         Store { path: None, record: seed(src, id.account, id.character, id.profile), character: id.character,
-                curves: Curves::load(), rewards: Rewards::load(), refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), reset_player: None, reset_at: 0 }
+                curves: Curves::load(), rewards: Rewards::load(), refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false, reset_player: None, reset_at: 0 }
     }
 
     /// [`Store::open`] for a player named in `identities.json` (allocated on first sight).
@@ -984,8 +990,9 @@ impl Store {
                 .unwrap_or_else(|| seed(src, account, character, profile_soid))
         };
         let mut s = Store { path: Some(path), record, character, curves: Curves::load(), rewards: Rewards::load(),
-                            refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(),
+                            refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false,
                             reset_player, reset_at };
+        s.note_acquired();
         if !s.record.characters.contains_key(&soid_key(character)) {
             let mut extra = BTreeMap::new();
             let chr = seed_character(src, Identity { account, character, profile: profile_soid }, &mut extra);
@@ -1119,6 +1126,7 @@ impl Store {
         c.lockouts.clear();
         c.next_activity = None;
         c.attributes.remove(crate::rewards::mission_items::ATTR_GIVEN);
+        c.attributes.remove(crate::rewards::mission_items::ATTR_EARNED);
     }
 
     /// A 501 answered with no look thread (the D1_INV_BODY_501 path): mark created and save at once.
@@ -1155,6 +1163,21 @@ impl Store {
         self.save("start-over: cleared record kept as the previous copy")
     }
 
+    /// The flags of what the Guardians and the vault hold now, kept for good.
+    fn note_acquired(&mut self) {
+        let made: Vec<&Character> = self.record.characters.values().filter(|c| c.created || c.has_progress()).collect();
+        if made.is_empty() {
+            return; // the seed a new account has until its first Guardian is made
+        }
+        let a = &self.record.account;
+        let held = made.into_iter().filter_map(|c| c.summary.as_ref()).flat_map(|s| s.inventory.iter().map(|i| i.1));
+        let new = crate::acquired::flags(held.chain(a.slots.values().map(|s| s.0)));
+        if !new.is_subset(&a.acquired) {
+            self.record.account.acquired.extend(new);
+            self.acquired_due = crate::acquired::enabled();
+        }
+    }
+
     /// Persist now (with whatever was waiting for the periodic save): [`atomic_write`].
     pub fn save(&mut self, what: &str) -> anyhow::Result<()> {
         let lock = match self.path.as_deref().and_then(Path::parent) {
@@ -1166,6 +1189,7 @@ impl Store {
             drop(lock);
             return self.reload();
         }
+        self.note_acquired();
         self.record.revision += 1;
         let what = match self.dirty.len() {
             0 => what.to_string(),
@@ -2428,15 +2452,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                         Err(e) => tracing::warn!("      ⛔ D1_STORE_SEED_COMPLETED: activity {index} not completed ({e:#})"),
                     }
                 }
-                // The Director's Tower node needs the arrival cinematic's completion (165, sub 41).
-                // A player who left before its end, or whose session never ran it, had the Tower
-                // locked for good: the client does not launch the cinematic again.
-                if arrival_unrecorded(&s.chr().completions) {
-                    match seed_completion(&mut s, TOWER_ARRIVAL) {
-                        Ok(w) => tracing::warn!("      💾 the Tower is open to a Guardian past A Guardian Rises: {w}"),
-                        Err(e) => tracing::warn!("      ⛔ the Tower arrival is not recorded ({e:#}): the Tower stays locked"),
-                    }
-                }
+                record_arrival(&mut s);
                 // Reputation granted while the profile was undecoded, or a record from before the
                 // profile carried it, is folded in first; then a changed object is re-encoded.
                 // At sign-on only the served bytes exist: decode them for this (p1b/p2).
@@ -2501,6 +2517,17 @@ const TOWER_ARRIVAL: u16 = 165;
 /// Whether A Guardian Rises is completed and the cinematic after it is not.
 fn arrival_unrecorded<T>(completions: &BTreeMap<u16, T>) -> bool {
     completions.contains_key(&164) && !completions.contains_key(&TOWER_ARRIVAL)
+}
+
+/// The Director's Tower node needs the arrival cinematic's completion (165, sub 41). A player who left before its end, or
+/// whose session never ran it, had the Tower locked for good: the client does not launch the cinematic again.
+fn record_arrival(s: &mut Store) {
+    if arrival_unrecorded(&s.chr().completions) {
+        match seed_completion(s, TOWER_ARRIVAL) {
+            Ok(w) => tracing::warn!("      💾 the Tower is open to a Guardian past A Guardian Rises: {w}"),
+            Err(e) => tracing::warn!("      ⛔ the Tower arrival is not recorded ({e:#}): the Tower stays locked"),
+        }
+    }
 }
 
 /// `D1_STORE_SEED_COMPLETED=164[,…]`: the activity indices to seed completed (lab only).
@@ -2642,6 +2669,7 @@ fn open_other(dir: &Path, id: &Identity) -> Option<&'static Mutex<Store>> {
     };
     match Store::open(dir, id.account, id.character, id.profile, &Sources::from_env()) {
         Ok(mut s) => {
+            record_arrival(&mut s);
             // D1_LIGHT_FROM_GEAR: another player's first serve is cleared too (as global() does).
             let oracle = crate::vendor::oracle_path();
             let light = s.clear_light_override_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-light-other")));
@@ -3753,12 +3781,37 @@ fn queue_peer_push(peer: Vec<u8>, key: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The account object that tells the game what was acquired since it was last told, taken once.
+pub fn take_acquired() -> Option<Vec<u8>> {
+    let (account, flags) = {
+        let mut s = current_store()?.lock().ok()?;
+        if !std::mem::take(&mut s.acquired_due) {
+            return None;
+        }
+        (s.record.account_soid, s.record.account.acquired.clone())
+    };
+    crate::acquired::delta(account, &flags).map_err(|e| tracing::warn!("      ⛔ collections: not pushed: {e:#}")).ok()
+}
+
+/// `account` to serve at sign-on with everything acquired (`D1_COLLECTIONS`); nothing of it is due any more.
+pub fn with_acquired(account: Vec<u8>) -> Vec<u8> {
+    if !crate::acquired::enabled() {
+        return account;
+    }
+    let flags = current_store().and_then(|m| m.lock().ok().map(|mut s| {
+        s.acquired_due = false;
+        s.record.account.acquired.clone()
+    })).unwrap_or_default();
+    crate::acquired::serve(account, &flags)
+}
+
 /// Whether anything waits to be pushed: the profile or account push file, or an equip's loadout.
 pub fn push_waiting() -> bool {
     let pk = player_push_key();
     profile_push_file().is_some_and(|p| p.exists())
         || account_push_file().is_some_and(|p| p.exists())
         || loadout_pushes().lock().is_ok_and(|p| p.contains_key(&pk))
+        || view(|s| s.acquired_due).unwrap_or(false)
         || crate::investment::starter_quest::waiting()
         || crate::players::card_due()
 }
@@ -4549,7 +4602,13 @@ fn regrid_subclass_with(element: &[u8], card: &[u8], grid: u16, levels: bool) ->
     use crate::investment::snapshot::element as el;
     let oracle = crate::vendor::oracle_path();
     let peer = if card.is_empty() { Vec::new() } else { decoded(&oracle, PEER_TAG, card)? };
-    let (mut element, mut peer) = subclass_rebuild(element, &peer, Some(grid))?;
+    let (mut element, mut peer) = match subclass_rebuild(element, &peer, Some(grid)) {
+        Ok(rebuilt) => rebuilt,
+        Err(e) => {
+            tracing::warn!("      ⚠ subclass: the talent tool did not run ({e:#}); its own grid without picked nodes, the card stays");
+            return Ok((own_grid(element, grid)?, Vec::new()));
+        }
+    };
     if levels {
         let decode = |w: &[u8]| crate::vendor::decode_object(&oracle, "0x80801732", w, &crate::vendor::unique_name("regrid-item"));
         let mut kept = decode(&element)?;
@@ -4566,6 +4625,20 @@ fn regrid_subclass_with(element: &[u8], card: &[u8], grid: u16, levels: bool) ->
         return Ok((element, peer));
     }
     Ok((element, crate::vendor::encode(&oracle, PEER_TAG, &peer, &crate::vendor::unique_name("regrid-card"))?.0))
+}
+
+/// A subclass element with its own `grid` and the nodes that open by themselves, by the content's tables alone. One left
+/// with another subclass's grid empties the Director: the game finds the grid of an item it holds not loaded, and fills
+/// no node (#2039). The level and the XP stay.
+fn own_grid(element: &[u8], grid: u16) -> anyhow::Result<Vec<u8>> {
+    use crate::investment::snapshot::element as el;
+    let held = d1_rsat::decode(ITEM_ELEMENT_TAG, element)?.object;
+    let mut own = d1_rsat::decode(ITEM_ELEMENT_TAG, &crate::rewards::item_instance::fresh_subclass(element)?)?.object;
+    anyhow::ensure!(own.len() >= el::GRID + 2 && el::u16_at(&own, el::GRID) == grid, "the content names another grid than {grid}");
+    for field in [el::LEVEL, el::XP] {
+        own[field..field + 4].copy_from_slice(&held[field..field + 4]);
+    }
+    Ok(d1_rsat::encode(ITEM_ELEMENT_TAG, &own)?.payload)
 }
 
 /// [`subclass_abilities_for`]'s run, also returning the element: the talent tool on `element`
@@ -7559,6 +7632,9 @@ pub enum Command {
     /// `ended CHARACTER ACTIVITY_HASH`: a cinematic-only activity ended (its 8); field [6] = `ffff`
     /// if it still names that activity, pushed with the reply to the client's next 104 (run fg2j).
     Ended(crate::rewards::remote::GrantTarget, u32),
+    /// `subclass CHARACTER ACTIVITY_HASH`: the quest mission is past the film that gives the class's third subclass
+    /// ([`crate::rewards::mission_items`]).
+    Subclass(crate::rewards::remote::GrantTarget, u32),
     /// `start-over`: every character leaves the record and creation is offered again (`D1_CREATE_IF_NEW`).
     StartOver,
     /// D1 `talent SOID NODE`: choose a talent node (a weapon's sight, scope or perk; a subclass's
@@ -7640,7 +7716,7 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
         }
         Some("grant") => Command::Grant(crate::rewards::remote::parse(&f[1..]).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?),
         Some("handoff") => Command::HandOff(crate::rewards::remote::parse_handoff(&f[1..]).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?),
-        Some(word @ ("completed" | "started" | "ended" | "uncompleted" | "recompleted")) => {
+        Some(word @ ("completed" | "started" | "ended" | "uncompleted" | "recompleted" | "subclass")) => {
             let (who, hash, aside) = match (word, f.as_slice()) {
                 (_, [_, who, hash]) => (who, hash, false),
                 ("completed", [_, who, hash, "aside"]) => (who, hash, true),
@@ -7652,6 +7728,7 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
             match word {
                 "completed" => Command::Completed(target, hash, aside),
                 "started" => Command::Started(target, hash),
+                "subclass" => Command::Subclass(target, hash),
                 "uncompleted" => Command::Uncompleted(target, hash),
                 "recompleted" => Command::Recompleted(target, hash),
                 _ => Command::Ended(target, hash),
@@ -7765,7 +7842,7 @@ fn played_store(cmd: &Command) -> Option<&'static Mutex<Store>> {
         Command::Grant(g) => target_store(&g.target).ok().map(|(m, _)| m),
         Command::HandOff(h) => target_store(&h.target).ok().map(|(m, _)| m),
         Command::Kill(t, _) | Command::Drop(t, ..) => target_store(t).ok().map(|(m, _)| m),
-        Command::Completed(t, ..) | Command::Started(t, ..) | Command::Ended(t, ..) => target_store(t).ok().map(|(m, _)| m),
+        Command::Completed(t, ..) | Command::Started(t, ..) | Command::Ended(t, ..) | Command::Subclass(t, ..) => target_store(t).ok().map(|(m, _)| m),
         Command::As(..) => None, // the command inside marks its own store
         _ => current_store(),
     }
@@ -7868,6 +7945,12 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
                 }
                 run_command(Command::Activity(index)).map(|w| format!("activity {index} ({hash:#010x}) served at the join: {w}"))
             });
+        }
+        Command::Subclass(target, hash) => {
+            let (m, who) = target_store(target)?;
+            let index = activity_index_of(*hash).filter(|a| crate::rewards::mission_items::gives_subclass(*a))
+                .ok_or_else(|| anyhow::anyhow!("activity {hash:#010x} gives no subclass"))?;
+            return crate::players::run_as(who, || note_subclass_earned(m, index));
         }
         Command::Ended(target, hash) => {
             let (m, who) = target_store(target)?;
@@ -8941,6 +9024,21 @@ fn run_recompleted(m: &Mutex<Store>, hash: u32) -> anyhow::Result<String> {
     drop(s);
     crate::vendor::hand_out_mission_items(crate::players::current());
     Ok(format!("activity {index} ({hash:#010x}) recompleted: {w}"))
+}
+
+/// The current player's quest mission `index` is past the film that gives the subclass: kept, and given from there on.
+fn note_subclass_earned(m: &Mutex<Store>, index: u16) -> anyhow::Result<String> {
+    use crate::rewards::mission_items::{given, ATTR_EARNED};
+    let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let mut earned = given(s.chr().attributes.get(ATTR_EARNED));
+    if !earned.contains(&index.into()) {
+        earned.push(index.into());
+        s.set_character_attribute(ATTR_EARNED, earned.into());
+        s.save(&format!("activity {index}: the subclass is earned"))?;
+    }
+    drop(s);
+    crate::vendor::hand_out_mission_items(crate::players::current());
+    Ok(format!("activity {index}: the subclass is earned"))
 }
 
 /// [`Store::completed_this_run`] on a locked store.
@@ -10052,6 +10150,39 @@ mod tests {
         // Without a card the element is repaired all the same.
         s.chr_mut().roster.clear();
         assert_eq!(run(&mut s, element(711, 132)), (1, element(711, 133)));
+    }
+
+    /// #2039: without the talent tool (Windows without a Python) the repair still gives a Hunter's or Warlock's subclass its
+    /// own grid, where it kept the Titan's.
+    #[test]
+    fn a_subclass_gets_its_own_grid_without_the_talent_tool() {
+        use crate::investment::snapshot::element as el;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: the selected executable is absent; set D1_EBOOT to an owned image");
+            return;
+        }
+        let tool = std::env::var_os("D1_TALENT_NODE_TOOL");
+        std::env::remove_var("D1_TALENT_NODE_TOOL");
+        let decode = |w: &[u8]| d1_rsat::decode(ITEM_ELEMENT_TAG, w).unwrap().object;
+        let striker = Store::in_memory(Identity::from_env(), &lab_sources()).chr().items.iter()
+            .map(|i| decode(&i.element)).find(|e| el::u16_at(e, ITEM_CONTENT) == 710).expect("the fixtures' Striker element");
+        for content in [STARTING_SUBCLASS[1], SECOND_SUBCLASS[1], STARTING_SUBCLASS[2], SECOND_SUBCLASS[2]] {
+            let mut e = striker.clone();
+            set_item_content(&mut e, content);
+            e[el::XP..el::XP + 4].copy_from_slice(&5000u32.to_le_bytes());
+            let want = subclass_grid(content).unwrap();
+            assert_eq!(subclass_to_regrid(&e), Some((132, want)));
+            let wire = d1_rsat::encode(ITEM_ELEMENT_TAG, &e).unwrap().payload;
+            let (repaired, card) = regrid_subclass_with(&wire, &[], want, true).unwrap();
+            let after = decode(&repaired);
+            assert_eq!((el::u16_at(&after, el::GRID), subclass_to_regrid(&after)), (want, None), "{content}");
+            assert_eq!((el::u32_at(&after, el::XP), el::u16_at(&after, ITEM_CONTENT), &after[..8]), (5000, content, &e[..8]));
+            assert!(card.is_empty(), "the card is left as it is");
+        }
+        if let Some(t) = tool {
+            std::env::set_var("D1_TALENT_NODE_TOOL", t);
+        }
     }
 
     /// The real talent tool and codec on Titan Defender (711) and the third subclasses carrying Striker's grid and defaults.
@@ -12136,6 +12267,28 @@ mod tests {
         assert!(!arrival_unrecorded(&BTreeMap::from([(164, ()), (165, ())])));
     }
 
+    /// #2039: also for a player beside the responder's own, which on a shared server is everybody.
+    #[test]
+    fn another_player_past_the_first_mission_gets_the_tower_arrival() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: the selected executable is absent; set D1_EBOOT to an owned image");
+            return;
+        }
+        let d = tempdir("arrival-other");
+        let id = Identity { account: 0xD101_0000_0AAA_0002, character: 0xD101_0000_0AAA_0102, profile: 0xD101_0000_0AAA_0202 };
+        let id = identity_for(&d.0, "friend", id).unwrap();
+        let mut s = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
+        s.chr_mut().completions.clear();
+        seed_completion(&mut s, 164).unwrap();
+        assert!(arrival_unrecorded(&s.chr().completions));
+        drop(s);
+        let m = open_other(&d.0, &id).expect("a filed player's record opens");
+        assert_eq!(m.lock().unwrap().chr().completions.keys().copied().collect::<Vec<_>>(), [164, 165]);
+        let saved = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
+        assert!(!arrival_unrecorded(&saved.chr().completions), "kept");
+    }
+
     #[test]
     fn completions_are_per_activity_and_per_run() {
         let mut s = Store::in_memory(Identity::from_env(), &Sources::default());
@@ -12460,6 +12613,7 @@ mod tests {
             };
             TEST_STORE.with(|t| t.set(None));
             std::env::remove_var("D1_PROFILE_PUSH_FILE");
+            take_loadout_push(); // the level it earned; left waiting, another test's player would get it
             done.unwrap_or_else(|e| panic!("grant {scripted_grant}: {e:#}"));
             let due = crate::vendor::HAND_OUTS.with(|h| h.borrow().clone());
             assert_eq!(due, [[1_455_055_453]], "grant: {scripted_grant}");
@@ -12501,6 +12655,29 @@ mod tests {
         let r = open(&d.0, &lab_sources());
         assert_eq!(r.character_attribute(ATTR_GIVEN), Some(&serde_json::json!([token])));
         assert_eq!(r.chr().profile_object.as_ref(), Some(&w.profile));
+    }
+
+    /// It is due from the film on, before the mission ends, once, and is kept for a Guardian who leaves there.
+    #[test]
+    fn the_third_subclass_is_earned_at_the_film() {
+        use crate::rewards::mission_items::{gives_subclass, ATTR_GIVEN};
+        let d = tempdir("subclass-film");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        crate::vendor::HAND_OUTS.with(|h| h.borrow_mut().clear());
+        note_subclass_earned(m, 247).unwrap();
+        let revision = m.lock().unwrap().record.revision;
+        note_subclass_earned(m, 247).unwrap();
+        assert_eq!(m.lock().unwrap().record.revision, revision, "said twice: nothing more to keep");
+        m.lock().unwrap().set_character_attribute(ATTR_GIVEN, serde_json::json!([4_143_670_657u32]));
+        note_subclass_earned(m, 247).unwrap();
+        TEST_STORE.with(|t| t.set(None));
+        let due = crate::vendor::HAND_OUTS.with(|h| h.borrow().clone());
+        assert_eq!(due, [vec![4_143_670_657u32], vec![4_143_670_657], vec![]], "Nightstalker, until it was given");
+        assert!(m.lock().unwrap().chr().completions.is_empty(), "the mission is not done");
+        assert!(open(&d.0, &lab_sources()).character_attribute(crate::rewards::mission_items::ATTR_EARNED).is_some());
+        assert!(gives_subclass(247) && !gives_subclass(164));
+        assert!(matches!(parse_command("subclass 0xd100000000000101 0x6eaf0959").unwrap(), Command::Subclass(_, 0x6EAF_0959)));
     }
 
     /// The third subclass arrives once, for its own class, beside the two held ones, and is saved; without a free slot
@@ -13299,6 +13476,41 @@ content_index	stats
             assert!(!fill_vehicle_object(&mut peer));
             assert_eq!(peer[e..e + 4], entry, "an object already set, or no vehicle: left as it is");
         }
+    }
+
+    /// #2083: what a Guardian held once stays in the record, also from a save of before the list; the game is told with the knob.
+    #[test]
+    fn an_account_remembers_what_it_ever_held() {
+        const EXOTIC: u16 = 5058; // the account's flag 1837
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("D1_COLLECTIONS");
+        let d = tempdir("acquired");
+        let hold = |s: &mut Store, items: &[u16]| {
+            let inventory = items.iter().map(|c| (0, *c, soid_key(1), 1)).collect();
+            s.chr_mut().summary = Some(Summary { inventory, ..Default::default() });
+        };
+        let mut s = open(&d.0, &lab_sources());
+        s.record.account.slots.clear();
+        hold(&mut s, &[EXOTIC]);
+        s.save("nobody made yet").unwrap();
+        assert!(s.record.account.acquired.is_empty(), "the seed is nobody's");
+        s.chr_mut().created = true;
+        s.save("found").unwrap();
+        assert_eq!(s.record.account.acquired, [1837].into());
+        assert!(!s.acquired_due, "the game is not told without the knob");
+        hold(&mut s, &[]);
+        s.save("dismantled").unwrap();
+        assert_eq!(open(&d.0, &lab_sources()).record.account.acquired, [1837].into(), "kept");
+        // A save of before the list has no such field: filled from what it holds.
+        std::env::set_var("D1_COLLECTIONS", "1");
+        hold(&mut s, &[EXOTIC]);
+        s.record.account.acquired.clear();
+        let old = serde_json::to_value(&s.record).unwrap();
+        assert!(old["account"].get("acquired").is_none());
+        s.record = serde_json::from_value(old).unwrap();
+        s.note_acquired();
+        assert_eq!((&s.record.account.acquired, s.acquired_due), (&[1837].into(), true));
+        std::env::remove_var("D1_COLLECTIONS");
     }
 
     #[test]

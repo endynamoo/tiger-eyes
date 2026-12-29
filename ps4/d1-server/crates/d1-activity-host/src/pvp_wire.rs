@@ -36,7 +36,7 @@
 //! | `D1_AH_CRUCIBLE_IS_FFA=1` | A free-for-all launch's activity state sets the client's `is_ffa` option (off by default) |
 //! | `D1_AH_CRUCIBLE_PLAYER_TEAM` | One spawn team (player bundle A `+0x38`) for every player; unset: each player's match team |
 //! | `D1_AH_PLAYLIST_ACTIVITIES` | Comma-separated activity indices (Private Match game types: Control = 401, ...). When the launched activity is one, the global activity state also names it at `+0x682` (entry 0 at `+0x684`), where the client takes the match mode from ([`crate::messages::GlobalActivityState::set_playlist`]). Unset: those bytes stay as they were |
-//! | `D1_AH_OWN_RULES=1` | Any activity not on that list names no playlist (`0xFFFF` at `+0x682`), so the client takes its own mode, not activity 0's (the Tower's) |
+//! | `D1_AH_OWN_RULES=1` | Any activity not on that list names the strike playlist it was launched from, else none (`0xFFFF` at `+0x682`), so the client takes its own mode, not activity 0's (the Tower's); `missions`: not the raids nor the Crucible |
 //! | `D1_AH_WORLD_PERIOD_MS` | (main.rs) Also the rate of the match clock and the timer row; unset: 30 world ticks a second |
 
 use std::collections::{HashMap, VecDeque};
@@ -781,7 +781,7 @@ impl CrucibleConn {
             return;
         };
         let mut identity = vec![0u8; 40];
-        identity[0..8].copy_from_slice(b"cbbot\0\0\0");
+        identity[0..8].copy_from_slice(crate::pvp_driver::BOT);
         identity[0x18..0x20].copy_from_slice(&character.to_le_bytes());
         identity[0x20..0x28].copy_from_slice(&fireteam.to_le_bytes());
         // Without a slot of its own every bot was named on the record of slot 0, the player's: their name and team changed there

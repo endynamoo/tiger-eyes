@@ -68,7 +68,6 @@ const STRIKES = [
   },
   {
     world: "strike_reliquary",
-    neverShut: ["device_mind_a_strikeroom_grenade_blocker 1"],
     title: "Fallen S.A.B.E.R.",
     phaseBundle: "strike_reliquary",
     binder: "0xf29221f5",
@@ -90,7 +89,7 @@ const STRIKES = [
     doors: {
       goto_drysea_phase: ["device_hive_shore_door 1"],
       goto_hiveshore_phase_reliquary: ["device_hive_shore_door 0.45", "device_door_rumble 1", "device_door_rumble 0", "device_mind_a_story_door 1"],
-      access_minda_phase: ["device_crypt_transition_door 1", "device_mind_a_jeffriestubes_door 1",
+      access_minda_phase: ["device_crypt_transition_door 1", "device_mind_a_strikeroom_grenade_blocker 1", "device_mind_a_jeffriestubes_door 1",
         "device_mind_a_exit_2 1", "device_mind_a_strikeroom_specialtube 0.4", "device_mind_a_mainroom_cores_3 1"],
       kill_crypt_phase: ["device_crypt_lights_arenaleft_floor 1", "device_crypt_lights_arenaright_hall 0", "device_crypt_lights_arenaleft_floor 0"],
     },
@@ -208,8 +207,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         if (STAND_IN_ROW_TYPE[type]) continue;
         // an activity flag is on the players, bound by identifier: no row
         if (type === "activity_flag") continue;
-        // a Ghost's scan is bound by bundle and name (bind_scan): no row type of its own
-        if (type === "interactable_incident_listener") continue;
+        // what listens for incidents, and a name: no row type of their own
+        if (["interactable_incident_listener", "kill_incident_listener", "string_hash"].includes(type)) continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -312,7 +311,7 @@ for (const strike of STRIKES) {
       assert.deepEqual(synth.notes, [`synthesised a lifetime binder for bundle ${strike.binder}`], "only the world's group needs one");
       const session = await ActivitySession.create({
         activity: world,
-        assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: ASSIST_SECONDS },
+        assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready", "destructible"]), seconds: ASSIST_SECONDS },
         bs,
         bundles,
         emit: () => undefined,
@@ -390,4 +389,94 @@ it("Shield Brothers' engine bay and hall squads are placed on the task that has 
     assert.ok(order > 0 && text.includes(`${squad}.set_objective(objective_overlord_door_to_tank)`), `${squad} has its order`);
     assert.ok(text.indexOf(squad, order + squad.length) > 0, `${squad} is used after its order`);
   }
+});
+
+const crux = bundlesPathFor("strike_overlord", process.env);
+const noCrux = !findBullshcript() ? "no built BullShcript checkout" : !crux ? "no content export (set D1_BUNDLES_DIR)" : false;
+if (noCrux) console.log(`# Shield Brothers' reinforcements skipped: ${noCrux}`);
+describe("Shield Brothers: who comes when (replay, assist off)", { skip: noCrux }, () => {
+  const open = async (phaseIndex) => {
+    const w = "strike_overlord";
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(crux);
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, w)), bundles);
+    const session = await ActivitySession.create({ activity: w, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex, scripts });
+    const rows = bundles.bundles.flatMap((b) => b.rows.map((r) => ({ ...r, bundle: b.bundle })));
+    const bodies = new Map();
+    const orders = new Map();
+    const take = (out) => {
+      for (const c of out.filter((m) => m.type === "rows").flatMap((m) => m.changes)) {
+        const row = rows.find((r) => r.bundle === c.item.bundle && r.typeIndex === c.item.typeIndex);
+        if (c.kind !== "squad") continue;
+        bodies.set(row.name, c.state.bodies ?? 0);
+        if (c.state.objective) orders.set(row.name, rows.find((r) => r.bundle === c.state.objective.bundle && r.typeIndex === c.state.objective.typeIndex).name);
+      }
+    };
+    const tell = (type, name, more) => {
+      const r = rows.find((x) => x.name === name);
+      take(session.handle({ type, bundle: r.bundle, type_index: r.typeIndex, ...more }));
+    };
+    const wait = (seconds) => { for (let i = 0; i < seconds * session.tickHz; i++) take(session.handle({ now: session.ticks + 1, type: "tick" })); };
+    const alive = (names) => { for (const n of names) tell("squad_alive", n, { count: bodies.get(n) }); wait(2); };
+    const fell = (names) => {
+      for (const n of names) {
+        tell("squad_tally", n, { tally: [bodies.get(n)] });
+        tell("squad_alive", n, { count: 0 });
+      }
+      wait(6);
+    };
+    take(session.handle({ type: "start" }));
+    take(session.handle({ key: "0", type: "player_spawned" }));
+    wait(5);
+    return { alive, bodies, fell, orders, session, tell, wait, rows, take };
+  };
+
+  it("reinforcements come at 0.8 and again as each boss leaves, and the last fight has its Cabal with the bosses", async () => {
+    const s = await open(5);
+    const { alive, bodies, fell, tell, wait } = s;
+    const up = (names) => names.every((n) => bodies.get(n) > 0);
+    const none = (names) => names.every((n) => !bodies.get(n));
+    const used = s.rows.find((r) => r.name.endsWith("pf_interact_boss_placement._object")).importIdent;
+    s.take(s.session.handle({ key: "0", type: "interaction", names: [used] }));
+    wait(20);
+    const first = ["sq_psions01", "sq_psions02", "sq_phalanx01", "sq_enforcers_lite01"];
+    const lite = ["sq_enforcers_lite02"];
+    const second = ["sq_legionary01", "sq_legionary02", "sq_centurion01", "sq_enforcers_heavy01"];
+    const heavy = ["sq_enforcers_heavy02"];
+    const mixed = ["sq_mixed01", "sq_mixed02", "sq_mixed03"];
+    const anchor = ["sq_enforcers_anchor01", "sq_enforcers_anchor02"];
+    for (const [boss, member, wave, more, next] of [
+      ["sq_boss_melee", "sq_boss_melee__boss_melee", first, lite, ["sq_boss_mortar"]],
+      ["sq_boss_mortar", "sq_boss_mortar__boss_mortar", second, heavy, ["sq_boss_melee", "sq_boss_mortar"]],
+    ]) {
+      assert.ok(up([boss]), `${boss} has come`);
+      alive([boss]);
+      tell("actor_health", member, { fraction: 0.9 });
+      wait(3);
+      assert.ok(none([...wave, ...more]), `${boss}: nobody yet at 0.9`);
+      tell("actor_health", member, { fraction: 0.75 });
+      wait(3);
+      assert.ok(up(wave) && none(more), `${boss}: the first group at 0.75`);
+      alive(wave);
+      tell("actor_health", member, { fraction: 0.35 });
+      wait(3);
+      assert.ok(none([boss]), `${boss} has left`);
+      assert.ok(up(more), `${boss}: the second group as he leaves`);
+      alive(more);
+      tell("squad_alive", boss, { count: 0 });
+      fell(wave);
+      assert.ok(none(next), "the next step waits for the second group too");
+      fell(more);
+      assert.ok(up(next), `${next} after the second group`);
+    }
+    assert.ok(up(["sq_mixed01", "sq_mixed02", "sq_mixed03", "sq_enforcers_anchor01", "sq_enforcers_anchor02"]), "with their Cabal");
+  });
+
+  it("the Taken stand on the way to the deck, with the order of that way", async () => {
+    const s = await open(3);
+    for (const n of ["sq_goto_deck01_taken", "sq_goto_deck02_taken", "sq_goto_deck03_taken", "sq_goto_deck04_taken"]) {
+      assert.ok(s.bodies.get(n) > 0, `${n} is there`);
+      assert.equal(s.orders.get(n), "objective_overlord_goto_deck", n);
+    }
+  });
 });
