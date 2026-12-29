@@ -99,7 +99,7 @@ it names unlicensed paths). Where this document differs, the difference is marke
 | `actor_command_script` | `…, cookie_running?, heartbeat?, pc_reached?` | udt 6 (later) | |
 | `actor_state` | `bundle, type_index, generation, cookie, pc, failed` | named member report, when enabled by the host | updates command progress only when generation and cookie match a command issued to the current actor, creation succeeded and the program counter is in range |
 | `passenger_state` | `bundle, type_index, generation, passenger` | seat report, when enabled by the host | logs a matching acknowledgement for the current seat/release generation. No script wait reads this report yet |
-| `device` | `…, position, position_stamp` | udt 6 (later) | |
+| `device` | `bundle, type_index, position, position_stamp` | udt 6 kind 0x16 (B tag 0x80803167: position +0, counter +4) and kind 4 (the component 0x80802A74 in B), on a new counter or an end reached (`D1_AH_SCRIPTS_DEVICE_ROWS`) | the next `set_device_position()` on the row goes above the counter the client holds: a door that opens by itself, a used switch and the other devices of a group count on too |
 | `interactable` | `…, used, used_stamp` | udt 6 (later) | |
 | `capturable` | `…, sense` (`{locked, lockStamp, owner, progressTenths?, resetStamp}`) | a mission's run: incident 1338 (`capture`), for the zone its scripts unlocked last, once. A public area's run: incident 1338 while its event is on, for the object the event's objective counts (`progressItem`), full (`progressTenths` 10), its owner not said (-1), `resetStamp` the scripts' last one; udt 6 later | `<capturable>.is_captured()` |
 | `faction` | `…, faction` | udt 6 (later) | |

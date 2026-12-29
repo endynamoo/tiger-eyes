@@ -34,7 +34,7 @@
 //! | loot (35) | `0x80802317` | enabled (+0), name ref none (+4), epoch (+12, +1 per reset) | the descriptor; the content decides what drops; not yet seen in game |
 //! | machine (40) | `0x80800556` | the performance: cue (+0), override (+4, empty), generation (+8) | 56578 apply `0x287230` and updater `0x21e730`; JOIN111's dispatch (ghost-light note) |
 //! | trigger group (30) | `0x8080040E` | state (+8, i8 2-bit, bias 1: -1..2) | the descriptor: the only field with BullShcript's range (-1 until written); the volume ref at +0 is kept |
-//! | device (22) | `0x80803217` | three channels of 8 bytes (f32 value, 16-bit counter, bool snap): channel 0 = the position and the scripts' stamp, 1 and 2 zero; only with `D1_AH_SCRIPTS_DEVICE_ROWS` | live captures of the older build, read with this layout |
+//! | device (22) | `0x80803217` | three channels of 8 bytes (f32 value, 16-bit counter, bool snap): channel 0 = the position and the scripts' stamp, 1 (the power) and 2 zero; only with `D1_AH_SCRIPTS_DEVICE_ROWS` | 56578 apply `0x4040f0`: channel 0 to the device's position (`0x5d3eb0`), 1 to its power (`0x5d3d90`); live captures of the older build, read with this layout |
 //! | timer (17), hard-wipe globals (34), object filter (33) | | nothing | layout from the descriptor ([`ROW_LAYOUTS`]), meaning open: refused |
 
 use std::collections::{HashMap, HashSet};
@@ -667,8 +667,8 @@ pub fn music_rows_knob() -> bool {
     std::env::var("D1_AH_SCRIPTS_MUSIC_ROWS").is_ok_and(|v| v.trim() == "1")
 }
 
-/// `D1_AH_SCRIPTS_DEVICE_ROWS` (only `1` is on, #945): a script's device row goes to the client; off, it is not
-/// sent (the sidecar, which reads the same knob, does not emit it either).
+/// `D1_AH_SCRIPTS_DEVICE_ROWS` (only `1` is on, #945): a script's device row goes to the client, and what a client reports of its
+/// devices is read. Off, neither (the sidecar, which reads the same knob, does not emit device rows either).
 pub fn device_rows_knob() -> bool {
     std::env::var("D1_AH_SCRIPTS_DEVICE_ROWS").is_ok_and(|v| v.trim() == "1")
 }
@@ -858,9 +858,12 @@ pub fn zone_state(image: &[u8]) -> Option<(i8, f32)> {
     })
 }
 
-/// What a row's device was last told, and the two counters the client compares: it takes a position only when `a` is above
-/// the one it holds, and is there at once when `b` rises (`0x5d33a0`). A script runner counts from one again when it puts an
-/// object back after a wipe, so the counters sent are the row's own and only ever go up.
+/// What a row's device (an object's, or a content device row) was last told, and the two counters the client compares: it takes
+/// a position only when `a` is above the one it holds, and is there at once when `b` rises (`0x5d33a0`; a device row `0x4040f0`,
+/// whose third field says "at once" itself). A script runner counts from one again when it puts an object back after a wipe, so
+/// the counters sent are the row's own and only ever go up. The client counts on by itself too: a door that opens for who comes
+/// near (`0x5d2e20`), a switch somebody used (`0x5d44b0`), every other device of the group one is in (`0x5d1960`). So an order
+/// also goes above what the client last reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct DeviceWire {
     incarnation: u32,
@@ -868,6 +871,10 @@ struct DeviceWire {
     position: f32,
     a: i32,
     b: i32,
+    /// The highest `a` a client reported.
+    held: i32,
+    /// The client took this order, or it was said again: it is not said a third time.
+    settled: bool,
 }
 
 impl DeviceWire {
@@ -876,12 +883,60 @@ impl DeviceWire {
         if (self.incarnation, self.revision, self.position) == (incarnation, revision, position) && self.a > 0 {
             return self;
         }
-        Self { incarnation, revision, position, a: revision.max(self.a + 1), b: self.b + i32::from(snap) }
+        let a = revision.max(self.a + 1).max(self.held + 1);
+        Self { incarnation, revision, position, a, b: self.b + i32::from(snap), settled: false, ..self }
     }
 
     fn channel(self) -> (i32, i32, f32) {
         (self.a, self.b, self.position)
     }
+}
+
+/// What a client says of a device: where it is, and the counter of the last order it took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeviceSense {
+    pub position: f32,
+    pub counter: i32,
+    /// `position` is where it is to go (an object's), not where it is on its way (a device row's).
+    pub target: bool,
+}
+
+/// An object's device in its B, its components beside the carry state: `0x80802A74`, the command's own layout. The client adds
+/// it only to an object that has a device command in A (56578 `0x5d3570`).
+pub const TAG_DEVICE_STATE: u32 = 0x8080_2A74;
+
+/// The device in a report: a device row's B (`0x80803167`: position and counter of the three channels, `0x403df0`), or the
+/// component in an object's.
+pub fn device_sense(kind: u8, image: &[u8]) -> Option<DeviceSense> {
+    let float = |at: usize| u32_at(image, at).map(f32::from_bits);
+    if kind == KIND_DEVICE {
+        return Some(DeviceSense { position: float(0)?, counter: u32_at(image, 4)? as i32, target: false });
+    }
+    let n = if kind == KIND_OBJECT { (u32_at(image, COMMAND_COUNT)? as usize).min(COMMAND_CAPACITY) } else { 0 };
+    let at = (0..n).map(|i| COMMAND_FIRST + COMMAND_STRIDE * i).find(|at| u32_at(image, *at) == Some(TAG_DEVICE_STATE))? + 0x10;
+    Some(DeviceSense { position: float(at + 32)?, counter: u32_at(image, at + 24)? as i32, target: true })
+}
+
+/// Whether an object image's list has a device command.
+fn has_device_command(image: &[u8]) -> bool {
+    let n = (u32_at(image, COMMAND_COUNT).unwrap_or(0) as usize).min(COMMAND_CAPACITY);
+    (0..n).any(|i| u32_at(image, COMMAND_FIRST + i * COMMAND_STRIDE) == Some(TAG_DEVICE_COMMAND))
+}
+
+/// Gives an object image that has no device command one at rest, after the commands in it. False when the list is full.
+pub fn rest_device(image: &mut [u8]) -> bool {
+    if has_device_command(image) {
+        return true;
+    }
+    let n = u32_at(image, COMMAND_COUNT).unwrap_or(0) as usize;
+    let at = COMMAND_FIRST + n * COMMAND_STRIDE;
+    if n >= COMMAND_CAPACITY || image.len() < at + 0x10 + 36 {
+        return false;
+    }
+    put_u32(image, COMMAND_COUNT, n as u32 + 1);
+    put_u32(image, at, TAG_DEVICE_COMMAND);
+    put_device_payload(image, at + 0x10, DEVICE_AT_REST);
+    true
 }
 
 /// Rewrites every device command of an object image's list with `f` over its position channel `(a, b, position)`.
@@ -1431,7 +1486,7 @@ pub struct RowEncoders {
     placements_logged: HashSet<(RowKey, RowKey)>,
     /// Each object's timer as last sent, with the incarnation it belongs to (`objectTimer`).
     object_timers: HashMap<RowKey, (u32, ObjectTimer)>,
-    /// Each object's device as last told (with the row knobs).
+    /// Each object's device and each device row as last told.
     devices: HashMap<RowKey, DeviceWire>,
     /// Each placed squad row as last sent (`squad_generation`).
     squads: HashMap<RowKey, SquadWire>,
@@ -1791,6 +1846,46 @@ impl RowEncoders {
     /// The incarnation an object row is up with; `None` while it is not.
     pub fn object_up(&self, key: &RowKey) -> Option<u32> {
         self.objects_up.get(key).copied()
+    }
+
+    /// Puts what the row's device was last told into its image. False when it was told nothing, or the image has no place for it.
+    pub fn tell_device(&self, key: &RowKey, image: &mut [u8]) -> bool {
+        let Some(wire) = self.devices.get(key).filter(|w| w.a > 0) else { return false };
+        if key.kind == KIND_DEVICE && image.len() >= 24 {
+            image[0..4].copy_from_slice(&wire.position.to_le_bytes());
+            image[4..6].copy_from_slice(&(wire.a.min(i32::from(i16::MAX)) as i16).to_le_bytes());
+            return true;
+        }
+        let has = key.kind == KIND_OBJECT && has_device_command(image);
+        if has {
+            map_device_commands(image, |_| wire.channel());
+        }
+        has
+    }
+
+    /// The host itself orders the row's device to `position` (a device rule), as a script would.
+    pub fn order_device(&mut self, key: &RowKey, image: &mut [u8], position: f32) -> bool {
+        let wire = self.devices.entry(*key).or_default();
+        *wire = wire.told(wire.incarnation, wire.revision, position, false);
+        (key.kind != KIND_OBJECT || rest_device(image)) && self.tell_device(key, image)
+    }
+
+    /// A client's report of the row's device. The new counter, when the order last said has to be said again with it: the
+    /// client had counted past the order's before the order came, and let it be.
+    pub fn device_reported(&mut self, key: &RowKey, sense: DeviceSense) -> Option<i32> {
+        let wire = self.devices.entry(*key).or_default();
+        wire.held = wire.held.max(sense.counter);
+        let there = (sense.position - wire.position).abs() < 0.001;
+        if wire.a == 0 || wire.settled || sense.counter < wire.a {
+            return None;
+        }
+        // One on its way is not there yet: of a device row only a counter past the order's says it was let be.
+        wire.settled = true;
+        if there || !sense.target && sense.counter == wire.a {
+            return None;
+        }
+        wire.a = sense.counter + 1;
+        Some(wire.a)
     }
 
     /// The cinematic rows last encoded as playing.
@@ -2298,20 +2393,18 @@ impl RowEncoders {
                     put_u32(&mut image, 0x20, 1);
                     put_u32(&mut image, 0x30, u32::MAX);
                 }
-                if rows {
-                    let mut wire = self.devices.get(&key).copied().unwrap_or_default();
-                    let said = state.get("device").is_some_and(|d| !d.is_null())
-                        || state.get("commands").and_then(Value::as_array).is_some_and(|c| c.iter().any(|c| c.get("device").is_some()));
-                    if present && (said || !same_object) {
-                        map_device_commands(&mut image, |(a, b, v)| {
-                            wire = if said { wire.told(incarnation, a, v, b != 0) } else { wire.told(incarnation, 0, 0.0, false) };
-                            wire.channel()
-                        });
-                        self.devices.insert(key, wire);
-                    } else if wire.a > 0 {
-                        map_device_commands(&mut image, |_| wire.channel());
-                    }
+                let mut wire = self.devices.get(&key).copied().unwrap_or_default();
+                let said = state.get("device").is_some_and(|d| !d.is_null())
+                    || state.get("commands").and_then(Value::as_array).is_some_and(|c| rows && c.iter().any(|c| c.get("device").is_some()));
+                if said && (present || !rows) || rows && present && !same_object {
+                    map_device_commands(&mut image, |(a, b, v)| {
+                        wire = if said { wire.told(incarnation, a, v, b != 0) } else { wire.told(incarnation, 0, 0.0, false) };
+                        wire.channel()
+                    });
+                } else if wire.a > 0 {
+                    map_device_commands(&mut image, |_| wire.channel());
                 }
+                self.devices.insert(key, wire);
                 if let Some(t) = timer {
                     if !push_timer_command(&mut image, t) {
                         self.not_encoded(kind, "objectTimer (the command list is full)");
@@ -2741,12 +2834,14 @@ impl RowEncoders {
                 }
                 self.note_fields(kind, state, &["position", "revision", "snap"]);
                 // A command is channel 0's new value with its counter raised (the scripts' stamp), snapped only when
-                // the script says so; channels 1 and 2 stay zero. Nothing is sent before the first command.
+                // the script says so; channels 1 (the power, 56578 `0x4041a6`) and 2 stay zero. Nothing is sent before the first
+                // command.
                 let mut image = vec![0u8; 24];
                 let position = state.get("position").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                let revision = state.get("revision").and_then(Value::as_u64).unwrap_or(1).min(i16::MAX as u64) as i16;
-                image[0..4].copy_from_slice(&position.to_le_bytes());
-                image[4..6].copy_from_slice(&revision.to_le_bytes());
+                let revision = state.get("revision").and_then(Value::as_i64).unwrap_or(1).min(i64::from(i16::MAX)) as i32;
+                let wire = self.devices.entry(key).or_default();
+                *wire = wire.told(0, revision, position, false);
+                self.tell_device(&key, &mut image);
                 image[6] = u8::from(state.get("snap").and_then(Value::as_bool).unwrap_or(false));
                 with_a(TAG_DEVICE_ROW, image)
             }
@@ -3264,14 +3359,45 @@ mod object_timer_tests {
     }
 
     #[test]
-    fn without_the_row_knobs_a_device_is_as_the_scripts_count_it() {
+    fn without_the_row_knobs_a_device_is_as_the_scripts_count_it_and_never_counts_back() {
         let mut e = RowEncoders::new();
         e.set_interactable(true);
         let mut row = None;
         let at = |inc: u32, position: f64, revision: u32| json!({"incarnation": inc, "present": true, "device": {"position": position, "revision": revision}});
         assert_eq!(say(&mut e, &mut row, at(1, 0.5, 2)), ["device 2 0 0.5"]);
         assert_eq!(say(&mut e, &mut row, json!({"incarnation": 3, "present": true})), ["device 2 0 0.5"]);
-        assert_eq!(say(&mut e, &mut row, at(3, 0.1, 1)), ["device 1 0 0.1"]);
+        assert_eq!(say(&mut e, &mut row, at(3, 0.1, 1)), ["device 3 0 0.1"], "the new object was made with 2: 1 would be let be");
+    }
+
+    /// The client counts on by itself (a switch used, a door that opened for somebody, another of the group): an order goes above
+    /// what it reported, and one it let be is said again, once.
+    #[test]
+    fn an_order_goes_above_the_counter_the_client_holds() {
+        let door = RowKey { group: 7, kind: KIND_DEVICE, index: 3 };
+        let mut e = RowEncoders::new();
+        e.device_rows = true;
+        let counter = |e: &mut RowEncoders, position: f64, revision: u32| {
+            let Encoded::Row(r) = e.encode(door, "device", &json!({"position": position, "revision": revision}), None, CTX, &|_| None) else { panic!("no row") };
+            let image = r.a.expect("an image").1;
+            i16::from_le_bytes([image[4], image[5]])
+        };
+        let is_at = |position: f32, counter: i32| DeviceSense { position, counter, target: false };
+        assert_eq!(e.device_reported(&door, is_at(0.0, 3)), None, "nothing ordered yet: a door somebody walked through");
+        assert_eq!(counter(&mut e, 1.0, 1), 4);
+        assert_eq!(counter(&mut e, 1.0, 1), 4, "nothing new");
+        assert_eq!(e.device_reported(&door, is_at(0.2, 4)), None, "taken, and on its way");
+        assert_eq!(e.device_reported(&door, is_at(0.5, 6)), None, "taken, and moved by the game after it");
+        assert_eq!(counter(&mut e, 0.0, 2), 7);
+        assert_eq!(e.device_reported(&door, is_at(1.0, 8)), Some(9), "passed before the order came");
+        assert_eq!(counter(&mut e, 0.0, 2), 9);
+        assert_eq!(e.device_reported(&door, is_at(1.0, 12)), None, "said again once, not for ever");
+        // An object's says where it is to go: the same counter with another place is not our order.
+        let mut row = None;
+        let mut goes = |e: &mut RowEncoders, revision: u32| say(e, &mut row, json!({"incarnation": 1, "present": true, "device": {"position": 1.0, "revision": revision}}));
+        assert_eq!(goes(&mut e, 1), ["device 1 0 1"]);
+        assert_eq!(e.device_reported(&KEY, DeviceSense { position: 0.0, counter: 1, target: true }), Some(2));
+        assert_eq!(goes(&mut e, 1), ["device 2 0 1"]);
+        assert_eq!(e.device_reported(&KEY, DeviceSense { position: 1.0, counter: 2, target: true }), None);
     }
 
     #[test]
