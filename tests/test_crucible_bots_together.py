@@ -38,7 +38,8 @@ class Pieces(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<II', page, 32 + 28 * together.MOST), (0, 0), 'the first two, in the activity')
         struct.pack_into('<iIii', page, 16, 0, 0b1101, 0, 0)
         struct.pack_into('<2i', page, 32, 2, 3)
-        self.assertEqual(together.answer(bytes(page)), {'why': 0, 'players': 0b1101, 'console': 0, 'me': 0, 'bots': [2, 3]})
+        struct.pack_into('<i4xQ', page, len(page) - 16, 2, 0x7000)
+        self.assertEqual(together.answer(bytes(page)), {'why': 0, 'players': 0b1101, 'console': 0, 'me': 0, 'bots': [2, 3], 'renewed': 2, 'list': 0x7000})
 
     def test_an_order_for_the_fireteams_own_session_names_whom_it_is_for(self):
         page = together.order(0x400000, together.ADD, 0, {8: 'Ann', 11: 'A_Sixteen_Letter'})
@@ -231,7 +232,7 @@ def play():
         """The list goes to `to`, which has `known` of it (0: nothing); over the wire it is packed and unpacked. Do both have the same then?"""
         msg = alloc(0x4000)
         if code:
-            call(code + 0x800, host, host + 8, known, msg, absolute=True)
+            call(code + 0xC00, host, host + 8, known, msg, absolute=True)
         else:
             call(0xB82FB0, host, host + 8, known, msg)
         if wire:
@@ -256,7 +257,7 @@ def play():
     world, code = alloc(0x100000), libc.mmap(None, 0x2000, 7, 0x22, -1, 0)
     C.memmove(code, together.CODE, len(together.CODE))
     way = together.way(code, base + together.MAKE, True)
-    C.memmove(code + 0x800, way, len(way))
+    C.memmove(code + 0xC00, way, len(way))
     put(base + 0x2801518, '<Q', world), gives(0x75F130, host - 0x620)
 
     def ask(what, count):
@@ -312,6 +313,10 @@ def play():
     order(together.LOOK, {})
     order(together.ADD, {8: 'Ann', 11: 'A_Sixteen_Letter'})
     order(together.ADD, {8: 'Ann', 11: 'A_Sixteen_Letter'})
+    put(team + 0x1C5C + 0x98, '<I', 0x51515151)     # the player here picks a destination: part of what the entry says
+    order(together.ADD, {8: 'Ann', 11: 'A_Sixteen_Letter'})
+    print('they have picked it too', [get(team + 0x1C5C + 0xE8 * i + 0x98) == 0x51515151 for i in range(20) if get(team + 0x1C54) >> i & 1])
+    order(together.ADD, {8: 'Ann', 11: 'A_Sixteen_Letter'})
     order(together.ADD, {11: 'A_Sixteen_Letter', 9: 'Bo'})
     accounts = [struct.unpack('<QQ', C.string_at(team + 0x1C5C + 0xE8 * i + 0x84, 16)) for i in range(20) if get(team + 0x1C54) >> i & 1]
     print('their accounts', sorted(accounts[1:]) == [together.bot_ids(n)[1:] for n in (9, 11)])
@@ -342,6 +347,9 @@ class GamesOwnCode(unittest.TestCase):
             'not the host 2',
             "orbit 0 players 0b1 me 0 news False the roster ['Me/Me']",
             "orbit 0 players 0b111 me 0 news True the roster ['A_Sixteen_Letter/A_Sixteen_Letter', 'Ann/Ann', 'Me/Me']",
+            "orbit 0 players 0b111 me 0 news False the roster ['A_Sixteen_Letter/A_Sixteen_Letter', 'Ann/Ann', 'Me/Me']",
+            "orbit 0 players 0b111 me 0 news True the roster ['A_Sixteen_Letter/A_Sixteen_Letter', 'Ann/Ann', 'Me/Me']",
+            'they have picked it too [True, True, True]',
             "orbit 0 players 0b111 me 0 news False the roster ['A_Sixteen_Letter/A_Sixteen_Letter', 'Ann/Ann', 'Me/Me']",
             "orbit 0 players 0b111 me 0 news True the roster ['A_Sixteen_Letter/A_Sixteen_Letter', 'Bo/Bo', 'Me/Me']",
             'their accounts True',

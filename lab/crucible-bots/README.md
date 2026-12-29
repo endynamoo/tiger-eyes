@@ -162,11 +162,13 @@ Twelve of them are in the game's own roster, as friends: on or off, doing someth
    activity they are the first bots beside you (outside the Crucible only with `"pve_bots": true`). They stay until their evening is over, and never go in the middle of something. `python bodylab/friends.py leave NAME` (or `all`)
    sends them home, `... come NAME` brings them without an invitation, and without words it lists everybody.
 5. **In the orbit's roster.** The game fills "Fireteam" there from its own session, which no server can write to. `"friends_in_orbit": true` (or `CB_FRIENDS_IN_ORBIT=1`) puts them on
-   that list in the game's memory (`together.py orbit`) and takes them off as soon as you leave orbit. Off, and not tried in a running game: the list and what the roster reads of it
-   were run offline with the game's own code (`tests/test_crucible_bots_together.py`), a launch was not.
+   that list in the game's memory (`together.py orbit`) and takes them off as soon as you leave orbit. Off. A bot's
+   entry there is a copy of yours, and yours changes with the destination you pick, so they get a new copy then: with the old one Launch stays red ("Synchronizing your Fireteam...").
+   What the list and the roster make of it is also run offline with the game's own code (`tests/test_crucible_bots_together.py`).
 
-Seen in the game once (56578, d1native on Windows, 27 Dec, with later work on the bots on top): twelve friends with level, Light and emblem, one invited with the game's own button,
-"says yes" after 4 s, and the first bot beside the player on patrol. Not there yet: taking one out with the game's own option.
+Seen in the game (56578, d1native on Windows, 29 Dec, one person): twelve friends with level, Light and emblem; invited with the game's own button, some come and some are busy; two of them
+in orbit's roster, each with a ship beside the player's; a destination picked, the launch, and both beside the player on patrol. Not there yet: taking one out with the game's own option; on
+patrol they have the player's level over their heads, and in orbit the player's ship.
 
 They exist on your PC only. The responder refuses the setting unless every address it listens on is this machine's loopback and nothing about it is a hosted set's, and it drops
 them for good before it answers a second player. The tool does nothing unless the live session's `server.env` names the file.

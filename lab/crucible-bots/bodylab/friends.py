@@ -372,10 +372,11 @@ class Keeper:
 
 class Orbit:
     """Whoever is in your fireteam is on the list of its own session while you are in orbit, so that the game's roster shows them there (together.in_orbit),
-    and off it as soon as you go anywhere: a launch takes that list with it, and nobody knows what it does with a second player of one console."""
+    and off it as soon as the launch begins: the activity has a list of its own, which they come onto when you are there."""
 
-    def __init__(self, state, put, say):
+    def __init__(self, state, put, say, copied=lambda: None):
         self.state, self.put, self.say = state, put, say                          # state(): the game's (gamelog.py); put({number: name})
+        self.copied, self.was = copied, None                                      # copied(): what they have from you (together.copied): your destination too
         self.has, self.failed, self.again = {}, 0, -math.inf
 
     def step(self, who, now):
@@ -384,11 +385,15 @@ class Orbit:
             self.has = {}
             return
         want = who if state == 'setup:orbit' else {}
-        if want == self.has or self.failed >= 3 or now < self.again:
+        if self.failed >= 3 or now < self.again:
             return
         try:
+            if want == self.has and (not want or self.copied() == self.was):
+                return
+            if want == self.has:
+                self.again = now + 1
             self.put(want)
-            self.has, self.failed = dict(want), 0
+            self.has, self.failed, self.was = dict(want), 0, self.copied() if want else None
         except (Exception, SystemExit) as e:  # noqa: BLE001 (lab.py exits when it finds no game)
             self.failed, self.again = self.failed + 1, now + 10
             self.say(f'friends: not in the roster in orbit ({e})' + (': given up' if self.failed == 3 else ''))
@@ -411,8 +416,12 @@ def in_the_game(say, log_path, client):
         pid = getattr(client(), 'pid', None)
         if 'game' not in held or held['pid'] != pid:
             held.update(pid=pid, game=lab.Game())
-        together.in_orbit(held['game'], who, say)
-    return Orbit(state, put, say)
+        held['got'] = together.in_orbit(held['game'], who, say)
+
+    def copied():
+        import together
+        return together.copied(held['game'], held['got'])
+    return Orbit(state, put, say, copied)
 
 
 def server_file():

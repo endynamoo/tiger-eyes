@@ -359,6 +359,21 @@ class InOrbit(unittest.TestCase):
         o.step(ann, 13)
         self.assertEqual(put[5:], [ann])
 
+    def test_they_are_told_when_you_pick_another_destination(self):
+        picked, put = [b'none'], []
+        o = friends.Orbit(lambda: 'setup:orbit', lambda who: put.append(dict(who)), lambda s: None, lambda: picked[0])
+        ann = {8: 'Ann'}
+        for now in range(5):
+            o.step(ann, now)
+        self.assertEqual(put, [ann], 'nothing new: the game is left alone')
+        picked[0] = b'the Moon'
+        for now in (5, 5.25, 5.5, 7):
+            o.step(ann, now)
+        self.assertEqual(put, [ann, ann])
+        for picked[0] in (b'Mars', b'Venus', b'Mercury'):
+            o.step(ann, 8.0)
+        self.assertEqual(len(put), 3, 'at most once a second')
+
     def test_it_gives_up_when_the_game_does_not_let_it(self):
         tried, said = [], []
 
