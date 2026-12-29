@@ -183,6 +183,7 @@ cargo run --manifest-path ps4/d1-server/Cargo.toml --bin d1-responder -- --knobs
 | `D1_ROSTER_ACTIVITY` | `0` | MP(H): 1 = a player's roster card names the activity it is in, and the server answers its friends' Player Details page, which shows it |
 | `D1_MP_FRIENDS` | `<unset>` | MP(H): TSV of accepted friend pairs (name<TAB>name) the in-game roster lists; unset = every player of the set |
 | `D1_BOT_CARDS` | `0` | 1 = answer for the accounts of fireteam bots (the lab's together.py) with the cards of the server's own player, named Bot N |
+| `D1_BOT_FRIENDS` | `<unset>` | JSON file the lab's friends.py writes: with D1_MP=1, the friends nobody plays whom it lists are in the roster of this server's one player, and can be invited. Refused unless every address of the server is this machine's loopback; gone when a second player comes |
 | `D1_CHAT` | `0` | 1 (with D1_MP): the chat mod's channels, commands and moderation; needs shadnet-server --mod-forward; chat.rs |
 | `D1_CHAT_BIND` | `<unset>` | with D1_CHAT: the loopback UDP address shadnet-server's --mod-forward sends to |
 | `D1_CHAT_VOUCHED` | `0` | with D1_CHAT: 1 = only connections the relay vouches for may chat (set for the hosted shared sets) |

@@ -7186,7 +7186,8 @@ fn write_level_part(obj: &mut [u8], at: usize, part: Option<f32>) -> bool {
 /// 56578 decoded peer view (`0x808017FD`): the Light stat entry's value (stat table at +0x838, key 0
 /// = Light; notes/ps4-56578-level1-2026-11-02.md). The roster fixtures carry 385 here.
 const PEER_LIGHT_AT: usize = 0x83C;
-/// 56578 decoded roster card (`0x80801810`): Light, after the level at +0x10 (same note: 385 -> 5).
+/// 56578 decoded roster card (`0x80801810`): Light, after the level (same note: 385 -> 5).
+const ROSTER_LEVEL_AT: usize = 0x10;
 const ROSTER_LIGHT_AT: usize = 0x14;
 /// The roster card's own experience bar, f32 (d1-oracle `roster::OFF_CARD_XP`): the plate friends see.
 const ROSTER_LEVEL_PART_AT: usize = 0x18;
@@ -7268,6 +7269,18 @@ fn write_peer_level(obj: &mut [u8], level: Option<u32>, light: Option<u32>) {
     }
 }
 
+/// Write a level and a Light into a decoded roster card (`roster`) or peer view.
+pub fn write_plate_level(card: &mut [u8], roster: bool, level: Option<u32>, light: Option<u32>) {
+    if !roster {
+        return write_peer_level(card, level, light);
+    }
+    for (at, value) in [(ROSTER_LEVEL_AT, level), (ROSTER_LIGHT_AT, light)] {
+        if let (Some(v), Some(w)) = (value, card.get_mut(at..at + 4)) {
+            w.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
 /// A roster file about to be pushed as a delta (`f0t1-*` / `f2t1-*`, e.g. a loot grant's fixture
 /// card) with the store character's level written in ([`card_with_level`]). Without a store, a level,
 /// or a decodable card, the payload goes out as it is.
@@ -7301,7 +7314,7 @@ fn card_with_level(oracle: &str, name: &str, payload: &[u8], level: u32, part: O
     let (tag, at, float_at, light_at) = if name.starts_with("f0t1-") {
         (PEER_VIEW_TAG, 0x30usize, Some(0x38usize), PEER_LIGHT_AT)
     } else if name.starts_with("f2t1-") {
-        (ROSTER_CARD_TAG, 0x10usize, None, ROSTER_LIGHT_AT)
+        (ROSTER_CARD_TAG, ROSTER_LEVEL_AT, None, ROSTER_LIGHT_AT)
     } else {
         return Ok(None);
     };
