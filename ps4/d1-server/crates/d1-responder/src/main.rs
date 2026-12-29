@@ -86,6 +86,7 @@ mod vendors;
 mod social_hooks;
 mod age_of_triumph; // D1_AOT_STUB: logs the record-book progression rows (Age of Triumph is data only)
 mod bot_cards; // what the other games are told of a bot in the fireteam: its look, gear and name
+mod bot_friends; // D1_BOT_FRIENDS: the bots in the roster of the one player of a server on this PC
 mod chat; // D1_CHAT: the chat mod's server side (needs D1_MP=1)
 mod mp; // MP(H): multiplayer services, D1_MP=1
 mod players; // stream O3: which player each connection and op is for (D1_MP=1)
@@ -1301,7 +1302,8 @@ async fn deliver_pushes(
     // Another player's gear or activity changed: the games that follow its card get the new one.
     while let Some((family, account, version)) = players::take_due_card() {
         // A player who signed off still has a roster card to send, without an activity.
-        let Some(owner) = players::of_account(account).or_else(|| players::signed_off(account).filter(|_| family == 2)) else { continue };
+        let friend = bot_friends::is_friend(account).then(players::primary);
+        let Some(owner) = players::of_account(account).or_else(|| players::signed_off(account).filter(|_| family == 2)).or(friend) else { continue };
         let Some(b) = card_delta(family, account, owner, version) else { continue };
         match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, *server_seq, &b) {
             Ok(push) => {
@@ -1322,7 +1324,11 @@ async fn deliver_pushes(
 /// `owner`'s stored card (peer 0/1 or roster 2/1) as a delta for a game that follows it.
 fn card_delta(family: u8, account: u64, owner: player_store::Identity, version: u32) -> Option<Vec<u8>> {
     let &(_, instance) = ROSTER_INSTANCE_TYPES.iter().find(|&&(k, _)| k == (family.into(), 1))?;
-    let cards = if players::is_off(account) { off_cards(owner) } else { players::run_as(Some(owner), player_store::roster_cards) };
+    let cards = match bot_friends::cards(account) {
+        Some(cards) => Some(cards),
+        None if players::is_off(account) => off_cards(owner),
+        None => players::run_as(Some(owner), player_store::roster_cards),
+    };
     let (key, card) = cards?.into_iter().find_map(|(name, card)| {
         let key = name.strip_prefix(&format!("f{family}t1-"))?.strip_suffix(".bin")?;
         Some((u64::from_str_radix(key, 16).ok()?, card))
@@ -2958,13 +2964,22 @@ fn without_emblem((name, payload): (String, Vec<u8>)) -> (String, Vec<u8>) {
     }
 }
 
+/// Whether a family rooted at `root` is not the player's (`own`) but somebody else's: another player's, or a bot's.
+fn anothers_card(root: u64, own: u64) -> bool {
+    players::of_account(root).is_some_and(|o| o.account != own) || bot_cards::bot_of(root).is_some()
+}
+
 /// The cards served for `root_soid`'s roster: its own, on or off ([`offline_cards`]).
 fn roster_cards_of(root_soid: u64) -> Option<Vec<(String, Vec<u8>)>> {
+    if let Some(cards) = bot_friends::cards(root_soid) {
+        return Some(cards);
+    }
     match players::of_account(root_soid) {
         Some(owner) => players::run_as(Some(owner), player_store::roster_cards),
         // A bot that plays along wears what the server's own player wears, under its own keys and name.
         None => match bot_cards::bot_of(root_soid).filter(|_| std::env::var("D1_BOT_CARDS").is_ok_and(|v| v.trim() == "1")) {
-            Some(n) => players::run_as(Some(players::primary()), player_store::roster_cards).and_then(|c| bot_cards::cards(n, &c)),
+            Some(n) => players::run_as(Some(players::primary()), player_store::roster_cards)
+                .and_then(|c| bot_cards::cards(n, &bot_cards::Look::numbered(n), &c)),
             None if players::is_off(root_soid) => offline_cards(root_soid),
             None => player_store::roster_cards(),
         },
@@ -3234,7 +3249,7 @@ fn details_enabled() -> bool {
 /// Only for a player who is on: one who is off is in no activity.
 fn details_family_body(root: u64) -> Option<Vec<u8>> {
     let own = root == env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
-    if !own && players::of_account(root).is_none() {
+    if !own && players::of_account(root).is_none() && !bot_friends::doing(root).is_some_and(|f| f.online) {
         return None;
     }
     let object = [root.to_le_bytes(), card_key(&roster_cards_of(root)?)?.to_le_bytes()].concat();
@@ -3561,6 +3576,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_ROSTER_ACTIVITY", "0", "MP(H): 1 = a player's roster card names the activity it is in, and the server answers its friends' Player Details page, which shows it"),
     ("D1_MP_FRIENDS", "<unset>", "MP(H): TSV of accepted friend pairs (name<TAB>name) the in-game roster lists; unset = every player of the set"),
     ("D1_BOT_CARDS", "0", "1 = answer for the accounts of fireteam bots (the lab's together.py) with the cards of the server's own player, named Bot N"),
+    ("D1_BOT_FRIENDS", "<unset>", "JSON file the lab's friends.py writes: with D1_MP=1, the friends nobody plays whom it lists are in the roster of this server's one player, and can be invited. Refused unless every address of the server is this machine's loopback; gone when a second player comes"),
     ("D1_CHAT", "0", "1 (with D1_MP): the chat mod's channels, commands and moderation; needs shadnet-server --mod-forward; chat.rs"),
     ("D1_CHAT_BIND", "<unset>", "with D1_CHAT: the loopback UDP address shadnet-server's --mod-forward sends to"),
     ("D1_CHAT_VOUCHED", "0", "with D1_CHAT: 1 = only connections the relay vouches for may chat (set for the hosted shared sets)"),
@@ -4296,6 +4312,9 @@ async fn main() -> Result<()> {
     let mut tasks = Vec::new();
 
     let mut http_addrs: Vec<SocketAddr> = args.webapi_bind.into_iter().collect();
+    // A `--bind` that is no address counts as one that others reach.
+    let own: std::net::IpAddr = args.bind.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+    bot_friends::start(&http_addrs.iter().map(SocketAddr::ip).chain([own]).collect::<Vec<_>>());
     for p in args.http_ports.split(',').filter(|s| !s.is_empty()) {
         let port: u16 = p.trim().parse().with_context(|| format!("bad port {p}"))?;
         http_addrs.push(format!("{}:{port}", args.bind).parse()?);
@@ -6059,7 +6078,7 @@ async fn main() -> Result<()> {
                                                                     }
                                                                 };
                                                                 // Another player's cards are not a baseline of this one's.
-                                                                if !players::of_account(root).is_some_and(|o| o.account != acct) {
+                                                                if !anothers_card(root, acct) {
                                                                     reset_loadout_version(class as u32);
                                                                 }
                                                                 if matches!(class, 0 | 2) {
