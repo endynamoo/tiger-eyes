@@ -113,7 +113,7 @@ pub struct Account {
     /// `D1_ACCOUNT_USER_DATA`: the client's account user data as it last saved it with investment
     /// message 701 (the 1,088-byte image of `0x80801716`, account field [5]), served back at the next
     /// sign-in. Opaque: the server reads none of it.
-    #[serde(default, with = "b64::opt")]
+    #[serde(default, serialize_with = "b64::opt::serialize", deserialize_with = "b64::opt::or_none")]
     pub account_user_data: Option<Vec<u8>>,
     /// When `account_user_data` last changed (unix seconds).
     #[serde(default)]
@@ -208,7 +208,7 @@ pub struct Character {
     /// D1 `D1_CHARACTER_USER_DATA`: the client's character user data as it last saved it with
     /// investment message 702 (the 2,592-byte image of `0x8080193c`, profile +11,328), written into
     /// the profile at the next sign-on. Opaque: the server reads none of it.
-    #[serde(default, with = "b64::opt")]
+    #[serde(default, serialize_with = "b64::opt::serialize", deserialize_with = "b64::opt::or_none")]
     pub character_user_data: Option<Vec<u8>>,
     /// True once this character was made by the player through character creation (a 501 was answered for it).
     #[serde(default)]
@@ -1042,6 +1042,24 @@ impl Store {
     /// is not saved yet. A zero key is never offered creation ([`offers_creation`]).
     pub fn creation_open(&self) -> bool {
         self.character != 0 && (self.pending_created || !self.any_created())
+    }
+
+    /// `D1_MESSAGES_SEEN=auto`: which of the game's one-time messages are old news to this Guardian. All
+    /// of them to the ready-made one, who comes with everything open. Those of the first day to one who
+    /// did a mission after the two that lead to the Tower. None to a new one, who gets each of them once.
+    pub fn old_news(&self) -> crate::messages_seen::Marks {
+        use crate::messages_seen::Marks;
+        let c = self.chr();
+        let opening = [crate::character_create::FIRST_ACTIVITY, TOWER_ARRIVAL];
+        if create_if_new() && self.creation_open() {
+            Marks::None
+        } else if !c.created {
+            Marks::All
+        } else if c.completions.keys().any(|i| !opening.contains(i)) {
+            Marks::FirstDay
+        } else {
+            Marks::None
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -9507,6 +9525,16 @@ mod b64 {
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
             Option::<String>::deserialize(d)?.map(|t| E.decode(t).map_err(serde::de::Error::custom)).transpose()
         }
+
+        /// The client's own settings and marks: what cannot be read counts as not there, and does not cost the record.
+        pub fn or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+            let v = serde_json::Value::deserialize(d)?;
+            let read = v.as_str().and_then(|t| E.decode(t).ok());
+            if read.is_none() && !v.is_null() {
+                tracing::warn!("      ⛔ player store: user data of the client that cannot be read is left out");
+            }
+            Ok(read)
+        }
     }
 }
 
@@ -12117,6 +12145,38 @@ mod tests {
         assert!(!sidecar(&path, "tmp").exists(), "the next save renames its own .tmp over the file");
         let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(v["revision"], before.revision + 1);
+    }
+
+    /// The client's user data (701, 702) is a convenience: a record from before it, or with something unreadable
+    /// in its place, opens with the whole Guardian and no user data.
+    #[test]
+    fn a_record_opens_whatever_stands_where_the_user_data_belongs() {
+        let d = tempdir("user-data");
+        let mut s = open(&d.0, &lab_sources());
+        s.record.account.account_user_data = Some(vec![1, 2, 3]);
+        s.chr_mut().character_user_data = Some(vec![4, 5, 6]);
+        s.save("with user data").unwrap();
+        let path = s.path().unwrap().to_path_buf();
+        let whole = s.record.clone();
+        drop(s);
+        assert_eq!(open(&d.0, &Sources::default()).record, whole);
+        let mut bare = whole.clone();
+        bare.account.account_user_data = None;
+        bare.characters.values_mut().for_each(|c| c.character_user_data = None);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let key = soid_key(CHR);
+        for broken in [None, Some(Value::Null), Some("not base64!".into()), Some("AAA".into()), Some(7.into()), Some(serde_json::json!({"a": [1]}))] {
+            let mut v = saved.clone();
+            for (place, name) in [("/account", "account_user_data"), (&*format!("/characters/{key}"), "character_user_data")] {
+                let o = v.pointer_mut(place).unwrap().as_object_mut().unwrap();
+                match &broken {
+                    Some(b) => o.insert(name.into(), b.clone()),
+                    None => o.remove(name),
+                };
+            }
+            std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+            assert_eq!(open(&d.0, &Sources::default()).record, bare, "{broken:?}");
+        }
     }
 
     /// A record that doesn't parse (a torn write on a failing disk, a bad hand edit) falls back to

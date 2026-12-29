@@ -58,6 +58,7 @@ mod discord_status; // D1_DISCORD_STATUS_FILE: sign-on / orbit for the emulator'
 mod character_user_data; // D1_CHARACTER_USER_DATA: investment 702's character data (seen items), kept and served in the profile
 mod acquired; // the collections: which items the account ever had (#2083)
 mod account_user_data; // D1_ACCOUNT_USER_DATA: investment 701's account data, kept and served back
+mod messages_seen; // D1_MESSAGES_SEEN: the game's one-time messages (user data), and the user data put into a sign-in
 mod oracle_proc; // D1_ORACLE_SERVE: one long-running d1-oracle instead of a process per call
 mod perks; // native Rust perk, subclass ability, and derived armor stat derivation
 mod custom_items; // D1_CUSTOM_ITEMS: models, colours and perks a player gave single items
@@ -1262,7 +1263,7 @@ async fn deliver_pushes(
             let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
             // D1_ACCOUNT_USER_DATA: the wire copy carries the kept user data; the store
             // is told the payload as it was (so a later run with the knob off serves it clean).
-            let wire = account_user_data::serve(payload.clone());
+            let wire = account_user_data::serve(payload.clone(), messages_seen::marks(true));
             let b = d1_bap::loot::account_delta(acct, version, &wire);
             match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, *server_seq, &b) {
                 Ok(push) => {
@@ -2391,9 +2392,13 @@ fn build_family_body_sel(family: u32, acct: u64, chr: u64, probe: &str, select: 
         warn!("      ⭐⭐ QUEUEZ family 4: account with **0** characters and **NO PROFILE OBJECT** \
                (account+0x08 count = 0, account+0x68 ABSENT) - this is what makes the client run \
                character CREATION *and stay in it*");
-        return d1_bap::queuez_family4_account_only_body(acct);
+        return messages_seen::serve(d1_bap::queuez_family4_account_only_body(acct));
     }
-    let full = build_family_body_inner(family, acct, chr, probe);
+    let mut full = build_family_body_inner(family, acct, chr, probe);
+    // `D1_ACCOUNT_RSAT` is a verbatim payload.
+    if family == d1_bap::QUEUEZ_FAMILY_ACCOUNT && std::env::var("D1_ACCOUNT_RSAT").is_err() {
+        full = messages_seen::serve(full);
+    }
     // ⭐ D1_CHARACTER_SELECT: the sign-in delivery of a returning account withholds the profile
     // (see `SelectState`). Everything sign-in delivers goes through here, so this is the one gate.
     match select {
@@ -2669,7 +2674,6 @@ fn build_family_body_inner(family: u32, acct: u64, chr: u64, probe: &str) -> Vec
                                                                                 let account = player_store::view(|s| s.record.account.payload.clone())
                                                                                     .unwrap_or_else(|| std::env::var("D1_ACCOUNT_FILE").ok().and_then(|p| std::fs::read(&p).ok()))
                                                                                     .filter(|_| prof != 0)
-                                                                                    .map(account_user_data::serve) // D1_ACCOUNT_USER_DATA
                                                                                     .map(player_store::with_acquired);
                                                                                 match account {
                                                                                     Some(a) => {
@@ -2679,14 +2683,12 @@ fn build_family_body_inner(family: u32, acct: u64, chr: u64, probe: &str) -> Vec
                                                                                             acct, prof, &a, &raw, unlocks.as_deref(), &extras)
                                                                                     }
                                                                                     None => {
-                                                                                        account_user_data::note_unserved("the sign-in without a stored or D1_ACCOUNT_FILE account payload");
                                                                                         d1_bap::queuez_family4_baseline_body_raw_profile_with_unlocks(
                                                                                             acct, chars, prof, &raw, unlocks.as_deref(), &extras)
                                                                                     }
                                                                                 }
                                                                             }
                                                                             None => {
-                                                                                account_user_data::note_unserved("the sign-in without a profile payload");
                                                                                 d1_bap::queuez_family4_baseline_body_with_unlocks(
                                                                                     acct, chars, prof, dest, unlocks.as_deref(), &extras)
                                                                             }
@@ -3549,6 +3551,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_COLLECTIONS", "<unset>", "1 = the account says which items its Guardians ever held, at sign-in and as something new is found, so the collections in the Tower (Exotic blueprints, emblems, shaders, ships, vehicles) show them (#2083; ps4/fixtures/56578/items/item-acquired-flags.tsv). The store remembers them either way. Needs D1_STORE=1 and D1_EBOOT. Unset/0 = off"),
     ("D1_PROFILE_UNLOCKS", "<unset>", "1 = the character's profile carries the 20 fixed unlock flags only the Director's cards read (of D1_UNLOCK_FLAGS, in its own list), so the 50 places of the 503/205 list are left to the missions D1_STORY_FRONTIER opens. Needs the player store. Unset/0 = off: a Guardian of level 34 and up misses up to twelve missions in the Director"),
     ("D1_ACCOUNT_USER_DATA", "<unset>", "1 = keep the account user data the client saves with investment 701 (the Settings choices; player store, else session memory per account) and serve it back in the account's field [5] at sign-in and on account pushes. Needs D1_EBOOT. Unset/0 = off, as before"),
+    ("D1_MESSAGES_SEEN", "<unset>", "auto = a Guardian signs on with those of the game's one-time messages marked as seen that are old news: all of them for one who comes with everything open (the ready-made geared one), those of the first day for one who did a mission after the Tower's arrival. A new Guardian sees each once, and what is earned later or comes with an event still shows once. Needs the player store. 1 = every Guardian, all of them. The messages are the windows on the first arrival in orbit and the banners shown on arriving somewhere (ps4/fixtures/56578/progression/one-time-messages.tsv). Only their \"seen\" bits in the user data of the account and the profile are set, no unlock flag and no progress; the client saves them with its own (701, 702), so they stay seen. Needs D1_EBOOT. Unset/0 = off: each message comes once with D1_ACCOUNT_USER_DATA and D1_CHARACTER_USER_DATA"),
     ("D1_ORBIT_DESTINATION", "2468353467", "last_orbited_destination; 0 = unset"),
     ("D1_PUSH_CHARACTER", "1", "push the character family at the trigger"),
     ("D1_PUSH_AT", "relay", "push trigger: relay | investment | echo"),
@@ -3974,13 +3977,14 @@ fn run_controls() -> usize {
     check("P1a empty-roster family 4: NO family-4/type-1 profile object", !has_profile,
           format!("[{} bytes, 0x{:08x} {}]", f4.len(), d1_bap::profile_instance_type(),
                   if has_profile { "PRESENT" } else { "absent" }));
-    // The account payload's field 3 must be ABSENT, not zero. 93 bits -> 12 bytes; the
-    // present-with-value form is 157 bits -> 20 bytes and is indistinguishable at `+0x68` once
-    // decoded, which is precisely why the length is the thing to assert here and the DECODE is
-    // asserted out of process by `d1-oracle object --tag 0x808018c7 --decode`.
-    let paylen = f4.get(37..41).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
-    check("P1a account payload is the field-3-ABSENT form (12 B, 93 bits)", paylen == Some(12),
-          format!("[payload {paylen:?} B; the present-with-zero form would be 20]"));
+    // The account payload's field 3 must be ABSENT, not zero: the two are indistinguishable at `+0x68`
+    // once decoded, so look at the wire. Its first nine bytes are fields 0 to 3 (the SOID, an empty list,
+    // no field 2), and field 3's presence bit is the last one. Later fields may follow (the user data).
+    // The DECODE is asserted out of process by `d1-oracle object --tag 0x808018c7 --decode`.
+    let head = f4.get(41..50);
+    check("P1a account payload is the field-3-ABSENT form",
+          head == d1_bap::account_rsat_no_profile(acct, &[]).get(..9) && head != d1_bap::account_rsat(acct, &[], 0).get(..9),
+          format!("[{head:02x?}; the present-with-zero form ends in an odd byte]"));
     // ⭐ THE INVERSION, run rather than promised: the builder we replaced is still reachable and
     // still emits the profile, so this control can be SEEN to discriminate.
     let old = d1_bap::queuez_family4_baseline_body_with_unlocks(
