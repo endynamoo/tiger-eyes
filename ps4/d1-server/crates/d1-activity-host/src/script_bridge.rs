@@ -2641,6 +2641,8 @@ struct Run {
     board_items: Option<BoardItems>,
     /// F52: device armings due (when, object), and the props already armed.
     device_arming: Vec<(Instant, RowKey)>,
+    /// Devices told to stand at rest first, and when their order is due.
+    device_orders: Vec<(Instant, RowKey)>,
     devices_armed: std::collections::HashSet<RowKey>,
     /// `D1_AH_SCRIPTS_INTERACTABLE`: the activity flags the scripts hold raised, in raise order.
     activity_flags: Vec<u32>,
@@ -5249,6 +5251,7 @@ impl ScriptBridge {
             own_rules: self.own_rules,
             board_items: None,
             device_arming: Vec::new(),
+            device_orders: Vec::new(),
             devices_armed: Default::default(),
             activity_flags: Vec::new(),
             player_flags: HashMap::new(),
@@ -5806,15 +5809,17 @@ impl ScriptBridge {
         tracing::info!("⭐ script bridge: scoreboard: the item of {shown} more of {} player(s) is on it", self.players.len());
     }
 
-    /// F52: the armings that are due: the position goes to 1, animated.
+    /// F52: the armings that are due: the position goes to 1, animated. And the orders of the devices that were told to stand at
+    /// rest before them.
     fn devices_due(&mut self, now: Instant) {
         let Some(run) = self.run.as_mut() else { return };
-        let due: Vec<RowKey> = run.device_arming.iter().filter(|(t, _)| *t <= now).map(|(_, k)| *k).collect();
-        if due.is_empty() {
-            return;
-        }
-        run.device_arming.retain(|(t, _)| *t > now);
-        for key in due {
+        let due = |queue: &mut Vec<(Instant, RowKey)>| -> Vec<RowKey> {
+            let keys = queue.iter().filter(|(t, _)| *t <= now).map(|(_, k)| *k).collect();
+            queue.retain(|(t, _)| *t > now);
+            keys
+        };
+        let (armed, orders) = (due(&mut run.device_arming), due(&mut run.device_orders));
+        for key in armed {
             self.run.as_mut().expect("checked").devices_armed.insert(key);
             let Some(mut row) = self.rows.get(&key).cloned() else { continue };
             let Some((_, image)) = row.a.as_mut() else {
@@ -5825,6 +5830,9 @@ impl ScriptBridge {
                 self.set_device_row(key, row);
                 tracing::info!("⭐ script bridge: prop {key} armed: its position goes to 1 (F52)");
             }
+        }
+        for key in orders {
+            self.say_device(key);
         }
     }
 
@@ -7454,6 +7462,12 @@ impl ScriptBridge {
                                 crate::row_encoders::rest_device(image);
                             }
                         }
+                    }
+                }
+                if self.encoders.device_rests(&key, ctx.stamp_tick) {
+                    let run = self.run.as_mut().expect("checked");
+                    if !run.device_orders.iter().any(|(_, k)| *k == key) {
+                        run.device_orders.push((now + Duration::from_millis(u64::from(1000 / TICK_HZ * crate::row_encoders::REST_TICKS)), key));
                     }
                 }
                 let created = key.kind == crate::row_encoders::KIND_OBJECT
@@ -12854,6 +12868,33 @@ pub(crate) mod tests {
         assert_eq!(report(&mut b, KIND_OBJECT, 4, object(3)), says(4, 0.4, 5));
         b.encoders.device_rows = false;
         assert!(report(&mut b, KIND_DEVICE, 9, door(0.0, 7)).is_empty(), "off");
+    }
+
+    /// A door the scripts made earlier: the client hears that it stands at rest, and 0.2 s later where it is to go.
+    #[test]
+    fn a_doors_first_order_goes_out_after_its_rest() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut b = interactable_bridge(&shared, true);
+        b.encoders.device_rest = true;
+        let t = Instant::now();
+        b.on_client_message(&join(7), 165, HOST, t);
+        let say = |b: &mut ScriptBridge, state: serde_json::Value, at: Instant| {
+            let item = ItemRef { bundle: PLACED, type_id: 4, type_index: 52 };
+            b.apply(SidecarMsg::Rows { changes: vec![ItemChange { item, kind: "object".into(), state, initial: false, wire: None }] }, at);
+        };
+        let key = RowKey { group: b.run.as_ref().expect("run").activity.group_of(PLACED), kind: 4, index: 52 };
+        let device = |b: &ScriptBridge| {
+            let image = b.rows().get(&key).unwrap().a.clone().unwrap().1;
+            assert_eq!(u32_at(&image, 0x30), crate::row_encoders::TAG_DEVICE_COMMAND);
+            (u32_at(&image, 0x58), f32::from_bits(u32_at(&image, 0x60)))
+        };
+        say(&mut b, serde_json::json!({"incarnation": 1, "present": true}), t);
+        let later = t + Duration::from_secs(5);
+        say(&mut b, serde_json::json!({"incarnation": 1, "present": true, "device": {"position": 1, "revision": 1}}), later);
+        b.devices_due(later);
+        assert_eq!(device(&b), (0, 0.0));
+        b.devices_due(later + Duration::from_millis(200));
+        assert_eq!(device(&b), (1, 1.0));
     }
 
     /// A safe zone says how many objects are inside, a player monitor whether everybody is; both on a change only.

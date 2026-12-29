@@ -72,7 +72,8 @@ const DOORS = {
 // gateway at 0 is one the party may walk through (at 1 the henchmen come out).
 const MAY_CLOSE = /lure|\.d_elevator$|_gateway\.gateway_device$/;
 
-async function ordered(world) {
+// arm: a row whose object's own changes are wanted too, as "made" and "=position"
+async function ordered(world, arm) {
   process.env.D1_AH_SCRIPTS_DEVICE_ROWS = "1";
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(world, process.env));
@@ -93,8 +94,9 @@ async function ordered(world) {
       if (m.type === "activity_complete") done = true;
       if (m.type !== "rows") continue;
       for (const c of m.changes) {
-        if (c.kind !== "device") continue;
         const key = `${c.item.bundle >>> 0}:${c.item.typeId}:${c.item.typeIndex}`;
+        if (names.get(key) === arm && c.state.present) (out.arm ??= []).push([phase, c.state.device?.position ?? "made"]);
+        if (c.kind !== "device") continue;
         (out[phase] ??= []).push(`${names.get(key)}=${Math.round(c.state.position * 100) / 100}`);
       }
     }
@@ -138,6 +140,14 @@ for (const [world, expected] of Object.entries(DOORS)) {
 // Cayde's Stash's lift, driven by the monitors' reports alone (no assist): the gantry phase starts the ride's thread.
 const LIFT = "mission_elevator";
 const liftSkip = !findBullshcript() ? "no built BullShcript checkout (set D1_BULLSHCRIPT_DIR)" : !bundlesPathFor(LIFT, process.env) ? `no content export of ${LIFT} (set D1_BUNDLES_DIR)` : false;
+
+// Made and opened in one go the gantry would be down at once; the original has its switch at 0 long before.
+describe("Cayde's Stash's gantry", { skip: liftSkip }, () => {
+  it("is there from the start and comes down with the climb", async () => {
+    const { arm } = await ordered(LIFT, "climb_ball_phase.o_gantry_arm");
+    assert.deepEqual(arm.map(([phase, at]) => `${phase} ${at}`), ["goto_ship_phase made", "climb_ball_phase 1"]);
+  });
+});
 
 async function lift() {
   process.env.D1_AH_SCRIPTS_DEVICE_ROWS = "1";
