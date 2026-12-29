@@ -831,9 +831,9 @@ pub fn seed(src: &Sources, account: u64, character: u64, profile_soid: u64) -> R
 /// The record `D1_STORE_IMPORT` (TSV, `<player name>\t<their store folder>`, `#` comments) holds for the
 /// player filed in `dir` under `id`, with every identity in it replaced by `id`'s; None (after a warning)
 /// when there is none, so the caller seeds from the fixtures. Read-only on the source folder: the record
-/// is parsed from its bytes (no `read_json_recovering`, which moves a bad file aside). One character
-/// is kept: the one at the source's own `D1_CHARACTER_SOID`, else the first created or played, else the
-/// first; the source's others are not copied (each is keyed by an id the new player would not have).
+/// is parsed from its bytes (no `read_json_recovering`, which moves a bad file aside). The first character
+/// is the one at the source's own `D1_CHARACTER_SOID`, else the first created or played, else the
+/// first; the account's other Guardians ([`GUARDIANS`]) come along, and whoever played last plays here too.
 fn import_record(tsv: &Path, dir: &Path, id: Identity) -> Option<Record> {
     let player = filed_player(dir, &id)?;
     let folder = std::fs::read_to_string(tsv).ok()?.lines().filter_map(|l| {
@@ -852,29 +852,36 @@ fn import_record(tsv: &Path, dir: &Path, id: Identity) -> Option<Record> {
             r.characters.iter().find(|(_, c)| c.created || c.has_progress()).or_else(|| r.characters.iter().next())
                 .map(|(k, _)| k.clone()).ok_or_else(|| anyhow::anyhow!("the record has no character"))?
         };
-        let mut c = r.characters.remove(&key).unwrap();
-        let old = Identity { account: r.account_soid, character: u64::from_str_radix(key.trim_start_matches("0x"), 16)?, profile: c.profile_soid };
-        let swaps = [(old.account, id.account), (old.character, id.character), (old.profile, id.profile)];
+        let old = Identity { account: r.account_soid, character: u64::from_str_radix(key.trim_start_matches("0x"), 16)?, profile: r.characters[&key].profile_soid };
+        let place = |n: u64| (old.character + GUARDIAN_STEP * n, id.character + GUARDIAN_STEP * n);
+        let swaps: Vec<(u64, u64)> = [(old.account, id.account), (old.profile, id.profile)].into_iter().chain((0..GUARDIANS).map(place)).collect();
         let both = |b: Vec<u8>| swap_ids_le(swap_ids(b, &swaps), &swaps);
         let opt = |b: &mut Option<Vec<u8>>| *b = b.take().map(both);
-        opt(&mut c.profile);
-        opt(&mut c.profile_object);
-        opt(&mut c.character);
-        opt(&mut c.character_user_data);
-        for i in &mut c.items {
-            i.element = both(std::mem::take(&mut i.element));
+        let mut characters = BTreeMap::new();
+        for (from, to) in (0..GUARDIANS).map(place) {
+            let Some(mut c) = r.characters.remove(&soid_key(from)).filter(|c| from == old.character || c.created || c.has_progress() || r.playing == Some(from)) else { continue };
+            opt(&mut c.profile);
+            opt(&mut c.profile_object);
+            opt(&mut c.character);
+            opt(&mut c.character_user_data);
+            for i in &mut c.items {
+                i.element = both(std::mem::take(&mut i.element));
+            }
+            for card in &mut c.roster {
+                card.payload = both(std::mem::take(&mut card.payload));
+            }
+            c.profile_soid = id.profile;
+            characters.insert(soid_key(to), c);
         }
-        for card in &mut c.roster {
-            card.payload = both(std::mem::take(&mut card.payload));
-        }
-        c.profile_soid = id.profile;
+        r.playing = r.playing.and_then(|p| (0..GUARDIANS).map(place).find(|(from, _)| *from == p)).map(|(_, to)| to)
+            .filter(|to| characters.contains_key(&soid_key(*to)));
         opt(&mut r.account.payload);
         opt(&mut r.account.account_user_data);
         r.account_soid = id.account;
         r.player = player.clone();
         r.revision = 0;
         r.history.clear();
-        r.characters = BTreeMap::from([(soid_key(id.character), c)]);
+        r.characters = characters;
         Ok(r)
     })();
     match imported {
@@ -12963,6 +12970,68 @@ mod tests {
         // A second open reads the saved file: no import (the source may even be gone).
         std::fs::remove_dir_all(&src.0).unwrap();
         assert_eq!(open(Some(&tsv)).chr().progress.get("vanguard"), Some(&7));
+    }
+
+    /// #1871: every Guardian of the account comes along, each at its own place, and the one who played last plays.
+    #[test]
+    fn a_player_starts_with_every_guardian_they_have() {
+        let old = [ACCT, CHR, PROF];
+        let src = tempdir("imp-three");
+        let mut s = Store::open(&src.0, ACCT, CHR, PROF, &Sources::default()).unwrap();
+        s.chr_mut().created = true;
+        s.chr_mut().progress.insert("vanguard".into(), 1);
+        let first = s.chr().clone();
+        for (n, played) in [(1u64, true), (2, false)] {
+            let mut c = first.clone();
+            c.created = played;
+            c.attributes.insert(ATTR_MADE.to_string(), n.into());
+            c.progress = BTreeMap::from([("vanguard".to_string(), 1 + n)]);
+            if !played {
+                c.progress.clear();
+            }
+            c.items = vec![Item { soid: 0xD100_0000_0000_0301 + n, element: image(old), attributes: BTreeMap::new() }];
+            s.record.characters.insert(soid_key(CHR + GUARDIAN_STEP * n), c);
+        }
+        s.record.playing = Some(CHR + GUARDIAN_STEP);
+        s.save("synthetic").unwrap();
+        drop(s);
+
+        let dst = tempdir("imp-three-dst");
+        let host = Identity { account: ACCT, character: CHR, profile: PROF };
+        identity_for(&dst.0, "together-host", host).unwrap();
+        let id = identity_for(&dst.0, "friend", host).unwrap();
+        let tsv = dst.0.join("import.tsv");
+        std::fs::write(&tsv, format!("friend\t{}\n", src.0.display())).unwrap();
+        let mut s = Store::open_importing(&dst.0, id.account, id.character, id.profile, &Sources::default(), Some(&tsv)).unwrap();
+        assert_eq!(s.guardians(), [id.character, id.character + GUARDIAN_STEP], "a place nobody made a Guardian in stays free");
+        assert_eq!((s.identity(), s.character_soid()), (id, id.character + GUARDIAN_STEP));
+        assert_eq!((s.chr().progress["vanguard"], s.chr().profile_soid), (2, id.profile));
+        assert_eq!(s.chr().items[0].element, image([id.account, id.character, id.profile]));
+        s.choose(id.character).unwrap();
+        assert_eq!(s.chr().progress["vanguard"], 1);
+    }
+
+    /// The other server stopped while a Guardian was being made: the vault is with that one, and comes along without it.
+    #[test]
+    fn an_import_from_a_server_that_stopped_in_a_creation_has_the_vault() {
+        let src = tempdir("imp-cut-off");
+        let vaulted = 0xD100_0000_0002_0011u64;
+        let mut s = two_guardians(&src.0, &[vaulted]);
+        s.remove_guardian(CHR, &lab_sources()).unwrap();
+        s.begin_created(&lab_sources());
+        s.record.playing = Some(CHR3);
+        let unfinished = s.record.characters.remove(&soid_key(s.character)).unwrap();
+        s.record.characters.insert(soid_key(CHR3), unfinished);
+        std::fs::write(s.path().unwrap(), serde_json::to_vec(&s.record).unwrap()).unwrap();
+        let dst = tempdir("imp-cut-off-dst");
+        let host = Identity { account: ACCT, character: CHR, profile: PROF };
+        identity_for(&dst.0, "together-host", host).unwrap();
+        let id = identity_for(&dst.0, "friend", host).unwrap();
+        let tsv = dst.0.join("import.tsv");
+        std::fs::write(&tsv, format!("friend\t{}\n", src.0.display())).unwrap();
+        let s = Store::open_importing(&dst.0, id.account, id.character, id.profile, &Sources::default(), Some(&tsv)).unwrap();
+        assert_eq!((s.guardians(), s.character_soid()), (vec![id.character], id.character));
+        assert_eq!((holds(&s, id.character, vaulted), holds(&s, id.character, OWN2)), (1, 1));
     }
 
     #[test]
