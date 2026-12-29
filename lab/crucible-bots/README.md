@@ -35,9 +35,10 @@ re-deriving and review before anything here is trusted or wired into the launche
   - weapon slot +0x80 (0 primary, 1 special, 2 heavy);
   - the bot's own eye position +0xA0..+0xAC, without which its shots come from your camera;
   - reload: +0x78 held about 0.5 s;
-  - melee: byte +0x35;
-  - grenade: byte +0x38;
-  - super: byte +0x3A.
+  - one byte for each ability slot: grenade +0x34, super +0x35, melee +0x36, jump +0x37, sprint +0x38; the Ghost is +0x3A, an emote +0x3C. Read in the executable (56578).
+    Before, the bots hit out with +0x35: a super that is not charged presses the melee by itself (0x5AB90B), and one that is charged was spent on the punch. The super's byte
+    was seen in the game with bots, the melee's not yet: `CB_OLD_ABILITY_BYTES=1` brings the old ones back. `bodylab/p0flags.log` has your own presses, to compare
+    (R1: `+0x34:0x0->0x10000`, L1+R1: `0x100`).
 - **Brain** (`brain.py`, `Brain.step`, 15 Hz):
   - target choice and head aim with lead;
   - a fire gate, plus trigger pulsing for semi-automatic weapons;
@@ -345,6 +346,7 @@ Off unless you ask for them:
 | Setting | What it does |
 |---|---|
 | `CB_DAMAGE_TEAMS=1` | A new bot's damage goes out with its team, so its shots spare its own side. Unset: in the raid only; `0`: nowhere |
+| `CB_RUN=1` | In the Crucible whoever is on the way to somewhere runs, half a second after the last sight of an enemy. Off: not seen in the game yet; watch whether more of them fall off edges |
 | `CB_CRASHCATCH=1` | `crashcatch.py` keeps who called whom when the game ends (`_private/crashes`, the game's memory: it stays on your PC) |
 | `CB_AIMLOG=1` | What every bot's aim did with the game's own enemies (`_private/tmp/aimlog-*.csv.gz`) |
 
