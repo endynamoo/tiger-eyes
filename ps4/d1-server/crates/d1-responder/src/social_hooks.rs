@@ -68,7 +68,8 @@ static SIDE: Mutex<std::collections::BTreeMap<u64, MemoryStore>> = Mutex::new(st
 
 /// The character whose side store the current work uses (the connection's own under `D1_MP=1`).
 fn side_key() -> u64 {
-    crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101)
+    let own = crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101);
+    crate::player_store::playing(own).unwrap_or(own)
 }
 
 /// The served character: `D1_CHARACTER_SOID`, class `D1_CHARACTER_CLASS` (default 0, the served
