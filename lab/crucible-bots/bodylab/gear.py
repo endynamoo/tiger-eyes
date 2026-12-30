@@ -27,7 +27,7 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
+REPO = os.environ.get('CB_APP_DIR') or os.path.normpath(os.path.join(HERE, '..', '..', '..'))          # (CB_APP_DIR: where the app's tables and tools are, when not here)
 WEAPONS, ARMOUR = ('primary', 'special', 'heavy'), ('head', 'arms', 'chest', 'legs', 'class item')
 SLOTS = WEAPONS + ARMOUR + ('ghost', 'artifact')
 # the game's bucket of each slot (item_manager.BUCKETS), and what a slot weighs in a Guardian's Light, of 50 (d1-responder, rewards::light)
