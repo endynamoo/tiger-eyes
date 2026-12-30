@@ -5646,6 +5646,7 @@ mod tests {
             activities: Default::default(),
             hash_of_index: Default::default(),
             round_columns: crate::scoreboard_rows::Columns::rounds(),
+            tiebreakers: Default::default(),
             columns: Default::default(),
             codec: crate::script_bridge::ScriptConfig::host_codec(),
             catalog: std::sync::Arc::new(crate::incident_catalog::IncidentCatalog::built_in().unwrap()),
