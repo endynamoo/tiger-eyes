@@ -132,5 +132,46 @@ class Kept(unittest.TestCase):
             self.assertEqual(Fireteam(path).of, {})
 
 
+class Together(unittest.TestCase):
+    """From setting out to coming home, with a save that is told (you: experience, level, class, locked slots, activities finished)."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        was = {k: os.environ.get(k) for k in ('CB_GROWING_FILE', 'CB_GROWING')}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in was.items()])
+        os.environ.update(CB_GROWING_FILE=os.path.join(d.name, 'growing.json'), CB_GROWING='1')
+
+    def test_they_begin_with_you_and_get_what_you_get(self):
+        start = (0, 1, 'Hunter', {'special', 'heavy'}, 0)
+        self.assertEqual(len(growing.set_out(['Anya', 'Bex'], start)), 2)
+        self.assertEqual([g[1] for g in growing.carried('Anya')], [growing.Fireteam(growing.home()).of['Anya'].wearing()['primary'].light])
+        said = growing.came_home(['Anya', 'Bex'], you=(6000, 3, 'Hunter', set(), 1))
+        self.assertTrue(all('level 3' in line for line in said), said)
+        self.assertEqual(growing.Fireteam(growing.home()).of['Bex'].level, 3)
+        self.assertGreater(len(growing.carried('Bex')), 1, 'the special slot is open now')
+
+    def test_what_you_left_before_its_end_leaves_nothing_to_find(self):
+        growing.set_out(['Anya'], (0, 20, 'Titan', set(), 4))
+        for n in range(1, 40):
+            growing.set_out(['Anya'], (n * 10, 20, 'Titan', set(), 4))
+            growing.came_home(['Anya'], you=(n * 10 + 10, 20, 'Titan', set(), 4))
+        self.assertEqual(len(growing.Fireteam(growing.home()).of['Anya'].m['bag']), len(growing.DROPS))
+
+    def test_an_activity_counts_once(self):
+        growing.set_out(['Anya'], (0, 1, 'Titan', set(), 0))
+        self.assertTrue(growing.came_home(['Anya'], you=(900, 2, 'Titan', set(), 1)))
+        self.assertEqual(growing.came_home(['Anya'], you=(900, 2, 'Titan', set(), 1)), [])
+
+    def test_off_and_unknown_and_no_save(self):
+        growing.set_out(['Anya'], (0, 1, 'Titan', set(), 0))
+        self.assertIsNone(growing.carried('Bex'))
+        os.environ['CB_GROWING'] = '0'
+        self.assertIsNone(growing.carried('Anya'))
+        was, growing.yours = growing.yours, lambda: None
+        self.addCleanup(setattr, growing, 'yours', was)
+        self.assertEqual((growing.set_out(['Anya']), growing.came_home(['Anya'])), ([], []))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -208,6 +208,15 @@ class Bag:
                                     item['cls'] if item['cls'] in CLASSES else None, instance in worn, at))
         return pieces, (who.get('summary') or {}).get('level') or 1, m.guardian_class(profile), locked
 
+    def you(self):
+        """(experience, level, class, locked slots, activities finished) of your Guardian: what the save says without looking into the bag."""
+        m = self.m
+        _, who = m.character(m.read_store())
+        profile, summary = m.current_profile(self.m.read_store()), who.get('summary') or {}
+        locked = {BUCKET[b] for b, sub in m.PADLOCK_SUBS.items() if profile[m.PADLOCK_COMPLETIONS + sub] != 2}
+        done = sum(int(c.get('count', 0)) for c in (who.get('completions') or {}).values())
+        return int(summary.get('xp') or 0), summary.get('level') or 1, m.guardian_class(profile), locked, done
+
     def wear(self, piece):
         """Equip it. True when the game has taken the change; Refused (item_manager's) says why not."""
         return bool(self.m.equip(piece.at).get('delivered', True))

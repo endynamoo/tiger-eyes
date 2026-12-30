@@ -306,6 +306,11 @@ def invite(env, n, mode, team_of):
     env['CB_BOT_KEYS'] = '1'
     env['CB_PEOPLE'] = ','.join(who[i].p.name if i in who else '' for i in range(1, n + 1))
     say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind})' for _, p in sorted(who.items())))
+    if mod_cfg().get('growing'):                   # whoever is on your side has a level and gear of their own, and gets better with you
+        import growing
+        env['CB_GROWING'] = '1'
+        for line in growing.set_out([p.p.name for i, p in sorted(who.items()) if team_of(i) == team_of(0)]):
+            say(f'growing: {line}')
 
 
 def one_match(world):

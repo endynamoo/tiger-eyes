@@ -6,6 +6,9 @@
 
   Growing      one of them: begin(), earn() after an activity, wear() before the next
   Fireteam     all of them, kept in one file beside people.json
+  set_out      before an activity (matchbots.py, with "growing" in mod.json): who comes along on your side
+  carried      what one of them has in their hands and how hard it hits, for whoever dresses them (phantom.py)
+  came_home    after it (brainsrun.py): they get what you got
 
 What they get follows the local server, so that nobody has it better than you: the same tables (d1-responder, rewards/tables) say what drops at a level and
 how strong it is, and the same chances apply, each of them rolled for on their own. Experience is what you got out of the activity: whoever was with you
@@ -223,13 +226,14 @@ class Growing:
             out.append(self._keep(hash_, light))
         return out
 
-    def earn(self, xp, locked=(), where=None):
-        """After an activity: `xp` more, what they found (and bought, with a new level), and what of it they put on. (new things, [line])"""
+    def earn(self, xp, locked=(), where=None, finished=True):
+        """After an activity: `xp` more, what they found (and bought, with a new level), and what of it they put on. (new things, [line])
+        finished: False when it was left before its end; then there is nothing to find."""
         before = self.level
         self.m['xp'] += max(0, int(xp))
         self.m['done'] += 1
         rng = self.rng()
-        found, said = self.find(rng), []
+        found, said = self.find(rng) if finished else [], []
         if self.level > before:
             said, found = [f'level {self.level}'], found + self.shop(rng, locked)
         return found, said + self.wear(where, locked)
@@ -255,10 +259,11 @@ class Fireteam:
     """Those who grow with you. path None: nothing is kept."""
 
     def __init__(self, path=None):
-        self.path, self.of = path, {}
+        self.path, self.of, self.you = path, {}, None              # (you: your experience and activities finished when you set out)
         try:
             with open(path, encoding='utf-8') as f:
-                self.of = {n: Growing(n, m.pop('cls'), m) for n, m in json.load(f)['people'].items()}
+                kept = json.load(f)
+            self.of, self.you = {n: Growing(n, m.pop('cls'), m) for n, m in kept['people'].items()}, kept.get('you')
         except (OSError, TypeError, ValueError, KeyError):
             pass
 
@@ -271,9 +276,9 @@ class Fireteam:
             who.m['xp'] = xp_for(your_level)
         return who
 
-    def after(self, names, xp, locked=(), where=None):
+    def after(self, names, xp, locked=(), where=None, finished=True):
         """An activity is over: {name: (found, said)} for those of `names` who were there."""
-        out = {n: self.of[n].earn(xp, locked, where) for n in names if n in self.of}
+        out = {n: self.of[n].earn(xp, locked, where, finished) for n in names if n in self.of}
         self.save()
         return out
 
@@ -281,14 +286,60 @@ class Fireteam:
         if self.path:
             os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
             with open(self.path + '.new', 'w', encoding='utf-8') as f:
-                json.dump({'version': 1, 'people': {n: {'cls': g.cls, **g.m} for n, g in self.of.items()}}, f, indent=1)
+                json.dump({'version': 1, 'you': self.you, 'people': {n: {'cls': g.cls, **g.m} for n, g in self.of.items()}}, f, indent=1)
             os.replace(self.path + '.new', self.path)
 
 
 def home():
-    """Beside people.json, which says who they are."""
+    """Beside people.json, which says who they are. CB_GROWING_FILE: another file, for a test or a trial."""
+    if os.environ.get('CB_GROWING_FILE'):
+        return os.environ['CB_GROWING_FILE']
     import people
     return os.path.join(os.path.dirname(people.home()), 'growing.json')
+
+
+def yours():
+    """(experience, level, class, locked slots, activities finished) of your own Guardian on this PC's servers; None when there is no save to read."""
+    try:
+        return gear.Bag().you()
+    except Exception as e:                                     # (the item manager says no in its own words; nobody grows, and the match goes on)
+        print(f'growing: your save cannot be read ({e})')
+        return None
+
+
+def set_out(names, you=None):
+    """You start something with `names` beside you: [line]. Who is new begins now, as a Guardian of your class: that is what a bot is in the game."""
+    you = you or yours()
+    if you is None:
+        return []
+    xp, level, cls, locked, done = you
+    team = Fireteam(home())
+    for name in names:
+        team.join(name, gear.CLASSES.index(cls) if cls in gear.CLASSES else 0, level, locked)
+    team.you = [xp, done]
+    team.save()
+    return [str(team.of[n]) for n in names]
+
+
+def carried(name):
+    """[(item hash, Attack)] of somebody who grows with you; None for everybody else, and while it is off (CB_GROWING)."""
+    who = Fireteam(home()).of.get(name) if os.environ.get('CB_GROWING') == '1' else None
+    return who and [g for g in who.guns() if g]
+
+
+def came_home(names, match=False, you=None):
+    """It is over: `names` get the experience you got since set_out, and may have found something if it was played to its end: [line].
+    match: a Crucible match, which the save does not count among the activities you finished."""
+    team, you = Fireteam(home()), you or yours()
+    if you is None or not team.you:
+        return []
+    xp, _, _, locked, done = you
+    gained, finished = xp - team.you[0], match or done > team.you[1]
+    team.you = None                                            # (counted once)
+    if gained <= 0 and not finished:
+        team.save()
+        return []
+    return [f'{n}: ' + ('; '.join(said) or f'nothing better, {team.of[n].light} Light') for n, (_, said) in team.after(names, max(0, gained), locked, None, finished).items()]
 
 
 def main(args):

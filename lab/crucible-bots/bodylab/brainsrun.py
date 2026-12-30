@@ -219,3 +219,7 @@ try:
 finally:
     if ROSTER is not None:
         ROSTER.remember(brain.WHO, brain.team_of)
+        if os.environ.get('CB_GROWING') == '1':
+            import growing
+            for line in growing.came_home([who.p.name for i, who in sorted(brain.WHO.items()) if brain.team_of(i) == brain.team_of(0)], not brain.PVE_ONLY):
+                say(f'growing: {line}')
