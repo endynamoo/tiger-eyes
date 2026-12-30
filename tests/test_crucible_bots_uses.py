@@ -91,9 +91,9 @@ class Uses(unittest.TestCase):
 
     def test_the_prompt_is_what_the_part_has_near(self):
         game = Game()
-        self.assertEqual(self.offer(game, 1), {'prompt': False, 'held': 0.0, 'count': 0, 'need': 0.0})
+        self.assertEqual(self.offer(game, 1), {'prompt': False, 'held': 0.0, 'count': 0, 'need': 0})
         game.tick(1, 50, near=True)
-        self.assertEqual(self.offer(game, 1), {'prompt': True, 'held': 0.0, 'count': 0, 'need': 2.0})
+        self.assertEqual(self.offer(game, 1), {'prompt': True, 'held': 0.0, 'count': 0, 'need': 2000})
         self.assertFalse(self.offer(game, 2)['prompt'], "another bot's is not its own")
         game.alive.clear()
         self.assertFalse(self.offer(game, 1)['prompt'], 'the thing is gone, only its number is still there')
@@ -134,6 +134,15 @@ class Uses(unittest.TestCase):
         self.assertIsNone(self.offer(game, 1))
         self.assertFalse(uses.hold(game, 1, True))
         self.assertTrue(uses.hold(game, 1, False))
+
+
+class WhoeverCarriesYourIdentity(unittest.TestCase):
+    """The game writes their button itself, each tick, out of their action: so it has to be in there (brain.py). Read in the source: the brain's step needs a game."""
+
+    def test_the_button_is_in_the_action_as_well(self):
+        with open(os.path.join(os.path.dirname(uses.__file__), 'brain.py'), encoding='utf-8') as f:
+            step = f.read().split('uses.hold(self.g, self.i')[0][-3500:]
+        self.assertRegex(step, r"& INTERACT and is_local\(self\.g, self\.i\):\n(?:\s+#.*\n)*\s+mv_\[SQUARE\] = int\(mv_\.get\(SQUARE, 0\)\) \| 2\n")
 
 
 if __name__ == '__main__':
