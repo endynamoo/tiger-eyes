@@ -19,6 +19,7 @@ import json, math, os, random, re, struct, time
 import actions
 import gamelog
 import guest
+import uses
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, 'brain-memory.json')
@@ -3063,6 +3064,7 @@ class Brain:
         final_ = [(0x04, mv_.get(0x04, base_flags | flags))] + list(AIM_CLEAR) + [(o_, v_) for o_, v_ in mv_.items() if o_ not in AIM_CLEAR_OFF]
         SC['over_max'] = max(SC.get('over_max', 0), len(final_))
         self.act.set(self.i, final_)
+        uses.hold(self.g, self.i, bool(dict(final_)[0x04] & INTERACT))          # (the action alone uses nothing: uses.py)
         return {'t': round(now, 2), 'bot': self.i, 'team': self.team, 'pos': [round(v, 2) for v in me],
                 'yaw': round(self.yaw, 2), 'target': tgt and tgt[0], 'dist': round(dist, 1), 'style': self.style,
                 'fwd': round(fwd, 2), 'strafe': round(strafe, 2), 'fire': firing, 'flags': flags}
@@ -3112,32 +3114,16 @@ REVIVE_SIDE_S = 2.5           # s without a prompt before it tries from another 
 REVIVE_ASK_S = 5.0            # s of holding without getting you up before it asks for help (raid/sidecar.mjs: respawn_open)
 FLOOR_AGO_S, FLOOR_DROP_M = 8.0, 3.0
 REVIVE_LIGHT_M = 25.0         # m it comes from when you can respawn by yourself
+ROUNDS = os.environ.get('CB_MODE', '') in ('elimination', 'trials', 'crimson_doubles')          # (there you can't, until the round is over)
 DOWN_AFTER_S = 0.6            # s without a body before you count as down
 YOU_AT = {'last': None, 'floor': None, 'floor_t': -99.0, 'look_t': -99.0}
 SAY = print
 
 
 def interaction(game, i):
-    """The game's own interaction component of a player (player record +0x27E0): {'prompt': something usable is in front of its
-    eyes, 'held': s the use is held on it, 'count': uses}; None when it cannot be read."""
-    import goto as _gt
-    try:
-        p, base = game.p, game.base
-        rec = p.u(p.u(base + _gt.PLAYER_POOL, 'Q') + 8, 'Q') + i * 0x2AF0
-        h, unit = p.u(rec + 0x27E0, 'I'), p.u(rec + 0x2708, 'I')
-        if h in (0, 0xFFFFFFFF):
-            return None
-        table = base + _gt.OBJECT_TABLE
-        entry = p.u(table + 8, 'Q') + (h & 0x1FFF) * p.u(table + 0x10, 'I')
-        c = (entry - (p.u(table + 0x28, 'i') & 0xFFFFFFFFFFFFFFFF & p.u(entry + 8, 'Q'))) & 0xFFFFFFFFFFFFFFFF
-        raw = p.read(c + 0x30, 0x8C)
-        if struct.unpack_from('<I', raw, 0)[0] != unit:
-            return None                                                 # not (yet) this body's
-        held = struct.unpack_from('<f', raw, 0x84)[0]
-        return {'prompt': raw[0x89] != 0 and struct.unpack_from('<I', raw, 0x1C)[0] != 0xFFFFFFFF,
-                'held': held if 0.0 <= held < 60.0 else 0.0, 'count': struct.unpack_from('<I', raw, 0x74)[0]}
-    except (OSError, struct.error, AttributeError, TypeError):
-        return None
+    """What the game offers a player to use: {'prompt': something usable is in front of its eyes, 'held': s the use is held on it, 'count': uses}; None
+    when it cannot be read. (uses.py. Until 30 Dec 2026 this read another part, player +0x27E0, which only the player at this console has any use for.)"""
+    return uses.offer(game, i)
 
 
 def carried(game, now):
@@ -3355,7 +3341,7 @@ def you_down_update(now, poses, bots, say):
                 for j in bots if poses.get(j) is not None and (RAID is None or RAID.can_reach(poses[j], y['pos']))]
         # where nobody respawns, whoever is nearest comes, however far; elsewhere you are back by yourself in a few seconds,
         # so only one that is close by and holds no plate
-        if live and not (RAID is not None and RAID.on and RAID.st.get('dark')) and min(live)[0] > REVIVE_LIGHT_M:
+        if live and not (RAID is not None and RAID.on and RAID.st.get('dark')) and not ROUNDS and min(live)[0] > REVIVE_LIGHT_M:
             live = []
         if live:
             d, by = min(live)
