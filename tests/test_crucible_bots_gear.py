@@ -96,6 +96,72 @@ class Best(unittest.TestCase):
             self.assertGreaterEqual(gear.light(worn), before * (1 - gear.TRADE) - 1)
 
 
+class FakeBag:
+    def __init__(self, pieces, no=()):
+        self.pieces, self.no, self.state, self.level = pieces, set(no), 1, 40
+
+    def changed(self):
+        return self.state
+
+    def read(self):
+        return self.pieces, self.level, None, set()
+
+    def wear(self, piece):
+        if piece.id in self.no:
+            raise RuntimeError('no')
+        for p in self.pieces:
+            if p.slot == piece.slot:
+                p.worn = p.id == piece.id
+        self.state += 1
+
+
+class Dressing(unittest.TestCase):
+    def setUp(self):
+        self.t, self.said = 0.0, []
+
+    def play(self, bag, seconds, calm=lambda t: True, where=None, d=None):
+        d = d or gear.Dresser(bag, self.said.append, lambda: self.t)
+        on = []
+        for _ in range(int(seconds * 2)):
+            self.t += 0.5
+            d.now(calm(self.t), where)
+            got = d.step()
+            on += [(self.t, got.id)] if got else []
+        return on, d
+
+    def test_one_after_the_other_and_then_it_is_done(self):
+        on, _ = self.play(FakeBag([gun('p', 10, worn=True), gun('P', 50), gun('s', 10, 'special', worn=True), gun('S', 60, 'special')]), 60)
+        self.assertEqual([i for _, i in on], ['P', 'S'])
+        self.assertGreaterEqual(on[0][0], gear.Dresser.CALM_S)
+        self.assertGreaterEqual(on[1][0] - on[0][0], gear.Dresser.SOON_S)
+        self.assertEqual(len(self.said), 2)
+
+    def test_nobody_changes_in_a_fight(self):
+        bag = FakeBag([gun('p', 10, worn=True), gun('P', 50)])
+        self.assertEqual(self.play(bag, 60, calm=lambda t: t % 3 < 2)[0], [])
+        self.assertEqual([i for _, i in self.play(bag, 60, calm=lambda t: self.t > 90)[0]], ['P'])
+
+    def test_what_is_found_on_the_way_goes_on(self):
+        bag = FakeBag([gun('p', 10, worn=True)])
+        on, d = self.play(bag, 20)
+        self.assertEqual(on, [])
+        bag.pieces.append(gun('found', 80))
+        bag.state += 1
+        self.assertEqual([i for _, i in self.play(bag, 20, d=d)[0]], ['found'])
+
+    def test_what_is_refused_is_not_asked_for_again_until_something_changes(self):
+        bag = FakeBag([gun('p', 10, worn=True), gun('P', 50), gun('h', 10, 'heavy', worn=True), gun('H', 50, 'heavy')], no={'P'})
+        on, d = self.play(bag, 90)
+        self.assertEqual([i for _, i in on], ['H'])
+        self.assertLessEqual(sum('not now' in s for s in self.said), 2, self.said)
+
+    def test_a_place_with_other_needs_is_looked_at_again(self):
+        bag = FakeBag([gun('scout', 200, type='Scout Rifle', worn=True), gun('auto', 199, type='Auto Rifle')])
+        on, d = self.play(bag, 20, where='long')
+        self.assertEqual(on, [])
+        self.assertEqual([i for _, i in self.play(bag, 20, where='close', d=d)[0]], ['auto'])
+
+
 class Table(unittest.TestCase):
     def test_the_levels_are_the_servers(self):
         needs = gear._needs()

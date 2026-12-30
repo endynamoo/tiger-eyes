@@ -18,10 +18,13 @@ What somebody would do is ours:
   Piece                      one thing somebody has
   best(pieces, level, ...)   {slot: Piece} to wear
   changes(pieces, ...)       what to put on, in an order in which the game never sees two exotics
-  Bag                        your own Guardian's, out of the running session's save"""
+  Bag                        your own Guardian's, out of the running session's save
+  Dresser                    beside somebody who plays: looks whenever the save has changed, and puts on what is better as soon as it is calm"""
 import json
 import os
 import sys
+import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
@@ -217,9 +220,75 @@ class Bag:
         done = sum(int(c.get('count', 0)) for c in (who.get('completions') or {}).values())
         return int(summary.get('xp') or 0), summary.get('level') or 1, m.guardian_class(profile), locked, done
 
+    def changed(self):
+        """Something that is different once the save has been written again; None when there is none."""
+        try:
+            at = os.stat(self.m.store_file())
+        except (OSError, TypeError):
+            return None
+        return at.st_mtime_ns, at.st_size
+
     def wear(self, piece):
         """Equip it. True when the game has taken the change; Refused (item_manager's) says why not."""
         return bool(self.m.equip(piece.at).get('delivered', True))
+
+
+class Dresser:
+    """Keeps whoever plays in the best they have. The player says each step how things are (calm, where); the looking and the changing are done beside it,
+    for both can take seconds. What was refused is not tried again until the bag has changed."""
+    LOOK_S, CALM_S, SOON_S = 2.0, 3.0, 5.0       # s between two looks at the save; s it has to be calm; s to the next change (the server takes one at a time)
+
+    def __init__(self, bag, say=print, clock=time.monotonic):
+        self.bag, self.say, self.clock = bag, say, clock
+        self.where, self._calm_since, self._seen, self._last, self._next, self._refused = None, None, None, None, 0.0, set()
+        self.worn = 0                                              # how many things it has put on
+
+    def now(self, calm, where=None):
+        """From the one who plays, each step. calm: alive, nobody near, nothing being done. where: what the next minutes are for (FITS)."""
+        if where != self.where:
+            self.where, self._seen = where, None                   # (another place may want another gun)
+        self._calm_since = (self._calm_since if self._calm_since is not None else self.clock()) if calm else None
+
+    def step(self):
+        """One look, and one change at most: the Piece that went on, or None."""
+        now = self.clock()
+        if self._calm_since is None or now - self._calm_since < self.CALM_S or now < self._next:
+            return None
+        state = self.bag.changed()
+        if state == self._seen:
+            return None
+        pieces, level, cls, locked = self.bag.read()
+        if state != self._last:
+            self._refused.clear()
+        self._last = state
+        new = [p for p in changes(pieces, level, cls, self.where, locked) if p.id not in self._refused]
+        if not new:
+            self._seen = state
+            return None
+        first, line = new[0], says(pieces, new[:1])[0]
+        self._next = now + self.SOON_S
+        try:
+            self.bag.wear(first)
+        except Exception as e:                                     # (item_manager.Refused: the server would say no, or is still busy with the last one)
+            self._refused.add(first.id)
+            self.say(f'gear: {line}: not now ({e})')
+            return None
+        self.worn += 1
+        self.say(f'gear: {line}')
+        return first
+
+    def beside(self, stop):
+        """A thread that does it until `stop` (threading.Event) is set."""
+        def run():
+            while not stop.wait(self.LOOK_S):
+                try:
+                    self.step()
+                except Exception as e:                             # (the save is being written, or the session is over)
+                    self.say(f'gear: could not look ({e})')
+                    stop.wait(10 * self.LOOK_S)
+        t = threading.Thread(target=run, name='gear', daemon=True)
+        t.start()
+        return t
 
 
 def main(args):
