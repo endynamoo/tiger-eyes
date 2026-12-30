@@ -1082,9 +1082,9 @@ pub(crate) mod tests {
         let r = m.rounds.as_ref().unwrap();
         assert_eq!((r.wins_needed, r.time_limit_s, r.respawn, m.max_players), (5, Some(90), false, 6));
         assert_eq!(points(&m, "player_kill"), None, "a round is won, not a score");
-        // Crimson Doubles is an Elimination for two; Freelance plays the entry's mode, a Salvage here.
+        // Crimson Doubles is played in rounds, two a side; Freelance plays the entry's mode, a Salvage here.
         let crimson = rules(0x5606_93E9, &Launched { record: Some(0xE432_E9B9), ..Default::default() });
-        assert_eq!((crimson.id.as_str(), crimson.max_players, crimson.team_size), ("elimination", 4, 2));
+        assert_eq!((crimson.id.as_str(), crimson.max_players, crimson.team_size, crimson.goal()), ("crimson_doubles", 4, 2, Some(5)));
         let salvage = rules(0x9D97_917F, &Launched { record: Some(0x5ACD_E7CF), ..Default::default() });
         assert_eq!((salvage.id.as_str(), salvage.goal(), salvage.team_size), ("salvage", Some(7500), 3));
         // A private Skirmish holds twelve; the lobby asked for 2500 in 300 s (its lists' first values), and a value it has not.
