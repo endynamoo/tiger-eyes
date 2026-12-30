@@ -17,6 +17,10 @@ def done(o):
     o.set_complete()
     o.clear()`;
 
+// the squads of the last fight that fall with the servitor; the cannons and their supports are this version's own
+const JOINED = [...["shanks01", "shanks02", "shanks03", "shanks04", "reinf01", "reinf02", "dropsquad01", "dropsquad02"].map((n) => `sq_bossbattle_${n}`),
+  ...["arc", "solar", "void"].flatMap((n) => [`sq_${n}_cannon`, `sq_${n}_cannon_1`]), ...["a1", "a2", "s1", "s2", "v1", "v2"].map((n) => `sq_bossbattle_cannon_support_${n}`)];
+
 const spec = {
   world: W,
   phaseBundle: "strike_starfish",
@@ -94,17 +98,18 @@ obj_s1_phase03_m1.finish()`,
       name: "phase04",
       region: "blast",
       short: "eliminate the Fallen at the blast furnace",
-      comment: `the blast furnace. One kill objective ("eliminate fallen"): the ground Fallen, the shanks, the anti-cheese squad and the tank with its dropship. The door object is placed while they stand and removed when they are down; the phase ends when the party reaches the ship's entry volume (pt_d9_ship_entry). The dialogue trigger (pt_play_s01_x100_s01_x110) is not used.`,
+      comment: `the blast furnace. One kill objective ("eliminate fallen"): the ground Fallen, the shanks, the anti-cheese squad and the tank with its dropship. The door to the ship stands shut until they are down and then opens (positions 0 and 1), by analogy with the recording of The Devils' Lair (cosmo_portal_1), which has the same door in the same place; the phase ends when the party reaches the ship's entry volume (pt_d9_ship_entry). The dialogue trigger (pt_play_s01_x100_s01_x110) is not used.`,
       objectives: ["obj_s1_phase04_m1"],
       decls: [["object", "o_cosmo_strike01_door01"]],
       trigs: ["pt_d9_ship_entry"],
       encs: [BL],
-      body: `o_cosmo_strike01_door01.create()
+      body: `o_cosmo_strike01_door01.create()  # stands shut until the tank is dead
+o_cosmo_strike01_door01.set_device_position(0)
 obj_s1_phase04_m1.announce()
 ${BL}.begin_blast()
 sleep_until(${BL}.blast_cleared())
-o_cosmo_strike01_door01.delete_object()
 obj_s1_phase04_m1.finish()
+o_cosmo_strike01_door01.set_device_position(1)
 sleep_until(pt_d9_ship_entry.is_triggered())`,
     },
     {
@@ -252,15 +257,23 @@ def guards_cleared():
 def begin_boss():
     sc_boss.wake()
 
-# The servitor with its shanks and reinforcements, the dropship and the cannons;
-# the boss is down when the servitor falls and the rest is dead.
+# The servitor with its shanks and reinforcements; the dropship and the cannons come beside it.
+# Its death ends the fight and those who joined it fall with it: by analogy with The Devils' Lair (testers' accounts of the original).
 script sc_boss():
     ${e.P("sq_bossbattle_boss01", /^sq_bossbattle_shanks\d+$/, "sq_bossbattle_reinf01", "sq_bossbattle_reinf02")}
-    ${e.F("sq_dropship_fallen01", /^sq_bossbattle_dropsquad\d+$/)}
-    ${e.F(/^sq_(arc|solar|void)_cannon(_1)?$/, /^sq_bossbattle_cannon_support_/)}
+    sc_boss_waves.wake()
     wait_fall(sq_bossbattle_boss01__servitor)
-    sleep_until(${e.D("sq_bossbattle_boss01", /^sq_bossbattle_shanks\d+$/, "sq_bossbattle_reinf01", "sq_bossbattle_reinf02")})
+    sleep_until(${e.D("sq_bossbattle_boss01")})
     boss_done = true
+    for sq in [${JOINED.join(", ")}]:
+        sq.kill()
+
+# no wave is placed once the servitor is dead
+script sc_boss_waves():
+    ${e.P("sq_dropship_fallen01", /^sq_bossbattle_dropsquad\d+$/)}
+    sleep_until(${e.D("sq_dropship_fallen01", /^sq_bossbattle_dropsquad\d+$/)} or boss_done)
+    if not boss_done:
+        ${e.P(/^sq_(arc|solar|void)_cannon(_1)?$/, /^sq_bossbattle_cannon_support_/)}
 
 def boss_cleared():
     return boss_done`;
