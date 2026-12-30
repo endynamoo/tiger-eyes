@@ -261,7 +261,3 @@ script ss_depths_anchor():
     depths_anchor_spawn_trigger.reset()
     sleep_until(depths_anchor_spawn_trigger.is_triggered())
     place_squads([depths_anchor_btm_squad, depths_btm_squad], [])
-
-# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
-def entered():
-    return entry_upper_sniper_squad.area_entered()
