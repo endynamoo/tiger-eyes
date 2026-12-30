@@ -84,7 +84,7 @@ done(po_lock)`,
       name: "phase_tanker_clues",
       region: "tanker",
       short: "open the containers, collect the clues",
-      comment: `the containers (inferred). Two objectives in the order of their names (ours), both rows without sub-rows: po_open (done when the phase's trigger pt_near_crate has fired, inferred; in game this wait would stall if the trigger never fires) and po_clues_collect (done once the nine hive squads of the containers are dead; ours). The clues bundle (${CLUES}, slice 136) places the nine squads together with the second. The container doors, the explosion sequence, the ghost scan and the clue loot are not written.`,
+      comment: `the containers (inferred). Two objectives in the order of their names (ours), both rows without sub-rows: po_open (done when the phase's trigger pt_near_crate has fired, inferred; in game this wait would stall if the trigger never fires) and po_clues_collect (done once the nine hive squads of the containers are dead; ours). The clues bundle (${CLUES}, slice 136) places the nine squads together with the second. The nine containers open with it. The ghost scan and the clue loot are not written.`,
       bare: ["po_open", "po_clues_collect"],
       trigs: ["pt_near_crate"],
       encs: [CLUES],
@@ -149,12 +149,12 @@ set_activity_complete()`,
     {
       bundle: KEY,
       id: 0xd1b72768,
-      header: `The key: the bundle 0xd1b72768 (slice set 136; no name found for it). Written: the squads of the tanker (five snipers and three hive squads), the underdock (three hive and six fallen squads), the key miniboss and his posse, and the trigger pt_on_dock with its volume (the underdock squads wait for it, inferred from the names). The order is ours. Not written: the seraph turret prefab, the siva tendrils, the three enemy objectives, the key loot, the miniboss's location and action point, the teleport sequence, the triggers pt_tanker_to_foundry and pt_siva_nearby, the squad groups, the firing areas and influencer sets: nothing says what places them.`,
+      header: `The key: the bundle 0xd1b72768 (slice set 136; no name found for it). Written: the squads of the tanker (five snipers and three hive squads), the underdock (three hive and six fallen squads, together: "Join the fight" is between the two, and footage of the original shows both there), the key miniboss and his posse, and the trigger pt_on_dock with its volume (the underdock squads wait for it, inferred from the names). The order is ours. Not written: the seraph turret prefab, the siva tendrils, the three enemy objectives, the key loot, the miniboss's location and action point, the teleport sequence, the triggers pt_tanker_to_foundry and pt_siva_nearby, the squad groups, the firing areas and influencer sets: nothing says what places them.`,
       body(e) {
         e.trig("pt_on_dock");
         return sections(e, {
           tanker: [{ pw: ["sq_tanker_sniper"] }, { pw: ["sq_tanker_hive"] }],
-          underdock: [{ g: "pt_on_dock" }, { pw: ["sq_underdock_hive"] }, { pw: ["sq_underdock_fallen"] }],
+          underdock: [{ g: "pt_on_dock" }, { p: ["sq_underdock_hive"] }, { pw: ["sq_underdock_fallen"] }], // footage: the yard is over with the Fallen; a party looked for the Hive for minutes
           miniboss: [{ pw: ["sq_key_boss_posse"] }, { pw: ["sq_key_miniboss"] }],
         });
       },
@@ -183,9 +183,16 @@ def arm_locks():
     {
       bundle: CLUES,
       id: 0x6387377f,
-      header: `The clues: the bundle 0x6387377f (slice set 136; no name found for it). Written: the nine hive squads of the containers (the array sq_dock_hive), placed together (ours). Not written: the nine container doors and their action points, the explosion sequence, the ghost scan, axe and lock objects, the two clue loot rows, the clues objective, the squad group, the firing areas and influencer sets: nothing says what places them.`,
+      // in `after`: a position order in a body would switch the squad arming off for the whole world (build.mjs)
+      after: `def open_containers():
+    seq_explosion.start()
+    for d in d_container_door:
+        d.set_device_position(1)`,
+      header: `The clues: the bundle 0x6387377f (slice set 136; no name found for it). Written: the nine hive squads of the containers (the array sq_dock_hive), placed together (ours), the nine container doors and the explosion sequence: footage of the original shows a container burst, the Hive run out of it and other containers open during the fight. Opening all nine at once is ours: nothing says which opens when. Not written: the doors' action points, the ghost scan, axe and lock objects, the two clue loot rows, the clues objective, the squad group, the firing areas and influencer sets: nothing says what places them.`,
       body(e) {
-        return sections(e, { clues: [{ pw: ["sq_dock_hive"] }] });
+        e.decl("device", "d_container_door");
+        e.decl("sequence", "seq_explosion");
+        return sections(e, { clues: [{ p: ["sq_dock_hive"] }, { x: ["open_containers()"] }, { w: ["sq_dock_hive"] }] });
       },
     },
     {

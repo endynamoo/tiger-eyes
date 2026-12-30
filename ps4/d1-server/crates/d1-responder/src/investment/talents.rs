@@ -70,7 +70,7 @@ pub(crate) fn grid_state(e: &[u8], g: &GridDef) -> GridState {
 }
 
 /// Charge `costs` (item content indices) from the snapshot; refuse without changing anything if short.
-fn charge(s: &mut Snapshot, costs: &[(u16, u32)]) -> Result<(), Refusal> {
+pub(super) fn charge(s: &mut Snapshot, costs: &[(u16, u32)]) -> Result<(), Refusal> {
     let mut total = std::collections::BTreeMap::new();
     for &(c, n) in costs {
         let t: &mut u32 = total.entry(c).or_default();
@@ -174,11 +174,14 @@ fn activate_with(s: &mut Snapshot, item: u64, node: i8, content: &dyn GridLoader
             .and_then(|row| crate::perks::step_cost(content, row, n.index.into(), step.into(), variant))
             .map_err(|e| Refusal::new(Status::NotAvailable, format!("refused: the cost of node {} of grid {} cannot be read from content: {e:#}", n.index, t.grid.hash)))?
     };
+    let index = s.content_of(item).unwrap_or(0);
+    super::trials::may_buy(s, item, index)?;
     charge(s, &costs)?;
     let mut e = t.element;
     let byte = if n.is_random { n.state_byte(step_of(&g, n.index)) } else { state.saturating_add(1) };
     e[at] = byte;
     ascend(&mut e, t.def, t.grid, content);
+    super::trials::bought(index, n.index, &mut e);
     s.set_element(item, e);
     Ok(format!("node {} of grid {} -> state {byte} (cost {costs:?})", n.index, t.grid.hash))
 }

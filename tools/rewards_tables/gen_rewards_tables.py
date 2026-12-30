@@ -48,6 +48,8 @@ STACK_BUCKETS = {
     2689798304, 2689798308, 2689798309, 2689798310, 2689798311,  # Legendary Marks, Glimmer, Marks, Silver
 }
 ITEM_TYPE_ENGRAM = 8
+# Held items outside those buckets that a service writes on: the Trials Passage, whose perks are bought on it.
+HELD_ITEMS = {491180618}
 # Armour stats an instance rolls: STAT_INTELLECT, STAT_DISCIPLINE, STAT_STRENGTH.
 ROLLED_STATS = (144602215, 1735777505, 4244567218)
 QUEST_BUCKET = 1801258597
@@ -81,7 +83,7 @@ def items_table(m):
     for v in m['DestinyInventoryItemDefinition'].values():
         bucket = v.get('bucketTypeHash', 0)
         engram = v.get('itemType') == ITEM_TYPE_ENGRAM
-        if not (bucket in GEAR_BUCKETS or bucket in STACK_BUCKETS or engram):
+        if not (bucket in GEAR_BUCKETS or bucket in STACK_BUCKETS or engram or v['itemHash'] in HELD_ITEMS):
             continue
         prim = v.get('primaryBaseStatHash', 0) or 0
         stat = (v.get('stats') or {}).get(str(prim)) or {}
@@ -99,6 +101,33 @@ def items_table(m):
             int(bool(v.get('instanced'))), int(bool(v.get('equippable'))), v.get('talentGridHash', 0) or 0,
             v.get('maxStackSize', 1), prim, stat.get('minimum', 0), stat.get('maximum', 0), joined(rolls), level,
         ))
+    rows.sort()
+    return rows
+
+
+# DestinyRewardSourceDefinition: the two sources every random Common, Uncommon and Rare drop names ("Strike", "Crucible").
+STRIKE, CRUCIBLE = 3602080346, 1111209135
+
+
+def drop_bands_table(m):
+    """From which character level Strike and Crucible drop each Common, Uncommon and Rare weapon and piece of armour, and
+    with what Attack or Defense: the rows of the item's own `sources` that name one of the two, as
+    `requiredLevel:min:max:strike` (strike 1: the row names Strike). Of two rows of one level the later item level counts."""
+    rows = []
+    for v in m['DestinyInventoryItemDefinition'].values():
+        if v.get('tierType') not in (2, 3, 4) or v.get('bucketTypeHash') not in WEAPON_BUCKETS | ARMOR_BUCKETS \
+                or not v.get('instanced') or not v.get('equippable') or v.get('itemType') == ITEM_TYPE_ENGRAM:
+            continue
+        bands = {}
+        for s in v.get('sources') or []:
+            names = set(s.get('sourceHashes') or [])
+            if names & {STRIKE, CRUCIBLE}:
+                stat = (s.get('computedStats') or {}).get(str(v.get('primaryBaseStatHash', 0) or 0)) or {}
+                key = (s.get('minLevelRequired', 0), int(STRIKE in names))
+                band = (s.get('level', 0), stat.get('minimum', 0), stat.get('maximum', 0))
+                bands[key] = max(bands.get(key, band), band)
+        if bands:
+            rows.append((v['itemHash'], joined(f'{need}:{lo}:{hi}:{strike}' for (need, strike), (_, lo, hi) in sorted(bands.items()))))
     rows.sort()
     return rows
 
@@ -362,6 +391,8 @@ def main():
     items = items_table(m)
     write(a.out, 'items.tsv', [src, gen, 'hash\ttier\tbucket\titemType\tclassType\tinstanced\tequippable'
                                '\ttalentGrid\tmaxStack\tprimaryStat\tprimaryMin\tprimaryMax\trolledStats (hash:min:max)\trequiredLevel'], items)
+    write(a.out, 'drop_bands.tsv', [src, gen, 'hash\tbands (requiredLevel:primaryMin:primaryMax:strike), the levels Strike or Crucible drop it at'],
+          drop_bands_table(m))
     write(a.out, 'progressions.tsv', [src, gen, 'hash\tscope\trepeatLastStep\tstepCosts'], progressions_table(m))
     wanted = {r[7] for r in items if r[7]}
     write(a.out, 'talent_grids.tsv', [src, gen, 'grid\tprogression\tmaxGridLevel\tnodes (index:row:column:'

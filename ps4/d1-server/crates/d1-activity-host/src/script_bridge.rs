@@ -185,6 +185,9 @@ pub enum HostMsg {
         /// `D1_AH_SCRIPTS_START_PHASE` (lab): start at this phase ordinal; omitted by default.
         #[serde(skip_serializing_if = "Option::is_none")]
         phase_index: Option<u32>,
+        /// Where the scripts' random numbers start; without it every run draws the same ones.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
     },
     Start,
     Tick { now: u64 },
@@ -321,8 +324,8 @@ pub type IncidentQueue = Arc<Mutex<VecDeque<(Vec<u8>, Option<[u8; 8]>)>>>;
 /// The udt 6 squad and player-monitor counts a public instance's connection reported, waiting for
 /// the mission bridge its join named (`D1_AH_SCRIPTS_PUBLIC_SENSE`).
 pub type SenseQueue = Arc<Mutex<VecDeque<SenseParcel>>>;
-/// One udt 6 update's squad and monitor counts, squad states and squad tallies.
-pub type SenseParcel = (Vec<crate::sense::SquadCount>, Vec<SquadSense>, Vec<crate::sense::SquadTally>);
+/// One udt 6 update's squad and monitor counts, squad states, squad tallies and row states.
+pub type SenseParcel = (Vec<crate::sense::SquadCount>, Vec<SquadSense>, Vec<crate::sense::SquadTally>, Vec<crate::sense::RowStateSense>);
 
 /// Players a public instance saw ready (`D1_AH_SCRIPTS_READY_ON_SENSE`), waiting for one mission
 /// bridge: the player key and the id of the public instance that saw it.
@@ -434,7 +437,8 @@ pub fn public_incidents_knob() -> bool {
 /// `D1_AH_SCRIPTS_PUBLIC_SENSE=1` (default off): the squad and player-monitor counts a public
 /// instance's connection reports go to the mission bridge its join named. The client senses a row
 /// on the connection whose list holds it, so a mission's rows served from a public region (the
-/// Vault of Glass plates in 224) are counted there, where no script runs.
+/// Vault of Glass plates in 224) are counted there, where no script runs. The reports of the mission's objects, zones,
+/// effects and scans go the same way, from the member whose game runs the area.
 pub fn public_sense_knob() -> bool {
     std::env::var("D1_AH_SCRIPTS_PUBLIC_SENSE").is_ok_and(|v| v.trim() == "1")
 }
@@ -518,7 +522,7 @@ impl InteractionLinks {
         }
     }
 
-    /// Queue one udt 6 update's counts a public instance received for `mission_host`'s bridge;
+    /// Queue one udt 6 update's counts and row states a public instance received for `mission_host`'s bridge;
     /// false if no live bridge is registered under it.
     pub fn deliver_senses(
         &self,
@@ -526,11 +530,12 @@ impl InteractionLinks {
         counts: &[crate::sense::SquadCount],
         squads: &[SquadSense],
         tallies: &[crate::sense::SquadTally],
+        rows: &[crate::sense::RowStateSense],
     ) -> bool {
         let mut m = self.senses.lock().unwrap_or_else(|e| e.into_inner());
         match m.get(&mission_host).and_then(std::sync::Weak::upgrade) {
             Some(q) => {
-                q.lock().unwrap_or_else(|e| e.into_inner()).push_back((counts.to_vec(), squads.to_vec(), tallies.to_vec()));
+                q.lock().unwrap_or_else(|e| e.into_inner()).push_back((counts.to_vec(), squads.to_vec(), tallies.to_vec(), rows.to_vec()));
                 true
             }
             None => {
@@ -870,6 +875,12 @@ pub fn parse_sidecar_line(line: &str) -> Result<Option<SidecarMsg>, String> {
         return Ok(None);
     }
     serde_json::from_str(line).map(Some).map_err(|e| format!("{e}: {line:.200}"))
+}
+
+/// A run's own seed for its scripts, from the clock: 1 to 2^31 - 2, the range of their generator.
+fn run_seed() -> u32 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now.as_micros() % 0x7FFF_FFFE) as u32 + 1
 }
 
 /// One host message as its line (no newline).
@@ -1606,6 +1617,38 @@ pub(crate) fn pve_counts(incidents: &IncidentCatalog, image: &[u8], n: u32) -> M
     }
 }
 
+/// The subclass quests' missions (A Ranger Found, Bound by Fire, Bottle the Arc) and the phase that follows the film which
+/// gives the subclass: the last fight, as the mission's own phase rows are named (`scripts/56578/mission_marathon_*`).
+/// The Warmind (170, its heroic copies 171 and 608) gives the first Sparrow as its Ghost has linked the vehicle grid.
+const SUBCLASS_PHASES: [(u16, &str); 6] = [
+    (247, "phase_longshot_kill"),
+    (248, "phase_solarforge_kill"),
+    (249, "unleash_arc_03_phase"),
+    (170, "cosmo_m2_phase01_dry_sea"),
+    (171, "cosmo_m2_phase01_dry_sea"),
+    (608, "cosmo_m2_phase01_dry_sea"),
+];
+
+/// Lost to Light's secret, Taniks' Ketch: its heroic activities, and in its phase bundle (0xff0bf112) the hidden door and the
+/// objective "clear the Ketch". Several guides of 2015: only the heroic mission opens it, not to a party that wiped on the
+/// way, and everybody gets the Black Spindle (`rewards/mission_items.rs`, by these activities).
+const KETCH_SECRET: [u16; 3] = [239, 537, 594];
+const KETCH_DOOR: (u32, u8, i16) = (0xff0b_f112, crate::row_encoders::KIND_DEVICE, 6);
+/// The card "explore the Ketch" and its two sequences: where the door stays shut nothing points at it.
+const KETCH_CARD: std::ops::RangeInclusive<i16> = 23..=25;
+const KETCH_CLEARED: (u32, u8, i16) = (0xff0b_f112, crate::row_encoders::KIND_PLAYER_OBJECTIVE, 26);
+
+/// What the activity `hash` gives on the way is due to `players`.
+fn give_midway(rewards: &Mutex<dyn ActivityRewards + Send>, players: &[CharacterRef], hash: u32) {
+    if let Ok(mut rewards) = rewards.lock() {
+        for c in players {
+            if let Err(e) = rewards.subclass_earned(c, hash) {
+                tracing::warn!("mission item for {c:?}: {e}");
+            }
+        }
+    }
+}
+
 /// F49: the loot cache opened: each of `players` gets their class's special weapon and a chest's Glimmer (three recordings of the
 /// original show 48, 51 and 51 with the weapon; how it is rolled is not known, so it is what a chest pays). The callers (a
 /// script run here, a step-driven instance in `state.rs`) hold it to once a run.
@@ -1648,6 +1691,15 @@ pub(crate) fn pay_stacks(rewards: &Mutex<dyn ActivityRewards + Send>, who: &Char
     if let Ok(mut rewards) = rewards.lock() {
         if let Err(e) = rewards.gathered(who, stacks) {
             tracing::warn!("gathered stacks for {who:?}: {e}");
+        }
+    }
+}
+
+/// The Prison's large chest, opened in `activity` (`D1_AH_GATHER_REWARDS`).
+pub(crate) fn pay_prison_chest(rewards: &Mutex<dyn ActivityRewards + Send>, who: &CharacterRef, activity: u32) {
+    if let Ok(mut rewards) = rewards.lock() {
+        if let Err(e) = rewards.prison_chest(who, activity) {
+            tracing::warn!("the Prison's chest for {who:?}: {e}");
         }
     }
 }
@@ -2501,6 +2553,8 @@ struct Run {
     special_weapon_granted: bool,
     /// The enabled loot rows' materials, by (bundle, type index), as the sidecar names them (`wire.material`).
     loot_materials: BTreeMap<(u32, i16), u32>,
+    /// The party was wiped out in this run.
+    wiped: bool,
     /// `D1_AH_SCRIPTS_SCOREBOARD`: kills and deaths the client reported this run (precision kills
     /// are not counted: no client incident for them is known).
     /// Kills, deaths and orb creation reports by player key.
@@ -2815,6 +2869,13 @@ pub struct ScriptBridge {
     /// Deaths reported (2079) and not yet answered by a respawn.
     wipe_dead: u32,
     /// The players whose own connection reported the death (a leaver's goes with it).
+    /// The world's public slice sets, and who is in one (the hard wipe leaves them alone).
+    public_regions: Vec<u32>,
+    spawn_transitions: bool,
+    /// Slice set -> the spawn point the last player to head for it named: the entrance the party came in by. An area with
+    /// neither an unnamed nor a `default` set (Crota's Abyss) gets nobody back up at a restart that names none.
+    entrances: HashMap<u32, u32>,
+    in_public: std::collections::BTreeSet<Option<[u8; 8]>>,
     dead_players: std::collections::BTreeSet<[u8; 8]>,
     /// The players who left (they keep their slot in `players`; a player who joins again is back).
     left_players: std::collections::BTreeSet<[u8; 8]>,
@@ -3078,8 +3139,12 @@ fn squad_messages(bundle: u32, tally: &crate::sense::SquadTally, wire: Option<&c
             true => asked,
             false => i64::from(tally.lost.get(i).copied().unwrap_or(0)).clamp(0, asked),
         };
-        let cells: Vec<i64> = wire.cells.iter().enumerate().map(|(i, n)| lost(i, *n)).collect();
+        let mut cells: Vec<i64> = wire.cells.iter().enumerate().map(|(i, n)| lost(i, *n)).collect();
         let standing: i64 = wire.cells.iter().zip(&cells).map(|(asked, lost)| asked - lost).sum();
+        if !wire.empty {
+            // The scripts count everybody who fell, those before the area was entered again too.
+            cells.iter_mut().zip(&wire.fallen).for_each(|(n, down)| *n += down);
+        }
         out.push(HostMsg::SquadTally { bundle, type_index, tally: cells.iter().map(|n| *n as i32).collect() });
         out.push(HostMsg::SquadAlive { bundle, type_index, count: standing as i32 });
     }
@@ -3179,7 +3244,9 @@ impl ScriptBridge {
             // LAB ONLY: the assist knob, only when it is set.
             env.extend(assist_env.clone().unwrap_or_default());
             let rows = std::env::var("D1_AH_SCRIPTS_ROWS_ACTIVITIES").ok();
-            env.extend(crate::row_encoders::rows_sidecar_env(rows.as_deref(), u32::from(a.index)));
+            if !crate::row_encoders::rows_everywhere_knob() {
+                env.extend(crate::row_encoders::rows_sidecar_env(rows.as_deref(), u32::from(a.index)));
+            }
             // Internal: kill() and remove() count in every activity (named_members.mjs), where the knob itself is blanked too.
             if std::env::var("D1_AH_SCRIPTS_SQUAD_GENERATION").is_ok_and(|v| v.trim() == "1") {
                 env.push(("D1_AH_SCRIPTS_SQUAD_LEAVES".to_string(), "1".to_string()));
@@ -3276,6 +3343,10 @@ impl ScriptBridge {
             restart: None,
             wipe_armed: false,
             wipe_dead: 0,
+            public_regions: Vec::new(),
+            spawn_transitions: false,
+            entrances: HashMap::new(),
+            in_public: Default::default(),
             dead_players: Default::default(),
             left_players: Default::default(),
             wipe_pin: None,
@@ -3610,6 +3681,16 @@ impl ScriptBridge {
     }
 
     /// Lab/tests: replaces the knob (`D1_AH_HARD_WIPE`).
+    /// `D1_AH_SPAWN_TRANSITIONS`: a restart names the area's spawn point as a move does ([`crate::spawn_transitions`]).
+    pub fn set_spawn_transitions(&mut self, on: bool) {
+        self.spawn_transitions = on;
+    }
+
+    /// The served world's public slice sets: no hard wipe while a member is in one.
+    pub fn set_public_regions(&mut self, regions: &[u32]) {
+        self.public_regions = regions.to_vec();
+    }
+
     pub fn set_hard_wipe(&mut self, on: bool) {
         self.hard_wipe = on;
         self.encoders.set_hard_wipe(on);
@@ -4324,7 +4405,15 @@ impl ScriptBridge {
                             self.relist_phase_slice(region);
                         }
                     }
+                    if let Some((set, name)) = target_of(struct_image) {
+                        self.entrances.insert(set, name);
+                    }
                     if let Some(Some(set)) = crate::shared_scripts::current_set(struct_image) {
+                        self.in_public.remove(&None);
+                        self.in_public.remove(&self.reporter);
+                        if self.public_regions.contains(&set) {
+                            self.in_public.insert(self.reporter);
+                        }
                         self.resend_on_arrival(set);
                     }
                 }
@@ -4375,6 +4464,7 @@ impl ScriptBridge {
             );
             let lifetime = run.activity.lifetime;
             relist_rows(&mut self.rows, run.skip_key(), list, &[lifetime]);
+            self.keep_the_fallen_down();
         }
     }
 
@@ -4400,6 +4490,7 @@ impl ScriptBridge {
             run.list_slice = Some(region);
             let lifetime = run.activity.lifetime;
             relist_rows(&mut self.rows, run.skip_key(), list, &[lifetime]);
+            self.keep_the_fallen_down();
         }
     }
 
@@ -4490,6 +4581,7 @@ impl ScriptBridge {
         run.list_slice = Some(region);
         let lifetime = run.activity.lifetime;
         relist_rows(&mut self.rows, run.skip_key(), list, &[lifetime]);
+        self.keep_the_fallen_down();
         true
     }
 
@@ -4677,6 +4769,9 @@ impl ScriptBridge {
     /// `D1_AH_SCRIPTS_SQUAD_GENERATION`: the squads' own counts to the scripts. Call it before [`Self::on_sense`] with the
     /// same update: the count that one carries is of the members at their firing area.
     pub fn on_squad_tallies(&mut self, tallies: &[crate::sense::SquadTally]) {
+        for t in tallies {
+            self.encoders.note_lost(&RowKey { group: t.group, kind: crate::row_encoders::KIND_SQUAD, index: t.index }, t.generation, &t.lost);
+        }
         if !self.encoders.squad_generation() {
             return;
         }
@@ -4685,6 +4780,17 @@ impl ScriptBridge {
             let Some(run) = self.run.as_mut() else { return };
             run.reports.tallies.insert(key, t.clone());
             self.squad_report(key);
+        }
+    }
+
+    /// An area's list goes out: the squads that fell are asked for no more, or they would all stand there again (Our servers, 30 Dec:
+    /// up to 31 squads of a strike, each time somebody walked back into its last area).
+    fn keep_the_fallen_down(&mut self) {
+        for key in self.encoders.squads_down() {
+            let Some(row) = self.rows.get(&key).cloned() else { continue };
+            if let Some(row) = self.encoders.fallen(&key, &row) {
+                self.rows.set(key, row);
+            }
         }
     }
 
@@ -4954,7 +5060,9 @@ impl ScriptBridge {
         if self.encoders.for_activity(u32::from(activity_index)) {
             tracing::info!("script bridge: activity {activity_index}: objectives go out without their nav point (#805; D1_AH_OBJECTIVE_NO_NAV / _ACTIVITIES)");
         }
-        let here = self.encoders.rows_here(u32::from(activity_index));
+        let here = self.encoders.rows_hold(u32::from(activity_index));
+        self.in_public.clear();
+        self.entrances.clear();
         (self.object_states, self.hard_wipe) = (self.rows_wanted.0 && here, self.rows_wanted.1 && here);
         self.encoders.set_hard_wipe(self.hard_wipe);
         // A patrol's collect missions are its enemies' drops.
@@ -5029,6 +5137,7 @@ impl ScriptBridge {
             phase_region: None,
             pending_skip: None,
             loot_materials: Default::default(),
+            wiped: false,
             start_relisted: false,
             reports: RowReports::default(),
             full_at: None,
@@ -5324,9 +5433,10 @@ impl ScriptBridge {
             Some((_, q)) => q.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect(),
             None => return,
         };
-        for (counts, squads, tallies) in updates {
+        for (counts, squads, tallies, rows) in updates {
             self.on_squad_tallies(&tallies);
             self.on_sense(&counts, &squads);
+            self.on_row_states(&rows);
         }
     }
 
@@ -5657,6 +5767,8 @@ impl ScriptBridge {
             run.attempts += 1;
             match (self.launch)(&run.activity) {
                 Ok(mut link) => {
+                    let seed = run_seed();
+                    tracing::info!("script bridge: {}: random seed {seed}", run.activity.activity);
                     let hello = HostMsg::Hello {
                         proto: PROTO,
                         build: "56578".into(),
@@ -5665,6 +5777,7 @@ impl ScriptBridge {
                         incidents_path: self.config.incidents_path.clone(),
                         tick_hz: TICK_HZ,
                         phase_index: self.start_phase.get(&run.activity.index).copied(),
+                        seed: Some(seed),
                     };
                     match link.send(&hello) {
                         Ok(()) => {
@@ -6052,6 +6165,7 @@ impl ScriptBridge {
             return;
         }
         self.left_players.insert(player);
+        self.in_public.remove(&Some(player));
         if self.dead_players.remove(&player) {
             self.wipe_dead = self.wipe_dead.saturating_sub(1);
         }
@@ -6091,9 +6205,18 @@ impl ScriptBridge {
         if !self.run.as_ref().is_some_and(|r| r.started && !r.ended && r.halted.is_none()) {
             return;
         }
+        // Out in a public area the game gets its player up by itself, and a restart, which ends the area's public session, leaves
+        // it in the black screen (lab run of a strike's Rocketyard, 29 December 2026).
+        if !self.in_public.is_empty() {
+            tracing::info!("script bridge: a member died in a public area: no hard wipe");
+            return;
+        }
         let start = self.rows.tick(now) + WIPE_ROW_DELAY;
         tracing::info!("⭐ script bridge: every member is dead in a darkness zone: the hard wipe counts down from tick {start} (D1_AH_HARD_WIPE)");
         self.wipe = Some(Wipe { start, step: 0, held: 0 });
+        if let Some(run) = self.run.as_mut() {
+            run.wiped = true;
+        }
         (self.wipe_tries, self.wipe_first) = (1, start);
         (self.wipe_back, self.wipe_joined) = (false, false);
         self.restart_party = self.present().map(player_key_bytes).collect();
@@ -6132,7 +6255,12 @@ impl ScriptBridge {
     /// Where the party starts again: the scripts' respawn point, else the phase's area.
     fn restart_area(&self) -> Option<(u32, u32)> {
         let run = self.run.as_ref()?;
-        run.respawn_point.flatten().or(run.phase_region.map(|r| (r, crate::spawn_transitions::UNNAMED)))
+        let named = |region| {
+            let world = &run.activity.world;
+            let phase = self.phase_name_hash().and_then(|p| crate::spawn_transitions::phase(world, p));
+            phase.or_else(|| crate::spawn_transitions::area(world, region)).or_else(|| self.entrances.get(&region).copied()).filter(|_| self.spawn_transitions)
+        };
+        run.respawn_point.flatten().or(run.phase_region.map(|r| (r, named(r).unwrap_or(crate::spawn_transitions::UNNAMED))))
     }
 
     /// Move the restart to the step that is due (see [`RESTART_STEPS`]).
@@ -6243,6 +6371,8 @@ impl ScriptBridge {
                     // So is who fell in an earlier phase, squads and named members: their rows still ask for the bodies.
                     let mut unplaced = std::mem::take(&mut self.phase_placed);
                     unplaced.extend(self.lost_enemies());
+                    unplaced.extend(self.encoders.squads_down());
+                    self.encoders.forget_losses();
                     for k in unplaced {
                         self.encoders.forget(&k);
                         changed += usize::from(self.rows.reset(k));
@@ -6403,7 +6533,9 @@ impl ScriptBridge {
                 for k in groups {
                     reports.forget(&k);
                     self.encoders.forget(&k);
-                    if self.rows.reset(k) && self.routed_consoles.contains(&k) {
+                    // What a public area serves (`apply_change`): there, and in an instance opened later, the old value would stay.
+                    let routed = self.routed_consoles.contains(&k) || (self.encoders.interactable() && !self.rows.is_listed(&k));
+                    if self.rows.reset(k) && routed {
                         if let (Some(row), Some((mh, q))) = (self.rows.get(&k), self.interaction_link.as_ref()) {
                             public_row_links().route_row(*mh, Arc::as_ptr(q) as usize, k, row);
                         }
@@ -6441,6 +6573,9 @@ impl ScriptBridge {
                 };
                 if let Some(status) = self.status.as_mut() {
                     status.set_phase(index, name.as_deref());
+                }
+                if SUBCLASS_PHASES.iter().any(|(a, p)| *a == run.activity.index && Some(*p) == name.as_deref()) {
+                    give_midway(&self.config.rewards, &self.players, run.activity.hash);
                 }
                 let begins_here = index > 0
                     && run.mission_phase.is_none()
@@ -6903,6 +7038,17 @@ impl ScriptBridge {
             return;
         }
         self.sandbox_scaled(&mut c);
+        if let Some(run) = self.run.as_ref() {
+            let row = (c.item.bundle, c.item.type_id, c.item.type_index);
+            let heroic = KETCH_SECRET.contains(&run.activity.index);
+            let card = row.0 == KETCH_DOOR.0 && matches!(row.1, crate::row_encoders::KIND_PLAYER_OBJECTIVE | crate::row_encoders::KIND_SEQUENCE) && KETCH_CARD.contains(&row.2);
+            if (row == KETCH_DOOR || card) && (!heroic || run.wiped) {
+                return;
+            }
+            if row == KETCH_CLEARED && heroic && c.state.get("state").and_then(Value::as_u64) == Some(3) {
+                give_midway(&self.config.rewards, &self.players, run.activity.hash);
+            }
+        }
         if let Some(status) = self.status.as_mut() {
             status.observe_change(crate::status_file::Ref::new(c.item.bundle, c.item.type_id, c.item.type_index), &c.kind, &c.state);
         }
@@ -7604,6 +7750,13 @@ const WIPE_LIST_GAP: u32 = 5;
 /// the reset list, 3 with that list's repeat (1.8-3.2 s after the reset), 4 at 6.4-6.7 s, 0 at 7.0-7.5 s.
 pub const RESTART_STEPS: [(u32, u8); 5] = [(0, 1), (2, 2), (20, 3), (67, 4), (73, 0)];
 
+/// The slice set a player heads for and the spawn point its game names there (udt 21 `+0x158`), if it names one.
+fn target_of(image: &[u8]) -> Option<(u32, u32)> {
+    let u = |o: usize| image.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let (set, name) = (u(0x158)? & 0x3FF, u(0x15C)?);
+    (set != 0x3FF && name != 0 && name != crate::spawn_transitions::UNNAMED).then_some((set, name))
+}
+
 /// A wipe's world restart as the membership carries it. The client throws away every row list whose generation is not
 /// this epoch, so a reset list without it leaves the old world standing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8013,7 +8166,7 @@ pub(crate) mod tests {
         );
         let hello = host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), activity: "cine_reveal".into(),
-            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None,
+            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None, seed: None,
         });
         assert_eq!(hello, r#"{"type":"hello","proto":1,"build":"56578","activity":"cine_reveal","incidents_path":"i.tsv","tick_hz":10}"#);
     }
@@ -8034,7 +8187,7 @@ pub(crate) mod tests {
     fn start_phase_hello_json_and_region() {
         let hello = |p| host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), activity: "a".into(),
-            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p,
+            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p, seed: None,
         });
         assert_eq!(hello(None), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10}"#);
         assert_eq!(hello(Some(5)), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10,"phase_index":5}"#);
@@ -8060,6 +8213,14 @@ pub(crate) mod tests {
         assert!(b.config.start_phase_regions(&HashMap::from([(164, 1)])).is_empty());
         assert_eq!(b.config.start_phase_regions(&HashMap::from([(165, 1)])), vec![(165, Some(26))]);
         assert_eq!(b.config.start_phase_regions(&HashMap::from([(165, 9)])), vec![(165, None)]);
+    }
+
+    #[test]
+    fn each_run_has_its_own_seed() {
+        let first = run_seed();
+        std::thread::sleep(Duration::from_millis(2));
+        assert_ne!(first, run_seed());
+        assert!((1..0x7FFF_FFFF).contains(&first));
     }
 
     #[test]
@@ -8438,6 +8599,12 @@ pub(crate) mod tests {
             let mut s = self.0.lock().unwrap();
             let at = s.frames.len();
             s.lifecycle.push(("ended", hash, at));
+            Ok(())
+        }
+        fn subclass_earned(&mut self, _: &CharacterRef, hash: u32) -> Result<(), String> {
+            let mut s = self.0.lock().unwrap();
+            let at = s.frames.len();
+            s.lifecycle.push(("subclass", hash, at));
             Ok(())
         }
         fn patrol_mission(&mut self, c: &CharacterRef, reputation: u32, glimmer: u32, xp: u32) -> Result<(), String> {
@@ -9708,7 +9875,7 @@ pub(crate) mod tests {
             assert!(full.full && full.init && full.authority.is_some());
             assert_eq!(full.entries.len(), 4, "three listed rows and the lifetime");
             assert_eq!(lifetime_of(full), Some(0), "the list's @phase until the scripts set one");
-            assert!(matches!(&s.sent[0], HostMsg::Hello { activity, tick_hz: 10, .. } if activity == "cine_reveal"));
+            assert!(matches!(&s.sent[0], HostMsg::Hello { activity, tick_hz: 10, seed: Some(1..), .. } if activity == "cine_reveal"));
         }
         run_for(&mut b, &mut t, 0.5, &mut wire);
         {
@@ -10046,6 +10213,47 @@ pub(crate) mod tests {
                 assert_eq!(b.run.as_ref().unwrap().list_slice, Some(56), "knob off: no relist");
                 assert!(!b.rows.is_listed(&key), "still held back");
             }
+        }
+    }
+
+    /// Our servers, 30 Dec (Northern Tides): each walk back into an area had its dead squads stand there again.
+    #[test]
+    fn who_fell_stays_down_when_the_area_is_entered_again() {
+        for rows_activity in [false, true] {
+            let (mut b, t) = mission_host_bridge();
+            b.set_relist_private_slices(true);
+            if rows_activity {
+                b.encoders.set_squad_generation(true);
+            } else {
+                b.encoders.set_squads_leave();
+            }
+            let squad = |index, state| change("squad", index, 1, state);
+            let placed = |n: [i64; 2], wave| serde_json::json!({"wave": wave, "bodies": n[0] + n[1], "roster": n, "placedAt": 10});
+            b.apply(SidecarMsg::Rows { changes: vec![squad(9, placed([2, 1], 0)), squad(11, placed([2, 1], 0))] }, t);
+            let key = |b: &ScriptBridge, index| *b.rows.rows().find(|(k, _)| k.kind == 1 && k.index == index).unwrap().0;
+            let (down, hurt) = (key(&b, 9), key(&b, 11));
+            // (its generation, what becomes of who stands, the bodies of its two cells)
+            let row = |b: &ScriptBridge, k: &RowKey| {
+                let (_, i) = b.rows.get(k).unwrap().a.clone().unwrap();
+                (le(&i, 0x44), i[0x30], i[0x32])
+            };
+            assert_eq!((row(&b, &down), row(&b, &hurt)), ((1, 2, 1), (1, 2, 1)));
+            let report = |b: &mut ScriptBridge, k: &RowKey, lost: Vec<i32>| {
+                let generation = row(b, k).0;
+                b.on_squad_tallies(&[crate::sense::SquadTally { group: k.group, index: k.index, generation, at_area: 0, engaged: false, lost, drop: (0, false) }]);
+            };
+            report(&mut b, &down, vec![2, 1]);
+            report(&mut b, &hurt, vec![2, 0]);
+            assert_eq!(row(&b, &down), (1, 2, 1), "nothing changes while nobody leaves");
+            b.on_client_message(&slice(104), 165, HOST, t);
+            assert_eq!(b.run.as_ref().unwrap().list_slice, Some(104));
+            assert_eq!(row(&b, &down), (2, 0, 0), "nobody is asked for any more");
+            assert_eq!(row(&b, &hurt), (1, 2, 1), "one still stands: the row stays");
+            // Two more in the same wave are two more, and a new wave is everybody.
+            b.apply(SidecarMsg::Rows { changes: vec![squad(9, placed([4, 1], 0))] }, t);
+            assert_eq!(row(&b, &down), (3, 2, 0));
+            b.apply(SidecarMsg::Rows { changes: vec![squad(9, placed([2, 1], 1))] }, t);
+            assert_eq!((row(&b, &down).1, row(&b, &down).2), (2, 1));
         }
     }
 
@@ -12769,14 +12977,42 @@ pub(crate) mod tests {
         shared.lock().unwrap().sent.clear();
         // The same synthetic values as squad_counts_go_to_the_sidecar_by_bundle.
         let counts = [crate::sense::SquadCount { group: 0x9243_DFFB, kind: 1, index: 17, live: 0 }];
-        assert!(interaction_links().deliver_senses(MISSION, &counts, &[], &[]));
+        assert!(interaction_links().deliver_senses(MISSION, &counts, &[], &[], &[]));
         run_for(&mut b, &mut t, 0.5, &mut Vec::new());
         assert!(
             shared.lock().unwrap().sent.contains(&HostMsg::SquadAlive { bundle: 0x9243_DFFB, type_index: 17, count: 0 }),
             "the count reached the scripts"
         );
         drop(b);
-        assert!(!interaction_links().deliver_senses(MISSION, &counts, &[], &[]), "a stopped bridge is gone from the link");
+        assert!(!interaction_links().deliver_senses(MISSION, &counts, &[], &[], &[]), "a stopped bridge is gone from the link");
+    }
+
+    /// What a game says of the mission's own object in a public area (it stands, it is gone) reaches the scripts too.
+    #[test]
+    fn a_public_areas_word_on_the_missions_object_reaches_the_scripts() {
+        const MISSION: u64 = 0xD1A0_0000_0000_7EB8; // synthetic id
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut b = bridge(&shared, false);
+        b.set_public_sense(true);
+        b.set_object_states(true);
+        let mut t = Instant::now();
+        b.on_client_message(&join(1), 165, MISSION, t);
+        run_for(&mut b, &mut t, 1.0, &mut Vec::new());
+        b.apply(placement_and_filter(), t);
+        let group = b.run.as_ref().expect("run").activity.group_of(PLACED);
+        let mut said = |incarnation: u32, stands: u8| {
+            shared.lock().unwrap().sent.clear();
+            let image = [&incarnation.to_le_bytes()[..], &[stands, 0, 0, 0]].concat();
+            let rows = [crate::sense::RowStateSense { group, kind: 4, index: 52, image }];
+            assert!(interaction_links().deliver_senses(MISSION, &[], &[], &[], &rows));
+            run_for(&mut b, &mut t, 0.5, &mut Vec::new());
+            let sent = shared.lock().unwrap().sent.clone();
+            sent.into_iter().filter(|m| matches!(m, HostMsg::ObjectAlive { .. })).collect::<Vec<_>>()
+        };
+        let alive = |alive| vec![HostMsg::ObjectAlive { bundle: PLACED, type_index: 52, alive }];
+        assert!(said(0, 0).is_empty(), "not made yet");
+        assert_eq!(said(1, 1), alive(true));
+        assert_eq!(said(1, 0), alive(false));
     }
 
     /// Knob off: the bridge registers no sense queue.
@@ -12789,7 +13025,7 @@ pub(crate) mod tests {
         let t = Instant::now();
         b.on_client_message(&join(1), 165, MISSION, t);
         let counts = [crate::sense::SquadCount { group: 0x9243_DFFB, kind: 1, index: 17, live: 0 }];
-        assert!(!interaction_links().deliver_senses(MISSION, &counts, &[], &[]));
+        assert!(!interaction_links().deliver_senses(MISSION, &counts, &[], &[], &[]));
     }
 
     // ── D1_AH_SCRIPTS_READY_ON_SENSE: ready on the client's second, changed sense of its player row ──
@@ -13146,6 +13382,26 @@ pub(crate) mod tests {
         assert!(p.take_routed_delta().is_empty(), "nothing more is due");
     }
 
+    /// A row a wipe clears goes back to the default in the public area that serves it, and in an instance opened later.
+    #[test]
+    fn a_row_a_wipe_clears_does_not_stay_in_the_public_area() {
+        const MISSION: u64 = 0xD1A0_0000_0000_7F08;
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (mut b, t) = routing_bridge(&shared, MISSION, true);
+        let group = b.run.as_ref().expect("run").activity.group_of(PLACED);
+        let (mut p, _) = routed_public(MISSION, group, true);
+        let mut prop = placement_change();
+        prop.item.type_index = 51;
+        prop.state = serde_json::json!({"incarnation": 1, "present": true});
+        let item = prop.item;
+        b.apply(SidecarMsg::Rows { changes: vec![prop] }, t);
+        assert!(entry(&p.take_routed_delta(), group, 4, 51).a_value.is_some());
+        b.apply(SidecarMsg::RowsCleared { items: vec![item] }, t);
+        assert!(entry(&p.take_routed_delta(), group, 4, 51).a_value.is_none(), "back to the default");
+        let (_, seen) = routed_public(MISSION, group, true);
+        assert!(entry(&seen.lock().unwrap()[0], group, 4, 51).a_value.is_none(), "and so in a new instance");
+    }
+
     #[test]
     fn the_mission_flags_are_mirrored_into_the_public_player_row() {
         const MISSION: u64 = 0xD1A0_0000_0000_7F03;
@@ -13451,6 +13707,40 @@ pub(crate) mod tests {
         lit.b.apply(SidecarMsg::HardWipeArmed { armed: false }, lit.t);
         lit.b.on_client_message(&incident(2079, None), 165, HOST, lit.t);
         assert_eq!(lit.b.wipe, None);
+    }
+
+    /// A death in a public area starts none, by a report or by the scripts; back in the mission's own area one does.
+    #[test]
+    fn nobody_in_a_public_area_is_wiped() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut rig = WipeRig::new(&shared, true);
+        rig.b.set_public_regions(&[56]);
+        rig.b.in_public.insert(None);
+        rig.b.on_client_message(&incident(2079, None), 165, HOST, rig.t);
+        rig.b.apply(SidecarMsg::AllDead { dead: true }, rig.t);
+        assert_eq!(rig.b.wipe, None);
+        rig.b.on_client_message(&incident(3615, None), 165, HOST, rig.t);
+        rig.b.on_client_message(&slice(25), 165, HOST, rig.t);
+        rig.b.on_client_message(&incident(2079, None), 165, HOST, rig.t);
+        assert!(rig.b.wipe.is_some());
+        rig.b.on_client_message(&slice(56), 165, HOST, rig.t);
+        assert!(!rig.b.in_public.is_empty());
+    }
+
+    /// A restart names the spawn point the party's area was entered by; without the setting, or where none was named, none.
+    #[test]
+    fn a_restart_names_the_entrance() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut rig = WipeRig::new(&shared, true);
+        let region = rig.b.run.as_ref().and_then(|r| r.phase_region).unwrap_or(25);
+        rig.b.run.as_mut().unwrap().phase_region = Some(region);
+        let ClientMessage::ClientAuthoritativeDataUpdate { mut struct_image } = slice(25) else { unreachable!() };
+        struct_image[0x158..0x15C].copy_from_slice(&region.to_le_bytes());
+        struct_image[0x15C..0x160].copy_from_slice(&0x3b7e_f6f6u32.to_le_bytes());
+        rig.b.on_client_message(&ClientMessage::ClientAuthoritativeDataUpdate { struct_image }, 165, HOST, rig.t);
+        assert_eq!(rig.b.restart_area(), Some((region, crate::spawn_transitions::UNNAMED)));
+        rig.b.set_spawn_transitions(true);
+        assert_eq!(rig.b.restart_area(), Some((region, 0x3b7e_f6f6)));
     }
 
     /// The scripts' own `all_dead` starts it too (when the client's reports did not).
@@ -14249,6 +14539,66 @@ pub(crate) mod tests {
         assert_eq!(v["assist_count"], 1);
         assert_eq!(v["assists"], serde_json::json!([line]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A subclass quest's mission says so when its last fight begins, right after the film; no other phase and no other
+    /// activity's does.
+    #[test]
+    fn a_subclass_quest_earns_the_subclass_after_its_film() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut b = bridge_delayed(&shared, false, false, profile_reveal(true), Duration::ZERO);
+        let mut t0 = Instant::now();
+        b.on_client_message(&join(7), 165, HOST, t0);
+        run_for(&mut b, &mut t0, 0.2, &mut Vec::new());
+        let hash = b.run.as_ref().unwrap().activity.hash;
+        let earned = |shared: &Arc<Mutex<Shared>>| shared.lock().unwrap().lifecycle.iter().filter(|l| l.0 == "subclass").map(|l| l.1).collect::<Vec<_>>();
+        b.apply(phase(2, "phase_longshot_kill"), t0);
+        assert!(earned(&shared).is_empty(), "the phase of a mission that is no subclass quest");
+        b.run.as_mut().unwrap().activity.index = 247;
+        b.apply(phase(1, "phase_longshot_cinematic"), t0);
+        assert!(earned(&shared).is_empty(), "the film is still to come");
+        b.apply(phase(2, "phase_longshot_kill"), t0);
+        assert_eq!(earned(&shared), [hash]);
+        let warmind = include_str!("../../../../scripts/56578/act_cosmo_m2_dome_c/es/act_cosmo_m2_dome_c/act_cosmo_m2_dome_c.es");
+        let scripts = [
+            include_str!("../../../../scripts/56578/mission_marathon_hunter/es/mission_marathon_hunter/mission_marathon_hunter.es"),
+            include_str!("../../../../scripts/56578/mission_marathon_titan/es/mission_marathon_titan/mission_marathon_titan.es"),
+            include_str!("../../../../scripts/56578/mission_marathon_warlock/es/mission_marathon_warlock/mission_marathon_warlock.es"),
+            warmind,
+            warmind,
+            warmind,
+        ];
+        for ((activity, phase), script) in SUBCLASS_PHASES.iter().zip(scripts) {
+            assert!(script.contains(&format!("@phase(\"{phase}\"")), "{activity}: its script has no {phase}");
+        }
+    }
+
+    /// Lost to Light's hidden door opens in the heroic mission only and not after a wipe; the cleared Ketch earns the rifle.
+    #[test]
+    fn the_ketch_opens_to_a_heroic_party_without_a_wipe() {
+        let row = |(bundle, type_id, type_index): (u32, u8, i16)| ItemRef { bundle, type_id, type_index };
+        for (activity, wiped, opens, pays) in [(239, false, true, 1), (594, false, true, 1), (239, true, false, 1), (238, false, false, 0)] {
+            let shared = Arc::new(Mutex::new(Shared::default()));
+            let mut b = bridge_delayed(&shared, false, false, profile_reveal(true), Duration::ZERO);
+            let mut t0 = Instant::now();
+            b.on_client_message(&join(7), 165, HOST, t0);
+            run_for(&mut b, &mut t0, 0.2, &mut Vec::new());
+            b.encoders.device_rows = true;
+            let run = b.run.as_mut().unwrap();
+            (run.activity.index, run.wiped) = (activity, wiped);
+            let group = run.activity.group_of(KETCH_DOOR.0);
+            let mut change = |item, kind: &str, state| b.apply_change(ItemChange { item, kind: kind.into(), state, initial: false, wire: None }, t0);
+            change(row(KETCH_DOOR), "device", serde_json::json!({"position": 1.0, "revision": 1}));
+            change(ItemRef { type_id: KETCH_CLEARED.1, type_index: *KETCH_CARD.start(), ..row(KETCH_CLEARED) }, "playerObjective", serde_json::json!({"state": 2}));
+            change(row(KETCH_CLEARED), "playerObjective", serde_json::json!({"state": 2}));
+            change(row(KETCH_CLEARED), "playerObjective", serde_json::json!({"state": 3}));
+            let key = RowKey { group, kind: KETCH_DOOR.1, index: KETCH_DOOR.2 };
+            assert_eq!(b.rows.get(&key).is_some_and(|r| r.a.is_some()), opens, "{activity}, wiped {wiped}: the door");
+            let card = RowKey { group, kind: KETCH_CLEARED.1, index: *KETCH_CARD.start() };
+            assert_eq!(b.rows.get(&card).is_some_and(|r| r.a.is_some()), opens, "{activity}, wiped {wiped}: the card");
+            let paid = shared.lock().unwrap().lifecycle.iter().filter(|l| l.0 == "subclass").count();
+            assert_eq!(paid, pays, "{activity}: the rifle");
+        }
     }
 
     #[test]

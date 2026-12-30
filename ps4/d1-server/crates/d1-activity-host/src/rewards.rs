@@ -208,6 +208,11 @@ pub trait ActivityRewards {
     fn tutorial_special_weapon(&mut self, _character: &CharacterRef) -> Result<(), String> {
         Ok(())
     }
+    /// The character's subclass quest mission is past the film that gives the subclass, its last fight still ahead. The
+    /// default does nothing.
+    fn subclass_earned(&mut self, _character: &CharacterRef, _activity_hash: u32) -> Result<(), String> {
+        Ok(())
+    }
     /// `count` enemies the character killed (one udt 18 chain from its own client, PvE only): the
     /// store pays `D1_KILL_XP` for each. `of`: what the report says of them ([`crate::state::kill_facts`]). The default does nothing.
     fn enemy_killed(&mut self, _character: &CharacterRef, _count: u32, _of: &[u32]) -> Result<(), String> {
@@ -225,6 +230,10 @@ pub trait ActivityRewards {
     }
     /// A public event the character took part in ended at `tier`; `material`: its planet's. The default does nothing.
     fn public_event(&mut self, _character: &CharacterRef, _tier: EventTier, _material: Option<u32>) -> Result<(), String> {
+        Ok(())
+    }
+    /// The character opened the large chest of the Prison of Elders, in the activity of this hash. The default does nothing.
+    fn prison_chest(&mut self, _character: &CharacterRef, _activity: u32) -> Result<(), String> {
         Ok(())
     }
     /// `(item, count)` stacks from a chest or a node the character opened. The default does nothing.

@@ -63,6 +63,10 @@ pub fn item_hash(index: u16) -> Option<u32> {
 pub fn item_index(hash: u32) -> Option<u16> {
     indices().by_hash.get(&hash).copied()
 }
+/// The level the item's own definition asks for to wear it; 0 = it states none.
+pub fn level_to_wear(index: u16) -> u32 {
+    item_hash(index).and_then(|h| crate::rewards::tables::tables().items.get(&h)).map_or(0, |d| d.required_level)
+}
 /// Whether the item is an engram. One for a weapon lies in that weapon's bucket, but it is no weapon: it is never
 /// equipped and opens no slot.
 pub fn is_engram(index: u16) -> bool {
@@ -352,14 +356,10 @@ fn starter_level_value(v: Option<&str>) -> Option<i32> {
 /// The buckets whose items are a Guardian's gear: weapons, armour, Ghost and artifact.
 pub(crate) const STARTER_GEAR_BUCKETS: [u8; 10] = [0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x24];
 
-/// The Light of a dropped or bought item (`D1_DROP_LIGHT`). For a Guardian below level 40: held to the item's
-/// own primary band; gear with no band and no Light takes the Guardian's gear Light (at least 1),
-/// when known, instead of the item template's level 40. Level 40 and up: a known `light` is unchanged, an unknown
-/// one (0, as a vendor sells) is the least the item can have.
+/// The Light of a dropped or bought item (`D1_DROP_LIGHT`), held to the item's own primary band. Below level 40
+/// gear with no band and no Light takes the Guardian's gear Light (at least 1), when known, instead of the item
+/// template's level 40. An unknown Light (0, as a vendor sells) is the least the item can have.
 pub fn band_drop_light(content: u16, light: u32, character_level: u32, gear_light: impl FnOnce() -> Option<u32>) -> u32 {
-    if character_level >= 40 && light != 0 {
-        return light;
-    }
     let Some(d) = item_hash(content).and_then(|h| crate::rewards::tables::tables().items.get(&h)) else { return light };
     if d.primary_max > 0 {
         light.clamp(d.primary_min.min(d.primary_max), d.primary_max)
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(band_drop_light(free, 0, 3, gear), 143);
         assert_eq!(band_drop_light(free, 0, 3, || None), 0);
         assert_eq!(band_drop_light(free, 90, 3, gear), 90);
-        assert_eq!(band_drop_light(banded, 200, 40, gear), 200);
+        assert_eq!(band_drop_light(banded, 200, 40, gear), 5, "#2159: at level 40 too");
         assert_eq!(band_drop_light(free, 0, 40, gear), 0);
         assert_eq!(band_drop_light(banded, 0, 40, gear), 5, "a vendor's item, sold without a Light");
         for level in 1..=40 {

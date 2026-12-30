@@ -161,8 +161,8 @@ function goneVerbs(bs) {
 
 // A hard wipe puts a row back through the runtime's journal, which does not know the "device" kind: it would resend the old
 // stamp (the client ignores a lower one) or drop the row, and leave the script's position. So each device row the journal hands
-// the reset is given what to go back to: the position before the phase (at the host's start, for a restarted encounter's row;
-// 0, the default, where none was sent) one stamp past the newest. What the reset then sends, the script's state takes.
+// the reset is given what to go back to: the position before the phase (a restarted encounter's row too: the phase that opened
+// the door does not run again; 0, the default, where none was sent) one stamp past the newest. What the reset then sends, the script's state takes.
 export function bindDeviceReset(runtime) {
   const { context, journal } = runtime;
   const rows = journal.rows.bind(journal);
@@ -171,15 +171,15 @@ export function bindDeviceReset(runtime) {
       if (row.kind !== "device" || row.current === row.origin) return row;
       const revision = Math.max(row.before?.state.revision ?? 0, row.current.state.revision) + 1;
       const back = (was) => ({ item: row.item, kind: "device", state: { position: was?.state.position ?? 0, revision } });
-      return { ...row, before: back(row.before), origin: back(row.origin) };
+      return { ...row, before: back(row.before), origin: back(row.before) };
     });
   const restored = journal.noteRestored.bind(journal);
   journal.noteRestored = (change) => {
     if (change.kind === "device") {
       const { bundle, typeId, typeIndex } = change.item;
       const state = context.objectStates.get(`${bundle}:${typeId}:${typeIndex}`);
-      state.devicePosition = change.state.position;
-      state.deviceRevision = change.state.revision;
+      // none where only the door table (door_opens.mjs) moved it
+      if (state) [state.devicePosition, state.deviceRevision] = [change.state.position, change.state.revision];
     }
     return restored(change);
   };
@@ -346,6 +346,13 @@ export function installNatives56578(bs, log) {
         return true;
       }
     );
+    // stop() of a cinematic row: idle again, as at the client's own report of its end (BullShcript's stop() knows sequences and
+    // timers only). For an in-world scene whose last shot repeats, which has no end of its own.
+    bs.nativeRegistry.rowVerb((self) => self.types !== undefined && self.row?.typeId === self.types.Cinematic, (self, method) => {
+      if (method !== "stop") return undefined;
+      bs.nativeRegistry.events.noteCinematicFinished(self);
+      return true;
+    });
     for (const [verb, plain] of [["cue_start", "start"], ["cue_stop", "stop"], ["cue_mask", "set_switch_mask"]]) {
       if (bs.nativeRegistry.lookup(verb)) continue;
       bs.nativeRegistry.verb(verb, (self, args) => {
@@ -464,6 +471,19 @@ export function installNatives56578(bs, log) {
         }
         waitStateByWriter.get(self.writer)?.spawnFrom?.set(bs.api.itemKey(self.row.bundle, self.row.typeIndex),
           { bundle: other.bundle, typeId: other.typeId, typeIndex: other.typeIndex });
+        return true;
+      });
+    }
+    // set_object_place(n): the object stands at the n-th of the places its row has in content, from 0 (row_encoders.rs, object state +4).
+    // Our name. Some rows list several places, and two rows may list the same ones; without it an object stands at the first. Said
+    // before create(); it stays until another is named.
+    if (!bs.nativeRegistry.lookup("set_object_place")) {
+      bs.nativeRegistry.verb("set_object_place", (self, args) => {
+        if (self.row?.typeId !== self.types.Object || !Number.isInteger(args[0]) || args[0] < 0) {
+          self.writer.note(`${self.path}:set_object_place() wants an object and a whole number from 0`);
+          return false;
+        }
+        waitStateByWriter.get(self.writer)?.objectPlaces?.set(bs.api.itemKey(self.row.bundle, self.row.typeIndex), args[0]);
         return true;
       });
     }

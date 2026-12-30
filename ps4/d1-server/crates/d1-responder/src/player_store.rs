@@ -118,6 +118,10 @@ pub struct Account {
     /// When `account_user_data` last changed (unix seconds).
     #[serde(default)]
     pub account_user_data_at: u64,
+    /// The account flags of every item its Guardians ever held ([`crate::acquired`]). Filled for a record from before
+    /// from what it holds.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub acquired: std::collections::BTreeSet<u16>,
 }
 
 /// A vendor refund record (account field [20]; vendor.rs builds the object from these).
@@ -895,6 +899,8 @@ pub struct Store {
     glimmer_paid: Option<(u16, std::time::Instant)>,
     /// Items made or changed since they last went to the client ([`Store::unsent_items`]). Never written to the file.
     unsent: std::collections::BTreeSet<u64>,
+    /// [`Account::acquired`] has flags the game was not sent yet.
+    acquired_due: bool,
     /// The player a hosted "reset my Guardian" names, and the newest reset this copy was loaded after ([`crate::player_reset`]).
     reset_player: Option<String>,
     reset_at: u64,
@@ -926,7 +932,7 @@ impl Store {
     #[allow(dead_code)] // an entry point for streams I, M, J and H; not called by the responder yet
     pub fn in_memory(id: Identity, src: &Sources) -> Store {
         Store { path: None, record: seed(src, id.account, id.character, id.profile), character: id.character,
-                curves: Curves::load(), rewards: Rewards::load(), refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), reset_player: None, reset_at: 0 }
+                curves: Curves::load(), rewards: Rewards::load(), refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false, reset_player: None, reset_at: 0 }
     }
 
     /// [`Store::open`] for a player named in `identities.json` (allocated on first sight).
@@ -984,8 +990,9 @@ impl Store {
                 .unwrap_or_else(|| seed(src, account, character, profile_soid))
         };
         let mut s = Store { path: Some(path), record, character, curves: Curves::load(), rewards: Rewards::load(),
-                            refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(),
+                            refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false,
                             reset_player, reset_at };
+        s.note_acquired();
         if !s.record.characters.contains_key(&soid_key(character)) {
             let mut extra = BTreeMap::new();
             let chr = seed_character(src, Identity { account, character, profile: profile_soid }, &mut extra);
@@ -1119,6 +1126,7 @@ impl Store {
         c.lockouts.clear();
         c.next_activity = None;
         c.attributes.remove(crate::rewards::mission_items::ATTR_GIVEN);
+        c.attributes.remove(crate::rewards::mission_items::ATTR_EARNED);
     }
 
     /// A 501 answered with no look thread (the D1_INV_BODY_501 path): mark created and save at once.
@@ -1155,6 +1163,21 @@ impl Store {
         self.save("start-over: cleared record kept as the previous copy")
     }
 
+    /// The flags of what the Guardians and the vault hold now, kept for good.
+    fn note_acquired(&mut self) {
+        let made: Vec<&Character> = self.record.characters.values().filter(|c| c.created || c.has_progress()).collect();
+        if made.is_empty() {
+            return; // the seed a new account has until its first Guardian is made
+        }
+        let a = &self.record.account;
+        let held = made.into_iter().filter_map(|c| c.summary.as_ref()).flat_map(|s| s.inventory.iter().map(|i| i.1));
+        let new = crate::acquired::flags(held.chain(a.slots.values().map(|s| s.0)));
+        if !new.is_subset(&a.acquired) {
+            self.record.account.acquired.extend(new);
+            self.acquired_due = crate::acquired::enabled();
+        }
+    }
+
     /// Persist now (with whatever was waiting for the periodic save): [`atomic_write`].
     pub fn save(&mut self, what: &str) -> anyhow::Result<()> {
         let lock = match self.path.as_deref().and_then(Path::parent) {
@@ -1166,6 +1189,7 @@ impl Store {
             drop(lock);
             return self.reload();
         }
+        self.note_acquired();
         self.record.revision += 1;
         let what = match self.dirty.len() {
             0 => what.to_string(),
@@ -1589,6 +1613,31 @@ impl Store {
         true
     }
 
+    /// `D1_PROFILE_UNLOCKS`: the character's profile carries the fixed flags only the Director reads
+    /// ([`crate::frontier::write_unlocks`]). Flags a re-encode when that changed it.
+    pub fn carry_unlocks_at_signon(&mut self, decode: impl FnOnce(&[u8]) -> anyhow::Result<Vec<u8>>) -> bool {
+        if !crate::frontier::in_profile_enabled() {
+            return false;
+        }
+        let Some(list) = fixed_unlocks(self) else { return false };
+        let object = self.chr().profile_object.clone().map(Ok).or_else(|| self.chr().profile.as_deref().map(decode));
+        let mut object = match object {
+            Some(Ok(o)) => o,
+            Some(Err(e)) => {
+                tracing::warn!("      ⛔ player store: the stored profile did not decode for the unlock flags ({e:#})");
+                return false;
+            }
+            None => return false,
+        };
+        if object.len() != layout::OBJECT_BYTES || !crate::frontier::write_unlocks(&mut object, &list) {
+            return false;
+        }
+        let c = self.chr_mut();
+        c.profile_object = Some(object);
+        c.profile_stale = true;
+        true
+    }
+
     /// D1 `D1_UNLOCK_SLOTS` (on; `0` turns it off): the game's own rule, a weapon slot opens the first time
     /// the character holds a weapon for it ([`crate::vendors::purchase::open_weapon_slot`], #776). A
     /// store saved before the pickup rule existed can hold a special or heavy weapon behind a padlock.
@@ -1874,6 +1923,19 @@ impl Store {
         let message = format!("{name} +{amount} = {total} (rank {} -> {}){suffix}", curve.level(existing), curve.level(total));
         self.touch(&message);
         message
+    }
+
+    /// The rank of every progression by its hash: the higher of the store's total and what `profile` holds (none is
+    /// rank 0). A progression without a profile index and without a total is left out: its rank is not known.
+    pub fn ranks(&self, profile: &[u8]) -> BTreeMap<u32, u32> {
+        if profile.len() < layout::OBJECT_BYTES {
+            return BTreeMap::new();
+        }
+        let held = progression::progressions(profile);
+        self.curves.0.iter().filter_map(|c| {
+            let native = c.runtime_index.map(|i| held.get(&i).map_or(0, |p| u64::from(p.0)));
+            Some((c.hash, c.level(native.max(self.chr().progress.get(&c.name).copied())?)))
+        }).collect()
     }
 
     /// Note every vendor reset since the last look (epoch minutes `now`).
@@ -2428,15 +2490,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                         Err(e) => tracing::warn!("      ⛔ D1_STORE_SEED_COMPLETED: activity {index} not completed ({e:#})"),
                     }
                 }
-                // The Director's Tower node needs the arrival cinematic's completion (165, sub 41).
-                // A player who left before its end, or whose session never ran it, had the Tower
-                // locked for good: the client does not launch the cinematic again.
-                if arrival_unrecorded(&s.chr().completions) {
-                    match seed_completion(&mut s, TOWER_ARRIVAL) {
-                        Ok(w) => tracing::warn!("      💾 the Tower is open to a Guardian past A Guardian Rises: {w}"),
-                        Err(e) => tracing::warn!("      ⛔ the Tower arrival is not recorded ({e:#}): the Tower stays locked"),
-                    }
-                }
+                record_arrival(&mut s);
                 // Reputation granted while the profile was undecoded, or a record from before the
                 // profile carried it, is folded in first; then a changed object is re-encoded.
                 // At sign-on only the served bytes exist: decode them for this (p1b/p2).
@@ -2465,6 +2519,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                 s.regrid_subclasses_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801732", p, &crate::vendor::unique_name("signon-subclass")), regrid_subclass);
                 s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots")));
                 s.apply_character_user_data_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-user-data")));
+                s.carry_unlocks_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-unlocks")));
                 if s.chr().profile_stale {
                     match reencode(&mut s) {
                         Ok(()) => tracing::warn!("      💾 the stored profile was edited since it was encoded: re-encoded"),
@@ -2501,6 +2556,17 @@ const TOWER_ARRIVAL: u16 = 165;
 /// Whether A Guardian Rises is completed and the cinematic after it is not.
 fn arrival_unrecorded<T>(completions: &BTreeMap<u16, T>) -> bool {
     completions.contains_key(&164) && !completions.contains_key(&TOWER_ARRIVAL)
+}
+
+/// The Director's Tower node needs the arrival cinematic's completion (165, sub 41). A player who left before its end, or
+/// whose session never ran it, had the Tower locked for good: the client does not launch the cinematic again.
+fn record_arrival(s: &mut Store) {
+    if arrival_unrecorded(&s.chr().completions) {
+        match seed_completion(s, TOWER_ARRIVAL) {
+            Ok(w) => tracing::warn!("      💾 the Tower is open to a Guardian past A Guardian Rises: {w}"),
+            Err(e) => tracing::warn!("      ⛔ the Tower arrival is not recorded ({e:#}): the Tower stays locked"),
+        }
+    }
 }
 
 /// `D1_STORE_SEED_COMPLETED=164[,…]`: the activity indices to seed completed (lab only).
@@ -2642,18 +2708,27 @@ fn open_other(dir: &Path, id: &Identity) -> Option<&'static Mutex<Store>> {
     };
     match Store::open(dir, id.account, id.character, id.profile, &Sources::from_env()) {
         Ok(mut s) => {
+            record_arrival(&mut s);
             // D1_LIGHT_FROM_GEAR: another player's first serve is cleared too (as global() does).
             let oracle = crate::vendor::oracle_path();
             let light = s.clear_light_override_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-light-other")));
             let slots = s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots-other")));
-            if light || slots {
+            let unlocks = s.carry_unlocks_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-unlocks-other")));
+            if light || slots || unlocks {
                 if let Err(e) = reencode(&mut s) {
                     tracing::warn!("      ⛔ player store: re-encoding '{player}' after the sign-on edits failed ({e:#}); serving the last encoding");
                 }
             }
+            let template = std::env::var_os("D1_VENDOR_ITEM_TEMPLATE").and_then(|p| std::fs::read(p).ok());
+            let matched = s.match_items_to_profile_at_signon(
+                |p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-items-profile-other")),
+                |e| crate::vendor::decode_object(&oracle, "0x80801732", e, &crate::vendor::unique_name("signon-item-in-other")),
+                |o| Ok(crate::vendor::encode(&oracle, "0x80801732", o, &crate::vendor::unique_name("signon-item-out-other"))?.0),
+                template.as_deref(),
+            );
             let raw = s.encode_raw_items(encode_item);
-            if raw > 0 {
-                let what = format!("{raw} item(s) stored raw are encoded");
+            if raw + matched > 0 {
+                let what = format!("{raw} item(s) stored raw are encoded, {matched} item(s) matched to the profile");
                 tracing::warn!("      💾 player store: '{player}': {what}");
                 if let Err(e) = s.save(&what) {
                     tracing::warn!("      ⛔ player store: {e}");
@@ -3733,8 +3808,32 @@ fn current_loadout_generation() -> u64 {
     loadout_generations().lock().ok().and_then(|g| g.get(&pk).copied()).unwrap_or(0)
 }
 
+/// Per player, the peer card and the character object last given to the client.
+fn loadouts_sent() -> &'static Mutex<std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)>> {
+    static S: OnceLock<Mutex<std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Whether the client has exactly this loadout already. The game asks for a rebuild at every border into a public area; the
+/// same loadout again, while it changes over, can cost its player the special and heavy ammunition (#1677).
+fn loadout_sent_already(peer: &[u8], character: &[u8]) -> bool {
+    let pk = player_push_key();
+    loadouts_sent().lock().is_ok_and(|s| s.get(&pk).is_some_and(|(p, c)| p == peer && c == character))
+}
+
+/// The current player's game begins with a new baseline: the next rebuild goes out whatever it is.
+pub fn forget_loadout_sent() {
+    let pk = player_push_key();
+    if let Ok(mut s) = loadouts_sent().lock() {
+        s.remove(&pk);
+    }
+}
+
 fn queue_loadout_push(peer: Vec<u8>, key: u64, character: Vec<u8>) -> anyhow::Result<()> {
     let pk = player_push_key();
+    if let Ok(mut sent) = loadouts_sent().lock() {
+        sent.insert(pk, (peer.clone(), character.clone()));
+    }
     loadout_pushes()
         .lock()
         .map_err(|_| anyhow::anyhow!("poisoned"))?
@@ -3747,10 +3846,37 @@ fn queue_loadout_push(peer: Vec<u8>, key: u64, character: Vec<u8>) -> anyhow::Re
 /// here was made from the stored one, which has the swap. An empty character is not sent.
 fn queue_peer_push(peer: Vec<u8>, key: u64) -> anyhow::Result<()> {
     let pk = player_push_key();
+    if let Some(sent) = loadouts_sent().lock().ok().as_mut().and_then(|s| s.get_mut(&pk)) {
+        sent.0.clone_from(&peer);
+    }
     let mut waiting = loadout_pushes().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     let character = waiting.remove(&pk).map(|(_, _, c)| c).unwrap_or_default();
     waiting.insert(pk, (peer, key, character));
     Ok(())
+}
+
+/// The account object that tells the game what was acquired since it was last told, taken once.
+pub fn take_acquired() -> Option<Vec<u8>> {
+    let (account, flags) = {
+        let mut s = current_store()?.lock().ok()?;
+        if !std::mem::take(&mut s.acquired_due) {
+            return None;
+        }
+        (s.record.account_soid, s.record.account.acquired.clone())
+    };
+    crate::acquired::delta(account, &flags).map_err(|e| tracing::warn!("      ⛔ collections: not pushed: {e:#}")).ok()
+}
+
+/// `account` to serve at sign-on with everything acquired (`D1_COLLECTIONS`); nothing of it is due any more.
+pub fn with_acquired(account: Vec<u8>) -> Vec<u8> {
+    if !crate::acquired::enabled() {
+        return account;
+    }
+    let flags = current_store().and_then(|m| m.lock().ok().map(|mut s| {
+        s.acquired_due = false;
+        s.record.account.acquired.clone()
+    })).unwrap_or_default();
+    crate::acquired::serve(account, &flags)
 }
 
 /// Whether anything waits to be pushed: the profile or account push file, or an equip's loadout.
@@ -3759,6 +3885,7 @@ pub fn push_waiting() -> bool {
     profile_push_file().is_some_and(|p| p.exists())
         || account_push_file().is_some_and(|p| p.exists())
         || loadout_pushes().lock().is_ok_and(|p| p.contains_key(&pk))
+        || view(|s| s.acquired_due).unwrap_or(false)
         || crate::investment::starter_quest::waiting()
         || crate::players::card_due()
 }
@@ -4369,6 +4496,9 @@ pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
     let char_enc = crate::vendor::encode(&oracle, CARD_TAG, &char_obj, &crate::vendor::unique_name("perks"))?.0;
     remember_decoded(PEER_TAG, &peer_enc, &peer_obj);
     remember_decoded(CARD_TAG, &char_enc, &char_obj);
+    if loadout_sent_already(&peer_enc, &char_enc) {
+        return Ok(format!("{count} active sandbox perks, as the client has them already: not sent again"));
+    }
     if !commit_perk_rebuild(m, orig_char, orig_gen, peer_at, key, peer_enc, char_enc, stored)? {
         return Ok("discarded stale perk rebuild (newer equip or character switch)".into());
     }
@@ -4549,7 +4679,13 @@ fn regrid_subclass_with(element: &[u8], card: &[u8], grid: u16, levels: bool) ->
     use crate::investment::snapshot::element as el;
     let oracle = crate::vendor::oracle_path();
     let peer = if card.is_empty() { Vec::new() } else { decoded(&oracle, PEER_TAG, card)? };
-    let (mut element, mut peer) = subclass_rebuild(element, &peer, Some(grid))?;
+    let (mut element, mut peer) = match subclass_rebuild(element, &peer, Some(grid)) {
+        Ok(rebuilt) => rebuilt,
+        Err(e) => {
+            tracing::warn!("      ⚠ subclass: the talent tool did not run ({e:#}); its own grid without picked nodes, the card stays");
+            return Ok((own_grid(element, grid)?, Vec::new()));
+        }
+    };
     if levels {
         let decode = |w: &[u8]| crate::vendor::decode_object(&oracle, "0x80801732", w, &crate::vendor::unique_name("regrid-item"));
         let mut kept = decode(&element)?;
@@ -4566,6 +4702,20 @@ fn regrid_subclass_with(element: &[u8], card: &[u8], grid: u16, levels: bool) ->
         return Ok((element, peer));
     }
     Ok((element, crate::vendor::encode(&oracle, PEER_TAG, &peer, &crate::vendor::unique_name("regrid-card"))?.0))
+}
+
+/// A subclass element with its own `grid` and the nodes that open by themselves, by the content's tables alone. One left
+/// with another subclass's grid empties the Director: the game finds the grid of an item it holds not loaded, and fills
+/// no node (#2039). The level and the XP stay.
+fn own_grid(element: &[u8], grid: u16) -> anyhow::Result<Vec<u8>> {
+    use crate::investment::snapshot::element as el;
+    let held = d1_rsat::decode(ITEM_ELEMENT_TAG, element)?.object;
+    let mut own = d1_rsat::decode(ITEM_ELEMENT_TAG, &crate::rewards::item_instance::fresh_subclass(element)?)?.object;
+    anyhow::ensure!(own.len() >= el::GRID + 2 && el::u16_at(&own, el::GRID) == grid, "the content names another grid than {grid}");
+    for field in [el::LEVEL, el::XP] {
+        own[field..field + 4].copy_from_slice(&held[field..field + 4]);
+    }
+    Ok(d1_rsat::encode(ITEM_ELEMENT_TAG, &own)?.payload)
 }
 
 /// [`subclass_abilities_for`]'s run, also returning the element: the talent tool on `element`
@@ -4825,12 +4975,13 @@ fn write_push(encoded: &[u8]) -> anyhow::Result<()> {
     write_push_with_item(encoded, None)
 }
 
-/// Wait (up to 120 s) until the client took the last profile push (`D1_PROFILE_PUSH_FILE` gone).
+/// Wait (up to 120 s) until the client took the last profile push (`D1_PROFILE_PUSH_FILE` gone). Not for a player who
+/// left: everybody's rewards wait in the same line, and the next sign-on serves what the store has.
 pub fn wait_for_push_taken() {
     if let Some(push) = profile_push_file() {
         // Two minutes; in the tests nobody may be there to take it, and the others wait for that test.
         for _ in 0..if cfg!(test) { 20 } else { 1200 } {
-            if !push.exists() {
+            if !push.exists() || crate::players::current_is_gone() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -5108,12 +5259,17 @@ fn with_later_flags(mut flags: Vec<u16>, seeded: Option<&str>, now: Option<&str>
     flags
 }
 
+/// The account's own unlock flags: the store's list with what joined `D1_UNLOCK_FLAGS` since it was seeded.
+fn fixed_unlocks(s: &Store) -> Option<Vec<u16>> {
+    let list = s.record.account.unlock_flags.clone()?;
+    Some(with_later_flags(list, s.record.seeded_from.get("D1_UNLOCK_FLAGS").map(String::as_str), std::env::var("D1_UNLOCK_FLAGS").ok().as_deref()))
+}
+
 /// The served unlock-flag spec: the store's list with what joined `D1_UNLOCK_FLAGS` since it was seeded, or `D1_UNLOCK_FLAGS`.
 /// With `D1_SUBCLASS_LEVELS` the store's list carries the level-15 subclass flag by the Guardian's level.
 pub fn unlock_flag_spec() -> Option<String> {
     let served = |s: &Store| {
-        let list = s.record.account.unlock_flags.clone()?;
-        let list = with_later_flags(list, s.record.seeded_from.get("D1_UNLOCK_FLAGS").map(String::as_str), std::env::var("D1_UNLOCK_FLAGS").ok().as_deref());
+        let list = fixed_unlocks(s)?;
         let list = match store_level(s).filter(|_| subclass_levels()) {
             Some(level) => with_subclass_flag(list, level),
             None => list,
@@ -5232,7 +5388,7 @@ pub fn add_second_subclass(profile: &mut [u8], content: u16, instance: u64) -> O
     dst[8..16].copy_from_slice(&instance.to_le_bytes());
     Some(from)
 }
-/// The element of a subclass given later ([`crate::rewards::mission_items::subclasses_due`]): `held`'s with its own
+/// The element of a subclass given later ([`crate::rewards::mission_items::midway_due`]): `held`'s with its own
 /// content and instance, then its own grid, XP 0 and its first nodes, as creation makes the second one's.
 pub(crate) fn given_subclass_element(oracle: &str, held: &[u8], content: u16, instance: u64, levels: bool) -> anyhow::Result<Vec<u8>> {
     use crate::investment::snapshot::element as el;
@@ -7559,6 +7715,9 @@ pub enum Command {
     /// `ended CHARACTER ACTIVITY_HASH`: a cinematic-only activity ended (its 8); field [6] = `ffff`
     /// if it still names that activity, pushed with the reply to the client's next 104 (run fg2j).
     Ended(crate::rewards::remote::GrantTarget, u32),
+    /// `subclass CHARACTER ACTIVITY_HASH`: the quest mission is past the film that gives the class's third subclass
+    /// ([`crate::rewards::mission_items`]).
+    Subclass(crate::rewards::remote::GrantTarget, u32),
     /// `start-over`: every character leaves the record and creation is offered again (`D1_CREATE_IF_NEW`).
     StartOver,
     /// D1 `talent SOID NODE`: choose a talent node (a weapon's sight, scope or perk; a subclass's
@@ -7640,7 +7799,7 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
         }
         Some("grant") => Command::Grant(crate::rewards::remote::parse(&f[1..]).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?),
         Some("handoff") => Command::HandOff(crate::rewards::remote::parse_handoff(&f[1..]).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?),
-        Some(word @ ("completed" | "started" | "ended" | "uncompleted" | "recompleted")) => {
+        Some(word @ ("completed" | "started" | "ended" | "uncompleted" | "recompleted" | "subclass")) => {
             let (who, hash, aside) = match (word, f.as_slice()) {
                 (_, [_, who, hash]) => (who, hash, false),
                 ("completed", [_, who, hash, "aside"]) => (who, hash, true),
@@ -7652,6 +7811,7 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
             match word {
                 "completed" => Command::Completed(target, hash, aside),
                 "started" => Command::Started(target, hash),
+                "subclass" => Command::Subclass(target, hash),
                 "uncompleted" => Command::Uncompleted(target, hash),
                 "recompleted" => Command::Recompleted(target, hash),
                 _ => Command::Ended(target, hash),
@@ -7736,9 +7896,9 @@ pub fn edit_profile(obj: &mut [u8], cmd: &Command, store: &Store) -> anyhow::Res
             if reward.is_none() {
                 tracing::warn!("      💾 no rewards-table row for activity {a}: completed with no reward");
             }
-            progression::complete_activity(obj, &store.curves, *a, reward, start).map(|r| r.0)
+            progression::complete_activity(obj, &store.curves, *a, reward, start, store_gear_light(store).unwrap_or(0)).map(|r| r.0)
         }
-        Command::CompleteAside(a) => progression::complete_aside(obj, &store.curves, *a, store.rewards.0.get(a)).map(|r| r.0),
+        Command::CompleteAside(a) => progression::complete_aside(obj, &store.curves, *a, store.rewards.0.get(a), store_gear_light(store).unwrap_or(0)).map(|r| r.0),
         Command::ClearActivity => progression::clear_activity(obj),
         Command::Uncomplete(a) => progression::uncomplete(obj, *a, store.rewards.0.get(a)),
         Command::Recomplete(a) => {
@@ -7750,7 +7910,7 @@ pub fn edit_profile(obj: &mut [u8], cmd: &Command, store: &Store) -> anyhow::Res
                 }
                 None => anyhow::bail!("no rewards-table row for activity {a}: no completion subs to set"),
             };
-            progression::complete_aside(obj, &store.curves, *a, Some(&no_xp)).map(|r| format!("{} (no XP: restored)", r.0))
+            progression::complete_aside(obj, &store.curves, *a, Some(&no_xp), 0).map(|r| format!("{} (no XP: restored)", r.0))
         }
         _ => anyhow::bail!("{cmd:?} does not edit the profile"),
     }
@@ -7765,7 +7925,7 @@ fn played_store(cmd: &Command) -> Option<&'static Mutex<Store>> {
         Command::Grant(g) => target_store(&g.target).ok().map(|(m, _)| m),
         Command::HandOff(h) => target_store(&h.target).ok().map(|(m, _)| m),
         Command::Kill(t, _) | Command::Drop(t, ..) => target_store(t).ok().map(|(m, _)| m),
-        Command::Completed(t, ..) | Command::Started(t, ..) | Command::Ended(t, ..) => target_store(t).ok().map(|(m, _)| m),
+        Command::Completed(t, ..) | Command::Started(t, ..) | Command::Ended(t, ..) | Command::Subclass(t, ..) => target_store(t).ok().map(|(m, _)| m),
         Command::As(..) => None, // the command inside marks its own store
         _ => current_store(),
     }
@@ -7868,6 +8028,12 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
                 }
                 run_command(Command::Activity(index)).map(|w| format!("activity {index} ({hash:#010x}) served at the join: {w}"))
             });
+        }
+        Command::Subclass(target, hash) => {
+            let (m, who) = target_store(target)?;
+            let index = activity_index_of(*hash).filter(|a| crate::rewards::mission_items::gives_midway(*a))
+                .ok_or_else(|| anyhow::anyhow!("activity {hash:#010x} gives nothing on the way"))?;
+            return crate::players::run_as(who, || note_subclass_earned(m, index));
         }
         Command::Ended(target, hash) => {
             let (m, who) = target_store(target)?;
@@ -8255,7 +8421,7 @@ fn kill_facts<'a, 'b>(f: &'b [&'a str], line: &str) -> anyhow::Result<(Vec<u32>,
     }
 }
 
-/// `D1_KILL_XP`: the XP one enemy kill is worth. Off (unset, empty, 0) and above 10000 are refused.
+/// `D1_KILL_XP`: the XP a kill is worth whose report names no kind of enemy (the others: `kill_xp::pay`). Off (unset, empty, 0) and above 10000 are refused.
 fn kill_xp() -> anyhow::Result<u32> {
     let n = std::env::var("D1_KILL_XP").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
     anyhow::ensure!(n > 0, "D1_KILL_XP is off: the kill is not paid");
@@ -8263,17 +8429,18 @@ fn kill_xp() -> anyhow::Result<u32> {
     Ok(n)
 }
 
-/// `total` XP to the character (the level curve, then prestige) and, at `grid.xp_share`, to each
-/// of the decoded `elements` that has a talent grid; the others are dropped from the list. No I/O:
-/// the caller pushes.
-fn apply_kill_xp(s: &mut Store, elements: &mut Vec<(u64, Vec<u8>)>, total: u32, kills: &[crate::investment::husk::Kills]) -> anyhow::Result<progression::XpGrant> {
+/// `total` XP to the character (the level curve, then prestige) and to its subclass, and at `grid.xp_share` `items` to each
+/// other of the decoded `elements` that has a talent grid; the rest are dropped from the list. No I/O: the caller pushes.
+fn apply_kill_xp(s: &mut Store, elements: &mut Vec<(u64, Vec<u8>)>, total: u32, items: u32, kills: &[crate::investment::husk::Kills]) -> anyhow::Result<progression::XpGrant> {
     use crate::investment::snapshot::element as el;
     let g = PlayerStore::add_xp(s, total)?;
-    let share = (u64::from(total) * u64::from(crate::rewards::placeholders::XP_SHARE_PER_MILLE) / 1000) as u32;
+    let share = |xp: u32| (u64::from(xp) * u64::from(crate::rewards::placeholders::XP_SHARE_PER_MILLE) / 1000) as u32;
     elements.retain_mut(|(_, e)| {
-        if el::u16_at(e, el::GRID) == 0xFFFF {
+        let grid = el::u16_at(e, el::GRID);
+        if grid == 0xFFFF {
             return false;
         }
+        let share = share(if SUBCLASS_GRIDS.iter().any(|g| g.contains(&grid)) { total } else { items });
         let xp = el::u32_at(e, el::XP).saturating_add(crate::investment::husk::element_gain(e, share, kills));
         el::set_i32(e, el::XP, xp as i32);
         true
@@ -8281,16 +8448,25 @@ fn apply_kill_xp(s: &mut Store, elements: &mut Vec<(u64, Vec<u8>)>, total: u32, 
     Ok(g)
 }
 
-/// A `kill` from the activity host: `D1_KILL_XP` x `count` to the character and its equipped items
+/// The nine subclasses' talent grids (tools/ps4_setup/d1-talent-grid.py).
+const SUBCLASS_GRIDS: [std::ops::RangeInclusive<u16>; 2] = [130..=135, 888..=890];
+
+/// A `kill` from the activity host: what it is worth (`kill_xp::pay`) to the character and its equipped items
 /// (the subclass included when it has a grid), then the profile and the items pushed.
 fn run_kill(m: &Mutex<Store>, kills: &[crate::investment::husk::Kills]) -> anyhow::Result<String> {
     let count = kills.iter().fold(0u32, |n, k| n.saturating_add(k.count));
     let counted = crate::investment::starter_quest::on_counted(crate::investment::counts::Event::Kills(kills), 0).unwrap_or_default();
-    Ok(pay_xp(m, kill_xp()?.saturating_mul(count), kills, &format!("kill XP ({count} kill(s))"))? + &counted)
+    let level = store_level(&*m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?).unwrap_or(1);
+    let place = crate::players::activity_now().and_then(|i| crate::tables::tables().activities.get(&i)).map(|a| (a.level, a.type_name.as_str()));
+    let (own, items) = crate::investment::kill_xp::pay(kills, kill_xp()?, place, level, gear_light_now().unwrap_or(0));
+    if (own, items) == (0, 0) {
+        return Ok(format!("no kill XP here ({count} kill(s))") + &counted);
+    }
+    Ok(pay_xp(m, own, items, kills, &format!("kill XP ({count} kill(s))"))? + &counted)
 }
 
-/// `total` XP to the character and its equipped items (what `kills` feed: `investment::husk`), then the profile and the items pushed.
-fn pay_xp(m: &Mutex<Store>, total: u32, kills: &[crate::investment::husk::Kills], why: &str) -> anyhow::Result<String> {
+/// `total` XP to the character and its subclass and `items` to its other equipped items (what `kills` feed: `investment::husk`), then the profile and the items pushed.
+fn pay_xp(m: &Mutex<Store>, total: u32, items: u32, kills: &[crate::investment::husk::Kills], why: &str) -> anyhow::Result<String> {
     use crate::investment::snapshot::element as el;
     let oracle = crate::vendor::oracle_path();
     let ops = crate::vendor::between_ops();
@@ -8323,7 +8499,7 @@ fn pay_xp(m: &Mutex<Store>, total: u32, kills: &[crate::investment::husk::Kills]
         if s.chr().profile_object.is_none() {
             s.chr_mut().profile_object = Some(obj);
         }
-        let g = apply_kill_xp(&mut s, &mut elements, total, kills)?;
+        let g = apply_kill_xp(&mut s, &mut elements, total, items, kills)?;
         let what = format!("{why} +{total}: level {} -> {}, prestige {} -> {}, {} item(s)",
                            g.level_before, g.level_after, g.prestige_before, g.prestige_after, elements.len());
         let items = put_encoded(&mut s, &elements, &what);
@@ -8710,13 +8886,14 @@ fn run_grant(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand) -> anyh
                 s if s.starts_with("encounter:") => Some(Event::Encounter(&s["encounter:".len()..])),
                 s => s.starts_with("crucible:").then_some(Event::Match(s)),
             };
-            event.and_then(|e| crate::investment::starter_quest::on_counted(e, g.activity_hash)).unwrap_or_default()
+            let card = crate::investment::trials::on_match(source).unwrap_or_default();
+            event.and_then(|e| crate::investment::starter_quest::on_counted(e, g.activity_hash)).unwrap_or_default() + &card
         }
         _ => String::new(),
     };
     let paid = match summary.xp {
         0 => String::new(),
-        xp => match pay_xp(m, xp, &[], "XP") {
+        xp => match pay_xp(m, xp, xp, &[], "XP") {
             Ok(w) => format!("; {w}"),
             Err(e) => format!("; its {xp} XP NOT paid: {e:#}"),
         },
@@ -8778,7 +8955,8 @@ fn put_encoded(s: &mut Store, items: &[(u64, Vec<u8>)], what: &str) -> Vec<u64> 
 
 /// Push one item and the profile (`profile` while a later writer waits: it may have saved an item that is not sent
 /// yet) as the store holds them when this push goes out, so that an older one never follows a newer one. False when
-/// the item left the store.
+/// the item left the store or the client has it: a push takes every item along that was not sent yet, so a kill's eleven
+/// go out in one, not in eleven with 0.25 s between them (engrams came 5 s late, and later the faster the kills).
 fn push_stored_item(m: &Mutex<Store>, soid: u64, profile: &[u8]) -> anyhow::Result<bool> {
     let push = profile_push_file();
     let turn = push.as_deref().map(|p| push_writer(p).reserve());
@@ -8787,7 +8965,7 @@ fn push_stored_item(m: &Mutex<Store>, soid: u64, profile: &[u8]) -> anyhow::Resu
     }
     let (element, newest) = {
         let s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
-        (s.chr().items.iter().find(|i| i.soid == soid).map(|i| i.element.clone()), s.chr().profile.clone())
+        (s.chr().items.iter().find(|i| i.soid == soid && s.unsent.contains(&soid)).map(|i| i.element.clone()), s.chr().profile.clone())
     };
     let Some(element) = element else { return Ok(false) };
     if let (Some(push), Some(turn)) = (&push, &turn) {
@@ -8941,6 +9119,21 @@ fn run_recompleted(m: &Mutex<Store>, hash: u32) -> anyhow::Result<String> {
     drop(s);
     crate::vendor::hand_out_mission_items(crate::players::current());
     Ok(format!("activity {index} ({hash:#010x}) recompleted: {w}"))
+}
+
+/// The current player's quest mission `index` is past the film that gives the subclass: kept, and given from there on.
+fn note_subclass_earned(m: &Mutex<Store>, index: u16) -> anyhow::Result<String> {
+    use crate::rewards::mission_items::{given, ATTR_EARNED};
+    let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let mut earned = given(s.chr().attributes.get(ATTR_EARNED));
+    if !earned.contains(&index.into()) {
+        earned.push(index.into());
+        s.set_character_attribute(ATTR_EARNED, earned.into());
+        s.save(&format!("activity {index}: the subclass is earned"))?;
+    }
+    drop(s);
+    crate::vendor::hand_out_mission_items(crate::players::current());
+    Ok(format!("activity {index}: the subclass is earned"))
 }
 
 /// [`Store::completed_this_run`] on a locked store.
@@ -9723,6 +9916,46 @@ mod tests {
         assert_eq!(after_delivery, b"newer");
     }
 
+    /// Items the client got with the push before do not go out again; the profile alone does when nothing else is left.
+    #[test]
+    fn a_kills_items_go_out_in_one_push() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempdir("one-push");
+        let push = d.0.join("profile-push.bin");
+        std::env::set_var("D1_PROFILE_PUSH_FILE", &push);
+        let items: Vec<u64> = (0xB01..0xB0C).map(|n| 0xD100_0000_0000_0000 + n).collect();
+        let mut s = Store::in_memory(Identity { account: ACCT, character: CHR, profile: PROF }, &lab_sources());
+        for soid in &items {
+            s.put_item(*soid, b"more xp");
+        }
+        s.chr_mut().profile = Some(b"profile".to_vec());
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let pushes = std::thread::scope(|t| {
+            // the connection: it sends the push with everything unsent
+            let client = t.spawn(|| {
+                let mut pushes = 0;
+                while !done.load(std::sync::atomic::Ordering::SeqCst) || push.exists() {
+                    if push.exists() {
+                        let unsent = m.lock().unwrap().unsent_items();
+                        m.lock().unwrap().mark_sent(unsent.iter().map(|(s, e)| (*s, e.as_slice())));
+                        let _ = std::fs::remove_file(&push);
+                        let _ = std::fs::remove_file(push.with_extension("item"));
+                        pushes += 1;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                pushes
+            });
+            push_store_state(m, false, true, &items, "test").unwrap();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            client.join().unwrap()
+        });
+        std::env::remove_var("D1_PROFILE_PUSH_FILE");
+        assert_eq!(pushes, 1);
+        assert!(m.lock().unwrap().unsent_items().is_empty());
+    }
+
     /// #1371: an empty element never replaces a stored one, and a push's item and soid are renamed into place.
     #[test]
     fn an_empty_item_never_replaces_a_stored_one_and_the_writer_is_atomic() {
@@ -10052,6 +10285,39 @@ mod tests {
         // Without a card the element is repaired all the same.
         s.chr_mut().roster.clear();
         assert_eq!(run(&mut s, element(711, 132)), (1, element(711, 133)));
+    }
+
+    /// #2039: without the talent tool (Windows without a Python) the repair still gives a Hunter's or Warlock's subclass its
+    /// own grid, where it kept the Titan's.
+    #[test]
+    fn a_subclass_gets_its_own_grid_without_the_talent_tool() {
+        use crate::investment::snapshot::element as el;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: the selected executable is absent; set D1_EBOOT to an owned image");
+            return;
+        }
+        let tool = std::env::var_os("D1_TALENT_NODE_TOOL");
+        std::env::remove_var("D1_TALENT_NODE_TOOL");
+        let decode = |w: &[u8]| d1_rsat::decode(ITEM_ELEMENT_TAG, w).unwrap().object;
+        let striker = Store::in_memory(Identity::from_env(), &lab_sources()).chr().items.iter()
+            .map(|i| decode(&i.element)).find(|e| el::u16_at(e, ITEM_CONTENT) == 710).expect("the fixtures' Striker element");
+        for content in [STARTING_SUBCLASS[1], SECOND_SUBCLASS[1], STARTING_SUBCLASS[2], SECOND_SUBCLASS[2]] {
+            let mut e = striker.clone();
+            set_item_content(&mut e, content);
+            e[el::XP..el::XP + 4].copy_from_slice(&5000u32.to_le_bytes());
+            let want = subclass_grid(content).unwrap();
+            assert_eq!(subclass_to_regrid(&e), Some((132, want)));
+            let wire = d1_rsat::encode(ITEM_ELEMENT_TAG, &e).unwrap().payload;
+            let (repaired, card) = regrid_subclass_with(&wire, &[], want, true).unwrap();
+            let after = decode(&repaired);
+            assert_eq!((el::u16_at(&after, el::GRID), subclass_to_regrid(&after)), (want, None), "{content}");
+            assert_eq!((el::u32_at(&after, el::XP), el::u16_at(&after, ITEM_CONTENT), &after[..8]), (5000, content, &e[..8]));
+            assert!(card.is_empty(), "the card is left as it is");
+        }
+        if let Some(t) = tool {
+            std::env::set_var("D1_TALENT_NODE_TOOL", t);
+        }
     }
 
     /// The real talent tool and codec on Titan Defender (711) and the third subclasses carrying Striker's grid and defaults.
@@ -10716,7 +10982,7 @@ mod tests {
         assert_eq!(e, vec!["activity 164 started at 0 XP"]);
         assert_eq!(s.chr().current, Some(Current { activity: 164, xp_at_start: 0 }));
         let mut done = active.clone();
-        let (_, g) = progression::complete_activity(&mut done, &s.curves, 164, s.rewards.0.get(&164), Some(0)).unwrap();
+        let (_, g) = progression::complete_activity(&mut done, &s.curves, 164, s.rewards.0.get(&164), Some(0), 0).unwrap();
         assert_eq!(g.unwrap().level_xp, 900);
         s.set_profile(b"done", "push");
         let e = s.adopt_object(b"done", done.clone()).unwrap();
@@ -10887,10 +11153,10 @@ mod tests {
         plain[el::GRID..el::GRID + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
         let mut els = vec![(1, gridded), (2, plain)];
         let level_before = summarize(s.chr().profile_object.as_ref().unwrap(), &s.curves).level;
-        let g = apply_kill_xp(&mut s, &mut els, 20 * 100, &[]).unwrap();
+        let g = apply_kill_xp(&mut s, &mut els, 1000, 2000, &[]).unwrap();
         assert_eq!(g.level_before, level_before);
-        assert!(g.level_after > level_before, "2000 XP levels a new Guardian up: {g:?}");
-        assert_eq!(summarize(s.chr().profile_object.as_ref().unwrap(), &s.curves).xp, 2000);
+        assert!(g.level_after > level_before, "1000 XP levels a new Guardian up: {g:?}");
+        assert_eq!(summarize(s.chr().profile_object.as_ref().unwrap(), &s.curves).xp, 1000, "the character's share, not the items'");
         assert!(s.chr().profile_stale, "the push re-encodes it");
         assert_eq!(els.len(), 1, "an item with no grid gets nothing and is not pushed");
         assert_eq!((els[0].0, el::u32_at(&els[0].1, el::XP)), (1, 2100), "the full XP, at grid.xp_share");
@@ -10902,9 +11168,9 @@ mod tests {
         let mut s = open(&d.0, &lab_sources());
         s.chr_mut().profile_object = Some(profile_object());
         s.chr_mut().current = Some(Current { activity: 164, xp_at_start: 0 });
-        apply_kill_xp(&mut s, &mut Vec::new(), 1140, &[]).unwrap();
+        apply_kill_xp(&mut s, &mut Vec::new(), 1140, 1140, &[]).unwrap();
         let (mut o, start) = (s.chr().profile_object.clone().unwrap(), s.chr().current.unwrap().xp_at_start);
-        progression::complete_activity(&mut o, &s.curves, 164, s.rewards.0.get(&164), Some(start)).unwrap();
+        progression::complete_activity(&mut o, &s.curves, 164, s.rewards.0.get(&164), Some(start), 0).unwrap();
         assert_eq!(progression::total_xp(&o, &s.curves), 1140 + 900);
         // A Mote of Light or a turned-in bounty: its XP is in the profile investment::store_io::commit keeps.
         let mut mote = s.chr().profile_object.clone().unwrap();
@@ -10996,6 +11262,13 @@ mod tests {
         assert!(profile_push_due(&mut s).unwrap(), "the folded object is pushed");
         s.chr_mut().profile_stale = false; // as reencode leaves it
 
+        // The ranks a vendor's sales ask for: 6,600 is three steps (1,500 + 2,000 + 2,500), nothing earned is rank 0.
+        let (vanguard_hash, crucible_hash) = (3_233_510_749, 1_357_277_120);
+        let ranks = s.ranks(s.chr().profile_object.as_ref().unwrap());
+        assert_eq!((ranks[&vanguard_hash], ranks[&crucible_hash]), (3, 0));
+        assert_eq!(s.ranks(&profile_object())[&vanguard_hash], 3, "the store's total, where the profile lacks it");
+        assert!(s.ranks(&[]).is_empty(), "no profile, no known rank");
+
         // Decoded: straight into the object, the push due.
         let w = s.add_reputation("faction_fotc_vanguard", 400);
         assert!(w.contains("= 7000") && w.contains("progression 133 (push due)"), "{w}");
@@ -11023,7 +11296,7 @@ mod tests {
         assert_eq!(s.rewards.0[&164].reputation, vec![("faction_pvp".to_string(), 100)]);
         let mut done = profile_object();
         progression::set_progress(&mut done, vanguard, 7000).unwrap();
-        progression::complete_activity(&mut done, &s.curves, 164, None, Some(0)).unwrap();
+        progression::complete_activity(&mut done, &s.curves, 164, None, Some(0), 0).unwrap();
         s.set_profile(b"p4", "push");
         let e = s.adopt_object(b"p4", done.clone()).unwrap();
         assert!(e.iter().any(|x| x.starts_with("faction_pvp +100 = 100")), "{e:?}");
@@ -12136,6 +12409,75 @@ mod tests {
         assert!(!arrival_unrecorded(&BTreeMap::from([(164, ()), (165, ())])));
     }
 
+    /// #2039: also for a player beside the responder's own, which on a shared server is everybody.
+    #[test]
+    fn another_player_past_the_first_mission_gets_the_tower_arrival() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: the selected executable is absent; set D1_EBOOT to an owned image");
+            return;
+        }
+        let d = tempdir("arrival-other");
+        let id = Identity { account: 0xD101_0000_0AAA_0002, character: 0xD101_0000_0AAA_0102, profile: 0xD101_0000_0AAA_0202 };
+        let id = identity_for(&d.0, "friend", id).unwrap();
+        let mut s = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
+        s.chr_mut().completions.clear();
+        seed_completion(&mut s, 164).unwrap();
+        assert!(arrival_unrecorded(&s.chr().completions));
+        drop(s);
+        let m = open_other(&d.0, &id).expect("a filed player's record opens");
+        assert_eq!(m.lock().unwrap().chr().completions.keys().copied().collect::<Vec<_>>(), [164, 165]);
+        let saved = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
+        assert!(!arrival_unrecorded(&saved.chr().completions), "kept");
+    }
+
+    /// A listed item without its element empties the client's Director. The Sparrow of The Warmind comes with its own, and a
+    /// player beside the responder's own whose record lacks it gets it at the next sign-on.
+    #[test]
+    fn the_first_sparrow_has_its_element_and_a_record_without_it_is_repaired() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: the selected executable is absent; set D1_EBOOT to an owned image");
+            return;
+        }
+        let was = std::env::var_os("D1_VENDOR_ITEM_TEMPLATE");
+        std::env::set_var("D1_VENDOR_ITEM_TEMPLATE", concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/vendor/vendor-item-template.obj"));
+        let sparrow = crate::content::item_index(1_614_459_137).unwrap();
+        let oracle = crate::vendor::oracle_path();
+        let named = |s: &Store| {
+            let object = s.chr().profile_object.clone().unwrap();
+            let at = (0..layout::ITEM_SLOT_COUNT).map(|i| layout::ITEM_SLOTS + layout::ITEM_SLOT_STRIDE * i)
+                .find(|at| object[*at..at + 2] == sparrow.to_le_bytes()).expect("the Sparrow is listed");
+            let soid = u64::from_le_bytes(object[at + 8..at + 16].try_into().unwrap());
+            let element = s.chr().items.iter().find(|i| i.soid == soid).map(|i| crate::vendor::decode_object(&oracle, "0x80801732", &i.element, "sparrow-test").unwrap());
+            (soid, element.map(|e| (u64::from_le_bytes(e[..8].try_into().unwrap()), u16::from_le_bytes([e[ITEM_CONTENT], e[ITEM_CONTENT + 1]]))))
+        };
+        let d = tempdir("sparrow");
+        let id = Identity { account: 0xD101_0000_0AAA_0003, character: 0xD101_0000_0AAA_0103, profile: 0xD101_0000_0AAA_0203 };
+        let id = identity_for(&d.0, "rider", id).unwrap();
+        let mut s = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
+        s.chr_mut().profile_object = Some(profile_object());
+        s.record_completion(170, 0, 25, 1);
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let given = crate::vendor::give_mission_items_now();
+        TEST_STORE.with(|t| t.set(None));
+        assert!(!given.unwrap(), "nothing waits");
+        let mut s = m.lock().unwrap();
+        let (soid, element) = named(&s);
+        assert_eq!(element, Some((soid, sparrow)));
+
+        s.chr_mut().items.retain(|i| i.soid != soid);
+        s.save("as update 23 left it").unwrap();
+        assert_eq!(named(&s).1, None);
+        let other = open_other(&d.0, &id).expect("a filed player's record opens");
+        assert_eq!(named(&other.lock().unwrap()), (soid, Some((soid, sparrow))));
+        match was {
+            Some(v) => std::env::set_var("D1_VENDOR_ITEM_TEMPLATE", v),
+            None => std::env::remove_var("D1_VENDOR_ITEM_TEMPLATE"),
+        }
+    }
+
     #[test]
     fn completions_are_per_activity_and_per_run() {
         let mut s = Store::in_memory(Identity::from_env(), &Sources::default());
@@ -12460,6 +12802,7 @@ mod tests {
             };
             TEST_STORE.with(|t| t.set(None));
             std::env::remove_var("D1_PROFILE_PUSH_FILE");
+            take_loadout_push(); // the level it earned; left waiting, another test's player would get it
             done.unwrap_or_else(|e| panic!("grant {scripted_grant}: {e:#}"));
             let due = crate::vendor::HAND_OUTS.with(|h| h.borrow().clone());
             assert_eq!(due, [[1_455_055_453]], "grant: {scripted_grant}");
@@ -12501,6 +12844,29 @@ mod tests {
         let r = open(&d.0, &lab_sources());
         assert_eq!(r.character_attribute(ATTR_GIVEN), Some(&serde_json::json!([token])));
         assert_eq!(r.chr().profile_object.as_ref(), Some(&w.profile));
+    }
+
+    /// It is due from the film on, before the mission ends, once, and is kept for a Guardian who leaves there.
+    #[test]
+    fn the_third_subclass_is_earned_at_the_film() {
+        use crate::rewards::mission_items::{gives_midway, ATTR_GIVEN};
+        let d = tempdir("subclass-film");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        crate::vendor::HAND_OUTS.with(|h| h.borrow_mut().clear());
+        note_subclass_earned(m, 247).unwrap();
+        let revision = m.lock().unwrap().record.revision;
+        note_subclass_earned(m, 247).unwrap();
+        assert_eq!(m.lock().unwrap().record.revision, revision, "said twice: nothing more to keep");
+        m.lock().unwrap().set_character_attribute(ATTR_GIVEN, serde_json::json!([4_143_670_657u32]));
+        note_subclass_earned(m, 247).unwrap();
+        TEST_STORE.with(|t| t.set(None));
+        let due = crate::vendor::HAND_OUTS.with(|h| h.borrow().clone());
+        assert_eq!(due, [vec![4_143_670_657u32], vec![4_143_670_657], vec![]], "Nightstalker, until it was given");
+        assert!(m.lock().unwrap().chr().completions.is_empty(), "the mission is not done");
+        assert!(open(&d.0, &lab_sources()).character_attribute(crate::rewards::mission_items::ATTR_EARNED).is_some());
+        assert!(gives_midway(247) && !gives_midway(164));
+        assert!(matches!(parse_command("subclass 0xd100000000000101 0x6eaf0959").unwrap(), Command::Subclass(_, 0x6EAF_0959)));
     }
 
     /// The third subclass arrives once, for its own class, beside the two held ones, and is saved; without a free slot
@@ -13132,7 +13498,7 @@ mod tests {
         s.adopt_object(b"seed", active.clone()).unwrap();
         assert!(s.chr().current.is_some(), "the real adopt path recorded an activity in progress");
         let mut done = active;
-        progression::complete_activity(&mut done, &s.curves, 164, s.rewards.0.get(&164), Some(0)).unwrap();
+        progression::complete_activity(&mut done, &s.curves, 164, s.rewards.0.get(&164), Some(0), 0).unwrap();
         s.set_profile(b"seed2", "seed:D1_PROFILE_FILE");
         s.adopt_object(b"seed2", done).unwrap();
         assert!(!s.chr().completions.is_empty());
@@ -13301,6 +13667,41 @@ content_index	stats
         }
     }
 
+    /// #2083: what a Guardian held once stays in the record, also from a save of before the list; the game is told with the knob.
+    #[test]
+    fn an_account_remembers_what_it_ever_held() {
+        const EXOTIC: u16 = 5058; // the account's flag 1837
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("D1_COLLECTIONS");
+        let d = tempdir("acquired");
+        let hold = |s: &mut Store, items: &[u16]| {
+            let inventory = items.iter().map(|c| (0, *c, soid_key(1), 1)).collect();
+            s.chr_mut().summary = Some(Summary { inventory, ..Default::default() });
+        };
+        let mut s = open(&d.0, &lab_sources());
+        s.record.account.slots.clear();
+        hold(&mut s, &[EXOTIC]);
+        s.save("nobody made yet").unwrap();
+        assert!(s.record.account.acquired.is_empty(), "the seed is nobody's");
+        s.chr_mut().created = true;
+        s.save("found").unwrap();
+        assert_eq!(s.record.account.acquired, [1837].into());
+        assert!(!s.acquired_due, "the game is not told without the knob");
+        hold(&mut s, &[]);
+        s.save("dismantled").unwrap();
+        assert_eq!(open(&d.0, &lab_sources()).record.account.acquired, [1837].into(), "kept");
+        // A save of before the list has no such field: filled from what it holds.
+        std::env::set_var("D1_COLLECTIONS", "1");
+        hold(&mut s, &[EXOTIC]);
+        s.record.account.acquired.clear();
+        let old = serde_json::to_value(&s.record).unwrap();
+        assert!(old["account"].get("acquired").is_none());
+        s.record = serde_json::from_value(old).unwrap();
+        s.note_acquired();
+        assert_eq!((&s.record.account.acquired, s.acquired_due), (&[1837].into(), true));
+        std::env::remove_var("D1_COLLECTIONS");
+    }
+
     #[test]
     fn another_players_held_vehicle_opens_its_slot_at_signon() {
         let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -13430,6 +13831,25 @@ content_index	stats
             assert_eq!(m.lock().unwrap().chr().roster[0].payload, vec![4, 5]);
             assert_eq!(take_loadout_push(), Some((vec![4, 5], 0x501, vec![6, 7])));
         });
+    }
+
+    /// #1677: what the client has is not sent again at the next border; a change of it is, and so is anything to another player.
+    #[test]
+    fn a_loadout_the_client_has_is_known_as_sent() {
+        let player = |n: u64| Identity { account: 0xD100_0000_0000_9930 + n, character: 0xD100_0000_0000_9940 + n, profile: 0xD100_0000_0000_9950 + n };
+        crate::players::run_as(Some(player(1)), || {
+            assert!(!loadout_sent_already(&[1], &[2]), "nothing was sent yet: the first one goes out");
+            queue_loadout_push(vec![1], 0x501, vec![2]).unwrap();
+            assert!(loadout_sent_already(&[1], &[2]));
+            assert!(!loadout_sent_already(&[1], &[3]) && !loadout_sent_already(&[4], &[2]), "a change goes out");
+            // The experience bar alone changes the card.
+            queue_peer_push(vec![5], 0x501).unwrap();
+            assert!(loadout_sent_already(&[5], &[2]) && !loadout_sent_already(&[1], &[2]));
+            forget_loadout_sent();
+            assert!(!loadout_sent_already(&[5], &[2]), "a new sign-in begins anew");
+            take_loadout_push();
+        });
+        crate::players::run_as(Some(player(2)), || assert!(!loadout_sent_already(&[5], &[2]), "each player has their own"));
     }
 
     #[test]

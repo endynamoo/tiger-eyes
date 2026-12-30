@@ -66,6 +66,7 @@ python3 tools/rewards_tables/gen_rewards_tables.py --manifest <dim-d1-manifest> 
 | Table | From | Rows |
 |---|---|---|
 | `items.tsv` | Items in the gear, engram, material and currency buckets: tier, bucket, class, grid, stack, primary-stat range, armour-stat ranges | 6,376 |
+| `drop_bands.tsv` | From which level Strike and Crucible drop each Common, Uncommon and Rare weapon and piece of armour, and with what Attack or Defense | 1,181 |
 | `progressions.tsv` | All progressions' step costs | 252 |
 | `talent_grids.tsv` | The grids those items use, with each node's level, flags, prerequisites and exclusions | 1,167 |
 | `activities.tsv` | Every activity's level and reward list | 653 |
@@ -106,6 +107,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `engram.min_tier` | Never below the engram's tier | Patch notes 2.0.0 (no materials from Legendary engrams), community | community |
 | `engram.upgrade` | One tier higher: 0‰ | Needs evidence | placeholder |
 | `engram.pool` | Slot pools from the engram pages | cryptarch-guide `rewardBoxData` | community |
+| `engram.level_band` | A Common, Uncommon or Rare engram gives the items of the highest drop band the Guardian's level reaches (Rare: 11, 16, 20, 27, 36), below level 40 with that band's Attack or Defense | Manifest `DestinyInventoryItemDefinition.sources`: the rows naming Strike, else Crucible (`drop_bands.tsv`). That an engram opens into those rows is inferred: the Rare engrams name the same two sources | verified |
 | `engram.pool.fallback` | Otherwise, every matching item that reaches the cap | Needs evidence | placeholder |
 | `engram.uncommon_convert` | At level 40, Uncommon engrams become weapon/armour materials on pickup | Patch notes 2.5.0 | verified |
 | `engram.uncommon_convert.amount` | One material each | Needs evidence | placeholder |
@@ -115,7 +117,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `loot.weekly_items` | An item a reward list names as itself (Armor Core, Etheric Light) is paid once a week per character and activity; the `House of Judgment` line adds to that reputation on every clear | Items from the manifest list; the weekly limit needs evidence | placeholder |
 | `loot.mark_limits` | Per-activity Mark grants and daily/weekly limits | cryptarch-guide `activityPageData` | community |
 | `loot.drop_chance` | End-of-activity engrams: Rare 400‰, Legendary 100‰, Exotic 10‰ | Needs evidence | placeholder |
-| `husk.drop` | A Blade of Crota (a sword Knight) in Fist of Crota leaves the year 1 Husk of the Pit, an Ogre one of the three year 3 ones (level 40, 350 Light), one time in ten | Where from: community; how often: needs evidence | placeholder |
+| `husk.drop` | A Blade of Crota (a Knight with a yellow bar) in Fist of Crota leaves the year 1 Husk of the Pit, an Ogre one of the three year 3 ones (level 40, 350 Light), one time in ten | Where from: community; how often: needs evidence | placeholder |
 | `crux.drop` | Crota at level 33 gives a Crux of Crota one time in twenty | Where from: manifest; how often: needs evidence | placeholder |
 | `event.tier` | A public event pays Glimmer, XP, materials and, at gold, reputation, an engram and Motes by its tier | Players' figures for the last version (`rewards/public_event.rs`); how often a "chance of" comes is a placeholder | community |
 | `event.first_gold` | A character's first gold event since the daily reset pays the day's bundle instead | the same; the Exotic Shard's chance is a placeholder | community |
@@ -135,7 +137,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `grid.random_roll` | Random nodes pick a step uniformly | Needs evidence | placeholder |
 | `grid.node_cost` | A node costs the requirement set its step names (four sets: the element's byte +0x86 picks); subclass nodes are free | Client content: talent grid steps and the requirement table 0x80A5E242, equal to the manifest on every step | verified |
 | `grid.xp_share` | Each equipped grid item gains the full XP | Community says they all gain XP; the split needs evidence | placeholder |
-| `kill.xp` | An enemy kill pays 20 XP (`D1_KILL_XP`) | Six live captures (51539): the commonest amount; the enemy's rank is not read, so a flat stand-in; needs evidence | placeholder |
+| `kill.xp` | A kill pays by its enemy, its yellow bar and the level between (`data/social/kill-xp.tsv`); 20 (`D1_KILL_XP`) when the report names no enemy | Measured in the original by Project Golden Age; six live captures (51539) have the same 20, 35 and 55. That all three weapons gain it is ours | placeholder |
 | `item.element_fields` | `0x80801732`: SOID `+0`, level `+0x18`, content index `+0x24`, XP `+0x38`, progression `+0x44`, grid `+0x58`, stats `+0x98` | Client ([items-and-gear §2](../ps4/design/items-and-gear.md)) | verified |
 | `item.node_state` | Node states `+0x5A` and step selection `+0x7E` | Not decoded, not written | placeholder |
 | `item.stat_roll` | Armour stats are uniform within the manifest range | The range is from the manifest; the distribution needs evidence | placeholder |
@@ -148,7 +150,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `quests.advance` | A step completes with its objectives; the next in the questline follows | Manifest (questline order) | community |
 
 Count:
-- 23 verified;
+- 24 verified;
 - 16 community;
 - 20 placeholder.
 

@@ -7,6 +7,7 @@
 use serde_json::Value;
 
 use crate::store::{self, CharacterId, PlayerStore};
+use crate::vendors::purchase::Purchase;
 use crate::vendors::Refusal;
 
 const TABLE: &str = include_str!("../../../../../fixtures/56578/progression/mission-items.tsv");
@@ -43,21 +44,47 @@ pub fn due(completed: impl Fn(u16) -> bool, given: &[u32]) -> Vec<u32> {
 /// Bungie's manifest, and their twins (hash +1, or -1 for Nightstalker) name none.
 const THIRD_SUBCLASS: [(u16, u32); 3] = [(248, 21_395_672), (247, 4_143_670_657), (249, 1_256_644_900)];
 
-/// The third subclasses of the completed missions that were never given, whatever the Guardian's class.
-pub fn subclasses_due(completed: impl Fn(u16) -> bool, given: &[u32]) -> Vec<u32> {
-    THIRD_SUBCLASS.into_iter().filter(|(a, s)| completed(*a) && !given.contains(s)).map(|(_, s)| s).collect()
+/// The Warmind in its three activities, and the Sparrow S-10 its Ghost links at the vehicle grid: a Guardian's first
+/// (Project Golden Age's recording of the original).
+const FIRST_SPARROW: ([u16; 3], u32) = ([170, 171, 608], 1_614_459_137);
+
+/// Lost to Light in its heroic activities, and the Black Spindle for the Ketch cleared in time. Finishing the mission the
+/// usual way does not give it.
+const KETCH_SECRET: ([u16; 3], u32) = ([239, 537, 594], 3_227_022_822);
+
+/// The character attribute that keeps the quest missions played as far as the film that gives the subclass: `[index, ..]`.
+/// It is given there, before the last fight, also to a Guardian who then leaves.
+pub const ATTR_EARNED: &str = "rewards.subclass_earned";
+
+/// Whether `activity` gives a subclass, the first Sparrow or the Black Spindle on the way.
+pub fn gives_midway(activity: u16) -> bool {
+    KETCH_SECRET.0.contains(&activity) || THIRD_SUBCLASS.iter().any(|(a, _)| *a == activity) || FIRST_SPARROW.0.contains(&activity)
 }
 
-/// Put one `token` into `chr`'s mission items, as `give` does: `Ok(false)` when one is held already, a refusal when
-/// there is no room (it stays due).
-pub fn hand_out<S: PlayerStore + Clone>(s: &mut S, t: &crate::tables::Tables, chr: CharacterId, token: u32) -> Result<bool, Refusal> {
+/// The third subclasses and the first Sparrow of the completed missions that were never given, whatever the Guardian's class.
+pub fn midway_due(completed: impl Fn(u16) -> bool, given: &[u32]) -> Vec<u32> {
+    let missions = THIRD_SUBCLASS.into_iter().chain(FIRST_SPARROW.0.map(|a| (a, FIRST_SPARROW.1)));
+    let mut owed: Vec<u32> = missions.filter(|(a, s)| completed(*a) && !given.contains(s)).map(|(_, s)| s).collect();
+    owed.dedup();
+    owed
+}
+
+/// The Black Spindle of a Ketch cleared (`earned` is [`ATTR_EARNED`]'s) that was never given.
+pub fn secret_due(earned: &[u32], given: &[u32]) -> Option<u32> {
+    let (activities, rifle) = KETCH_SECRET;
+    (activities.iter().any(|a| earned.contains(&(*a).into())) && !given.contains(&rifle)).then_some(rifle)
+}
+
+/// Put one `token` into `chr`'s inventory, as `give` does: `Ok(None)` when one is held already, a refusal when
+/// there is no room (it stays due). What has an instance (the Sparrow, the Black Spindle) still needs its item element.
+pub fn hand_out<S: PlayerStore + Clone>(s: &mut S, t: &crate::tables::Tables, chr: CharacterId, token: u32) -> Result<Option<Purchase>, Refusal> {
     let held = crate::content::item_index(token).is_some_and(|content| {
         t.items.get(&content).is_some_and(|row| store::count(s, store::owner_of(row.bucket, chr), row.bucket, content) > 0)
     });
     if held {
-        return Ok(false);
+        return Ok(None);
     }
-    crate::vendors::purchase::give(s, t, chr, token, 1).map(|_| true)
+    crate::vendors::purchase::give(s, t, chr, token, 1).map(Some)
 }
 
 #[cfg(test)]
@@ -83,14 +110,37 @@ mod tests {
     #[test]
     fn a_third_subclass_is_due_once_after_its_own_mission() {
         let t = crate::tables::tables();
-        assert!(subclasses_due(|_| false, &[]).is_empty());
+        assert!(midway_due(|_| false, &[]).is_empty());
         for (class, (mission, hash)) in THIRD_SUBCLASS.into_iter().enumerate() {
-            assert_eq!(subclasses_due(|a| a == mission, &[]), [hash]);
-            assert!(subclasses_due(|a| a == mission, &[hash]).is_empty());
+            assert_eq!(midway_due(|a| a == mission, &[]), [hash]);
+            assert!(midway_due(|a| a == mission, &[hash]).is_empty());
             let content = crate::content::item_index(hash).unwrap();
             assert_eq!(crate::player_store::subclass_class(content), Some(class as u8));
             assert_eq!(t.items[&content].bucket, 0x06);
         }
+    }
+
+    #[test]
+    fn the_warmind_gives_the_first_sparrow_once() {
+        assert_eq!(midway_due(|a| a == 170 || a == 171, &[]), [FIRST_SPARROW.1]);
+        assert!(midway_due(|a| a == 608, &[FIRST_SPARROW.1]).is_empty());
+        assert!(FIRST_SPARROW.0.into_iter().all(gives_midway));
+        let (t, mut s) = (crate::tables::tables(), memory());
+        assert!(hand_out(&mut s, t, CHR, FIRST_SPARROW.1).unwrap().is_some_and(|p| p.item.instance != 0));
+        assert!(hand_out(&mut s, t, CHR, FIRST_SPARROW.1).unwrap().is_none(), "held already");
+    }
+
+    #[test]
+    fn the_ketch_gives_the_black_spindle_once_and_the_mission_alone_does_not() {
+        assert!(midway_due(|a| a == 239, &[]).is_empty());
+        assert_eq!(secret_due(&[], &[]), None);
+        assert_eq!(secret_due(&[594], &[]), Some(KETCH_SECRET.1));
+        assert_eq!(secret_due(&[239, 594], &[KETCH_SECRET.1]), None);
+        assert!(KETCH_SECRET.0.into_iter().all(gives_midway));
+        let (t, mut s) = (crate::tables::tables(), memory());
+        assert!(hand_out(&mut s, t, CHR, KETCH_SECRET.1).unwrap().is_some_and(|p| p.item.instance != 0));
+        let content = crate::content::item_index(KETCH_SECRET.1).unwrap();
+        assert!(count(&s, owner_of(t.items[&content].bucket, CHR), t.items[&content].bucket, content) == 1);
     }
 
     #[test]
@@ -100,7 +150,7 @@ mod tests {
         let all: Vec<u32> = table().into_iter().map(|r| r.1).collect();
         let gave: Vec<bool> = all.iter().map(|&h| hand_out(&mut s, t, CHR, h).is_ok()).collect();
         assert_eq!(gave.iter().filter(|g| **g).count(), 10, "the mission bucket's ten slots");
-        assert_eq!(hand_out(&mut s, t, CHR, all[0]).unwrap(), false);
+        assert!(hand_out(&mut s, t, CHR, all[0]).unwrap().is_none());
     }
 
     /// Every token a sale takes (the three that are traded for included): a level 20 Guardian of each class holding one

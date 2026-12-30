@@ -133,7 +133,7 @@ The activity host does not send `squad_kill` or `kill` today. With `D1_SCRIPTS_K
 | `incidents_path` | `ps4/fixtures/56578/incidents-56578.tsv` if present | the incident catalogue |
 | `phase_index` | 0 | start at a later phase (resume, debugging) |
 | `tick_hz` | 10 | script ticks per second |
-| `seed` | 1 | the scripts' random seed |
+| `seed` | 1 | the scripts' random seed. The host sends a new one for each run and logs it (`random seed N`) |
 | `log` | none | `"lua"` sends every Lua note as `log` |
 
 **The content export.** `tools/export-bundles.mjs` writes one file per world into a private
@@ -216,6 +216,7 @@ BullShcript's scheduler is left as it is.
 | `actor` | `behaviour.awarenessFlags`, `awarenessMask` | `set_control_flag(8 or 16, on)` | the two flags go with BullShcript's own four, in the same words |
 | `object` | `commands[]` | `make_carryable()`, `show_marker(which)`, `hide_marker(which)`, `snap_device_position(p)` | `{carry}`, `{marker: {shown, which}}`, `{device: {channels}}`: what the client is to do with the object besides making it |
 | `device` | `snap` | `snap_device_position(p)` on a device row | the device is there at once; without it, it moves there |
+| `object` | `place` | `set_object_place(n)` | which of the places its row has in content the object stands at, from 0; absent: as it was, the first for a new row |
 | `object` | `objectTimer.total` | `activate(seconds)`, `add_time(seconds)` | the whole of its time, which is what the client draws the rest against |
 | `machine` | `performance`, `cues[]` | `start_performance(name, over)`, `cue_performance(name[, of])`, `stop_performance()` | `{generation, name, override}`: a performance by name and the one that is to follow it, and the cues given since |
 | `objectFilter` | `predicates[]` | `add_player`, `add_status`, `leave_out_status`, `leave_out(volume)`, `keep_in(volume)` | besides BullShcript's: `{kind: "player", item: {player}}`, `{kind: "status", statusNameHash, remove}`, `{kind: "volume", item, inside, remove}`, applied one after the other |

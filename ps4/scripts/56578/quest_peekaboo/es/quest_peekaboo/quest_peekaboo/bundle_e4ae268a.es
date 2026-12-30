@@ -4,8 +4,9 @@
 # es\quest_peekaboo\quest_peekaboo\bundle_e4ae268a.es
 #
 # Blighted Coven (261). Phase and wave order are ours, inferred from 56578 names and slice
-# membership. The exterior blights use their defenders as a stand-in. Destruction is not reported
-# here. Inside, clear the numbered groups and reach quarantine before the wizards.
+# membership. Each of the four exterior blights counts as purged once it is destroyed or its own
+# defenders are dead (ours). Inside, clear the numbered groups and reach quarantine before the
+# wizards, whose deaths end the mission.
 
 @activity_bundle(0xe4ae268a)
 bool attack_done = false
@@ -44,6 +45,23 @@ quest_peekaboo_squadwait cw_18
 quest_peekaboo_squadwait cw_19
 quest_peekaboo_squadwait cw_20
 quest_peekaboo_squadwait cw_21
+
+# Ours: the next group comes when 2 or fewer of this one are left (see tools/strike-gen/waves.mjs). A squad counts once reported.
+def squads_low(squads, groups, n):
+    ok = true
+    left = 0
+    for sq in squads:
+        if not squad_gone(sq):
+            if not sq.was_reported_alive():
+                ok = false
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            if not squad_gone(sq):
+                if not sq.was_reported_alive():
+                    ok = false
+                left = left + sq.alive_count()
+    return ok and left <= n
 
 def arm_squad(sq):
     pass
@@ -179,26 +197,26 @@ script carry_clock():
         if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending():
             if idle_after([l0_captain_squad, l0_thrall_squad, l1_front_ambush_squad, l1_front_thrall_squad, l1_rear_captain_squad, l1_rear_trooper_squad, l1_turret_squad, l1_rear_sniper_squads[0], l1_rear_sniper_squads[1], l2_boss_squad, l2_thrall_squads[0], l2_thrall_squads[1], l2_thrall_squads[2], l2_knight_squads[0], l2_knight_squads[1], l2_knight_squads[2], l2_turret_squads[0], l2_turret_squads[1], l2_turret_squads[2], l2_minion_squads[0], l2_minion_squads[1], l2_minion_squads[2]], []) > 0:
                 cw_0.give_up("l0_captain_squad", l0_captain_squad, true)
-                cw_1.give_up("l0_thrall_squad", l0_thrall_squad, true)
+                cw_1.give_up("l0_thrall_squad", l0_thrall_squad, false)
                 cw_2.give_up("l1_front_ambush_squad", l1_front_ambush_squad, false)
-                cw_3.give_up("l1_front_thrall_squad", l1_front_thrall_squad, true)
+                cw_3.give_up("l1_front_thrall_squad", l1_front_thrall_squad, false)
                 cw_4.give_up("l1_rear_captain_squad", l1_rear_captain_squad, true)
                 cw_5.give_up("l1_rear_trooper_squad", l1_rear_trooper_squad, true)
                 cw_6.give_up("l1_turret_squad", l1_turret_squad, true)
                 cw_7.give_up("l1_rear_sniper_squads[0]", l1_rear_sniper_squads[0], false)
                 cw_8.give_up("l1_rear_sniper_squads[1]", l1_rear_sniper_squads[1], false)
                 cw_10.give_up("l2_thrall_squads[0]", l2_thrall_squads[0], false)
-                cw_11.give_up("l2_thrall_squads[1]", l2_thrall_squads[1], true)
-                cw_12.give_up("l2_thrall_squads[2]", l2_thrall_squads[2], true)
+                cw_11.give_up("l2_thrall_squads[1]", l2_thrall_squads[1], false)
+                cw_12.give_up("l2_thrall_squads[2]", l2_thrall_squads[2], false)
                 cw_13.give_up("l2_knight_squads[0]", l2_knight_squads[0], true)
                 cw_14.give_up("l2_knight_squads[1]", l2_knight_squads[1], false)
                 cw_15.give_up("l2_knight_squads[2]", l2_knight_squads[2], false)
                 cw_16.give_up("l2_turret_squads[0]", l2_turret_squads[0], true)
                 cw_17.give_up("l2_turret_squads[1]", l2_turret_squads[1], true)
                 cw_18.give_up("l2_turret_squads[2]", l2_turret_squads[2], true)
-                cw_19.give_up("l2_minion_squads[0]", l2_minion_squads[0], true)
-                cw_20.give_up("l2_minion_squads[1]", l2_minion_squads[1], true)
-                cw_21.give_up("l2_minion_squads[2]", l2_minion_squads[2], true)
+                cw_19.give_up("l2_minion_squads[0]", l2_minion_squads[0], false)
+                cw_20.give_up("l2_minion_squads[1]", l2_minion_squads[1], false)
+                cw_21.give_up("l2_minion_squads[2]", l2_minion_squads[2], false)
             elif (cw_0.met(l0_captain_squad) or cw_1.met(l0_thrall_squad) or cw_2.met(l1_front_ambush_squad) or cw_3.met(l1_front_thrall_squad) or cw_4.met(l1_rear_captain_squad) or cw_5.met(l1_rear_trooper_squad) or cw_6.met(l1_turret_squad) or cw_7.met(l1_rear_sniper_squads[0]) or cw_8.met(l1_rear_sniper_squads[1]) or cw_10.met(l2_thrall_squads[0]) or cw_11.met(l2_thrall_squads[1]) or cw_12.met(l2_thrall_squads[2]) or cw_13.met(l2_knight_squads[0]) or cw_14.met(l2_knight_squads[1]) or cw_15.met(l2_knight_squads[2]) or cw_16.met(l2_turret_squads[0]) or cw_17.met(l2_turret_squads[1]) or cw_18.met(l2_turret_squads[2]) or cw_19.met(l2_minion_squads[0]) or cw_20.met(l2_minion_squads[1]) or cw_21.met(l2_minion_squads[2])) and fight_quiet([l0_captain_squad, l0_thrall_squad, l1_front_ambush_squad, l1_front_thrall_squad, l1_rear_captain_squad, l1_rear_trooper_squad, l1_turret_squad, l1_rear_sniper_squads[0], l1_rear_sniper_squads[1], l2_boss_squad, l2_thrall_squads[0], l2_thrall_squads[1], l2_thrall_squads[2], l2_knight_squads[0], l2_knight_squads[1], l2_knight_squads[2], l2_turret_squads[0], l2_turret_squads[1], l2_turret_squads[2], l2_minion_squads[0], l2_minion_squads[1], l2_minion_squads[2]]):
                 cw_0.leave_out("l0_captain_squad", l0_captain_squad)
                 cw_1.leave_out("l0_thrall_squad", l0_thrall_squad)
@@ -226,10 +244,6 @@ script carry_clock():
 def lone(sq):
     if sq == l0_captain_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l0_thrall_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l1_front_thrall_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l1_rear_captain_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l1_rear_trooper_squad:
@@ -238,10 +252,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l2_boss_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l2_thrall_squads[1]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l2_thrall_squads[2]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l2_knight_squads[0]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l2_turret_squads[0]:
@@ -249,12 +259,6 @@ def lone(sq):
     if sq == l2_turret_squads[1]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l2_turret_squads[2]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l2_minion_squads[0]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l2_minion_squads[1]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l2_minion_squads[2]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     return false
 
@@ -407,7 +411,7 @@ script sc_attack():
     place_squads([l0_captain_squad, l0_thrall_squad], [])
     sleep_until(squads_dead([l0_captain_squad, l0_thrall_squad], []))
     place_squads([l1_front_ambush_squad, l1_front_thrall_squad, l1_rear_captain_squad, l1_rear_trooper_squad, l1_turret_squad], [l1_rear_sniper_squads])
-    sleep_until(squads_dead([l1_front_ambush_squad, l1_front_thrall_squad, l1_rear_captain_squad, l1_rear_trooper_squad, l1_turret_squad], [l1_rear_sniper_squads]))
+    sleep_until(squads_dead([l1_front_ambush_squad, l1_front_thrall_squad, l1_rear_captain_squad, l1_rear_trooper_squad, l1_turret_squad], [l1_rear_sniper_squads]) or (squads_low([l1_front_ambush_squad, l1_front_thrall_squad, l1_rear_trooper_squad, l1_turret_squad], [l1_rear_sniper_squads], 2) and squads_dead([l1_rear_captain_squad], [])))
     place_squads([l2_boss_squad], [l2_thrall_squads, l2_knight_squads, l2_turret_squads, l2_minion_squads])
     sleep_until(squads_dead([l2_boss_squad], [l2_thrall_squads, l2_knight_squads, l2_turret_squads, l2_minion_squads]))
     attack_done = true

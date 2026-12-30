@@ -966,6 +966,11 @@ pub struct ActivityInstance {
     remapped_launch: Option<u32>,
     /// The Private Match game type launched, when `activity_index` is the map it plays on.
     launched_mode: Option<u16>,
+    /// What each Crucible playlist of the Director can be, and what the launched one is on this host.
+    playlist_entries: std::sync::Arc<crate::playlist_entries::PlaylistEntries>,
+    playlist_entry: Option<crate::playlist_entries::Picked>,
+    /// [`crate::content_options::enabled`].
+    content_options: bool,
     /// ⭐ `D1_AH_SENSOR_STAMP=1`: frame udt 5 as the live hosts did (see [`SensorStamp`]).
     /// `None` (default) keeps every frame as built: stamp 0, `init = 1`, no heartbeats.
     sensor_stamp: Option<SensorStamp>,
@@ -1295,6 +1300,9 @@ impl ActivityInstance {
             activity_remaps: std::collections::HashSet::new(),
             remapped_launch: None,
             launched_mode: None,
+            playlist_entries: Default::default(),
+            playlist_entry: None,
+            content_options: crate::content_options::enabled(),
             sensor_last_sent: None,
             sensor_stamp: None,
             script_bridge: None,
@@ -1599,10 +1607,20 @@ impl ActivityInstance {
     fn pay_opened(&self, opened: crate::gather::Opened, image: &[u8]) {
         let (Some(id), Some((_, place))) = (self.joined_identity().map(<[u8]>::to_vec), crate::gather::report(image)) else { return };
         let at = place.map(f32::from_bits);
+        let who = crate::rewards::CharacterRef { identity: id };
+        if opened == crate::gather::Opened::PrisonBigChest {
+            let hash = crate::activity_driver::Framework::get().and_then(|fw| self.framework_hash(fw)).or(self.followed.map(|(h, _)| h)).unwrap_or(0);
+            tracing::info!("⭐ gathered: {opened:?} at {at:?} in {hash:#010x}");
+            if let Some(cfg) = &self.script_config {
+                crate::script_bridge::pay_prison_chest(&cfg.rewards, &who, hash);
+            } else if let Some(forwarder) = &self.step_forwarder {
+                crate::script_bridge::pay_prison_chest(forwarder, &who, hash);
+            }
+            return;
+        }
         let roll = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), place);
         let stacks = crate::gather::pays(opened, crate::open_world::Destination::from_world_name(&self.activity_name), roll);
         tracing::info!("⭐ gathered: {opened:?} at {at:?} on {:?}: {stacks:?}", self.activity_name);
-        let who = crate::rewards::CharacterRef { identity: id };
         if let Some(cfg) = &self.script_config {
             crate::script_bridge::pay_stacks(&cfg.rewards, &who, &stacks);
         } else if let Some(forwarder) = &self.step_forwarder {
@@ -1851,6 +1869,8 @@ impl ActivityInstance {
             if matches!(msg, ClientMessage::JoinRequest { .. }) {
                 // The start slice set this join serves: a script phase there needs no teleport.
                 b.set_served_start(self.start_region.map(|(r, _)| r));
+                b.set_public_regions(&self.public_regions);
+                b.set_spawn_transitions(self.spawn_transitions);
                 // Run fg2i: the activity the client launched, when a remap served another.
                 b.set_remapped_launch(self.remapped_launch);
                 // #1285: a strike or story playlist's member is granted as the playlist.
@@ -1878,6 +1898,7 @@ impl ActivityInstance {
                     c.joined_world = Some(world);
                     c.world_bubbles = bubbles;
                     c.launched_hash = followed.map(|(h, _)| h);
+                    c.launched_record = self.playlist_entry.map(|p| p.mode);
                 }
                 c.on_client_message(msg, host, index, slot, physics, now);
             }
@@ -1995,6 +2016,10 @@ impl ActivityInstance {
         self.strike_playlists = playlists;
     }
 
+    pub fn set_playlist_entries(&mut self, entries: std::sync::Arc<crate::playlist_entries::PlaylistEntries>) {
+        self.playlist_entries = entries;
+    }
+
     /// The `(hash, index)` launched on `host`, if the table knows it: the activity its startup request
     /// named, else the followed file's. The file has one line for every player of the server, so on a
     /// shared one it can name what somebody else launched since.
@@ -2010,6 +2035,12 @@ impl ActivityInstance {
             return crate::noworld::pick_member(members, mission.or(host).unwrap_or(self.ah_id)).map(|i| (hash, i));
         }
         table.get(&hash).map(|&i| (hash, i))
+    }
+
+    /// The index of the strike or story playlist this instance was launched from.
+    fn launched_playlist(&self) -> Option<u16> {
+        let (hash, _) = self.followed.filter(|(h, _)| self.strike_playlists.contains_key(h))?;
+        self.launched_hashes.iter().find(|(_, h)| **h == hash).map(|(i, _)| *i)
     }
 
     pub fn set_sensor_phase_file(
@@ -2414,6 +2445,16 @@ impl ActivityInstance {
         now.saturating_duration_since(self.last_pushed)
     }
 
+    /// What the content gives the served activity and the playlist it was launched from, with the knob on and outside the
+    /// Crucible, whose game types keep their options to themselves.
+    fn content_options(&self) -> Vec<(u32, crate::messages::OptionValue)> {
+        if !self.content_options || self.activity_name.starts_with("pvp_") {
+            return Vec::new();
+        }
+        let launched = self.followed.map(|(hash, _)| hash);
+        crate::content_options::of(self.activity_index, launched, d1_bap::modifier_weeks::now(), own_rules())
+    }
+
     /// `global_activity_state` for this instance, falling back to an empty one rather than
     /// dropping the push. Used by the join, by `udt 17`, and by the heartbeat.
     fn publish_activity_state(&self) -> AhPush {
@@ -2422,7 +2463,14 @@ impl ActivityInstance {
         // ⭐⭐ The field rung 33 gates on. See `GlobalActivityState::ACTIVITY_INDEX`.
         s.set_activity_index(self.activity_index);
         // a Private Match game type is also the playlist the client takes the mode from
-        name_playlist(&mut s, self.launched_mode.unwrap_or(self.activity_index), std::env::var("D1_AH_PLAYLIST_ACTIVITIES").ok().as_deref(), public_ambient(), own_rules());
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let own = own_rules_for(&env("D1_AH_OWN_RULES"), &env("D1_AH_SCRIPTS_ROWS_ACTIVITIES"), self.activity_index, &self.activity_name)
+            .then(|| self.launched_playlist());
+        match self.playlist_entry {
+            // A playlist of the Director: the client takes the mode of the entry that is played.
+            Some(p) => s.set_playlist(p.playlist, p.entry),
+            None => name_playlist(&mut s, self.launched_mode.unwrap_or(self.activity_index), std::env::var("D1_AH_PLAYLIST_ACTIVITIES").ok().as_deref(), public_ambient(), own),
+        }
         // ⭐⭐ The field that aborts rung 33's world transition when it disagrees with content.
         s.set_activity_checksum(self.activity_checksum);
         // ⭐⭐ The bubble count + unchosen bytes that FUN_002A0320 validates right after. Bounded
@@ -2438,6 +2486,12 @@ impl ActivityInstance {
         }
         if let Some((region, hash)) = self.start_region {
             s.set_start_region(region, hash);
+        }
+        // D1_AH_CONTENT_OPTIONS: the modifiers and other options the content gives this activity and its playlist.
+        for (name, value) in self.content_options() {
+            if let Err(e) = s.set_option(name, value) {
+                tracing::warn!("activity option {name:#010x} for activity {}: {e}", self.activity_index);
+            }
         }
         // D1_AH_CRUCIBLE_IS_FFA: the client's `is_ffa` bool option (FNV-1), which makes its
         // scoreboard drop the two team widgets. Before the knob below, so an explicit option wins.
@@ -2665,6 +2719,14 @@ impl ActivityInstance {
                     tracing::info!("⭐ private match: game type {mode} on map {map}");
                     self.activity_index = map;
                 }
+                // A Crucible playlist of the Director: one entry of its own list, the same for everybody on this host.
+                let started = self.group.as_ref().and_then(|g| g.launched_at(host)).unwrap_or(0);
+                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                self.playlist_entry = followed.and_then(|(hash, _)| self.playlist_entries.pick(hash, host ^ started, unix)).filter(|p| self.world_table.contains_key(&p.activity));
+                if let Some(p) = self.playlist_entry {
+                    tracing::info!("⭐ crucible playlist {}: entry {} on map {}, mode {:#010x}", p.playlist, p.entry, p.activity, p.mode);
+                    (self.launched_mode, self.activity_index) = (Some(p.playlist), p.activity);
+                }
                 self.presence = crate::discord_status::announce(self.activity_index, &self.presence_peer, self.fireteam_size());
                 self.cast = None;
                 let mut cast = None;
@@ -2675,6 +2737,11 @@ impl ActivityInstance {
                     );
                     self.activity_name = w.name;
                     self.activity_checksum = w.checksum;
+                    let options = self.content_options();
+                    if !options.is_empty() {
+                        tracing::info!("⭐ activity {} (launched {:x?}): {} options of the content (D1_AH_CONTENT_OPTIONS): {options:x?}",
+                            self.activity_index, self.followed.map(|f| f.0), options.len());
+                    }
                     self.bubble_count = w.bubble_count;
                     self.bubble_chosen = w.chosen;
                     self.public_regions = w.public_regions;
@@ -3816,24 +3883,22 @@ impl ActivityInstance {
             b.on_sense(&update.counts, &update.squads);
             b.on_row_states(&update.rows);
         } else if self.public_sense && self.script_bridge.is_none() && update.epoch == self.squad_live.epoch() {
-            self.forward_sense(&update.counts, &update.squads, &update.tallies);
+            self.forward_sense(&update);
         }
         self.squad_live.apply(update);
     }
 
     /// `D1_AH_SCRIPTS_PUBLIC_SENSE`: a public instance's squad and player-monitor counts go to the
-    /// mission bridge its join named (process-wide link), which takes them as its own connection's.
-    fn forward_sense(
-        &mut self,
-        counts: &[crate::sense::SquadCount],
-        squads: &[crate::script_bridge::SquadSense],
-        tallies: &[crate::sense::SquadTally],
-    ) {
-        if counts.is_empty() && squads.is_empty() && tallies.is_empty() {
+    /// mission bridge its join named (process-wide link), which takes them as its own connection's. So does what the game that
+    /// runs the area says of the mission's other rows there: its objects, zones, effects and scans.
+    fn forward_sense(&mut self, update: &crate::sense::SenseUpdate) {
+        let Some((mh, runs)) = self.public.as_ref().and_then(|p| Some((p.mission_host()?, p.runs_the_world()))) else { return };
+        let (counts, squads, tallies) = (&update.counts, &update.squads, &update.tallies);
+        let rows = if runs { update.rows.as_slice() } else { &[] };
+        if counts.is_empty() && squads.is_empty() && tallies.is_empty() && rows.is_empty() {
             return;
         }
-        let Some(mh) = self.public.as_ref().and_then(|p| p.mission_host()) else { return };
-        if !crate::script_bridge::interaction_links().deliver_senses(mh, counts, squads, tallies) && !self.sense_drop_logged {
+        if !crate::script_bridge::interaction_links().deliver_senses(mh, counts, squads, tallies, rows) && !self.sense_drop_logged {
             self.sense_drop_logged = true;
             tracing::warn!(
                 "public instance {:#x}: udt 6 counts not passed on: no mission bridge is registered for mission host {mh:#x}",
@@ -4541,20 +4606,30 @@ impl ActivityInstance {
 /// the activity's options and the extras the client adds to a player by them (`0x7DDC60`), and those of activity 0 are the
 /// Tower's.
 ///
-/// `own_rules` (`D1_AH_OWN_RULES=1`): any other activity names no playlist (`0xFFFF`, the client's own word for none, written at
-/// `0x78E09B`), so the client takes the activity's own mode (`0x3DD21A` reads the launched record's `+0xA4`): a raid's
-/// respawn rules and scoreboard instead of the Tower's.
-fn name_playlist(s: &mut GlobalActivityState, index: u16, knob: Option<&str>, ambient: bool, own_rules: bool) {
+/// `own` ([`own_rules_for`]): any other activity names the strike or story playlist it was launched from, or no playlist
+/// (`0xFFFF`, the client's own word for none, written at `0x78E09B`), so the client takes the playlist's or the activity's
+/// own mode (`0x3DD21A` reads the record's `+0xA4`): a mission's 5 s before one stands up again, a raid's respawn rules
+/// and scoreboard, instead of the Tower's. The client's list of modifiers in an activity reads the playlist here too
+/// (`0x78E080`).
+fn name_playlist(s: &mut GlobalActivityState, index: u16, knob: Option<&str>, ambient: bool, own: Option<Option<u16>>) {
     if playlist_named(index, knob, ambient) {
         s.set_playlist(index, 0);
-    } else if own_rules {
-        s.set_playlist(u16::MAX, 0);
+    } else if let Some(playlist) = own {
+        s.set_playlist(playlist.unwrap_or(u16::MAX), 0);
     }
 }
 
-/// `D1_AH_OWN_RULES=1`, see [`name_playlist`].
+/// `D1_AH_OWN_RULES=1`: every activity runs under its own rules, see [`name_playlist`].
 pub fn own_rules() -> bool {
     std::env::var("D1_AH_OWN_RULES").as_deref() == Ok("1")
+}
+
+/// Whether the activity `index` in `world` runs under its own rules: with `D1_AH_OWN_RULES` 1 every one, with `missions`
+/// every one outside the Crucible but those whose darkness zones hold the dead (`holds`, `D1_AH_SCRIPTS_ROWS_ACTIVITIES`;
+/// empty = everywhere). Those are the raids: by their own rules nobody stands up again there, not even after the wipe.
+fn own_rules_for(knob: &str, holds: &str, index: u16, world: &str) -> bool {
+    let held = holds.trim().is_empty() || holds.split(',').any(|t| t.trim().parse() == Ok(index));
+    knob == "1" || knob == "missions" && !held && !world.starts_with("pvp_")
 }
 
 /// Whether the `D1_AH_PLAYLIST_ACTIVITIES` list names `index`, or `ambient` is on and it is a patrol.
@@ -5105,23 +5180,45 @@ mod tests {
         };
         for knob in [None, Some(""), Some("400,402"), Some("junk")] {
             let mut s = base();
-            name_playlist(&mut s, 401, knob, true, false);
+            name_playlist(&mut s, 401, knob, true, None);
             assert_eq!(s.blob, base().blob, "knob {knob:?}: byte-identical");
         }
         let mut s = base();
-        name_playlist(&mut s, 401, Some("400, 401"), false, true);
+        name_playlist(&mut s, 401, Some("400, 401"), false, Some(None));
         let at = GlobalActivityState::ACTIVITY_INDEX + 2;
         let diff: Vec<usize> = s.blob.iter().zip(&base().blob).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
         assert!(diff.iter().all(|i| (at..at + 6).contains(i)), "only +0x682..+0x688 change: {diff:?}");
         assert_eq!(u16::from_le_bytes([s.blob[at], s.blob[at + 1]]), 401);
         // With its own rules an activity that is on no list names no playlist.
         let mut s = base();
-        name_playlist(&mut s, 15, Some("400, 401"), false, true);
+        name_playlist(&mut s, 15, Some("400, 401"), false, Some(None));
         assert_eq!(s.blob[at..at + 6], [0xFF, 0xFF, 0, 0, 0, 0]);
+        // Launched from a playlist, it names that.
+        let mut s = base();
+        name_playlist(&mut s, 15, None, false, Some(Some(627)));
+        assert_eq!(s.blob[at..at + 6], [0x73, 0x02, 0, 0, 0, 0]);
         // the patrols are listed only with D1_AH_PUBLIC_AMBIENT on
         for index in PATROL_PLAYLISTS {
             assert!(playlist_named(index, None, true) && !playlist_named(index, Some("400,401"), false), "{index}");
         }
+    }
+
+    /// `D1_AH_OWN_RULES=missions`: missions and strikes, not the raids nor the Crucible; 1 is everything, nothing is nothing.
+    #[test]
+    fn missions_and_strikes_run_under_their_own_rules() {
+        let of = |knob: &str, index, world: &str| own_rules_for(knob, "12, 13,160", index, world);
+        assert!(of("missions", 164, "act_cosmo_m0_highway") && of("missions", 564, "strike_oyster"));
+        assert!(!of("missions", 13, "venus_raid_1") && !of("missions", 131, "pvp_anomaly"));
+        assert!(!own_rules_for("missions", "", 164, "act_cosmo_m0_highway"), "the zones hold everywhere");
+        assert!(of("1", 13, "venus_raid_1") && !of("", 164, "act_cosmo_m0_highway"));
+        // The strike's instance knows its playlist.
+        let (mut i, _) = instance();
+        i.set_strike_playlists([(0xA085_18F5, vec![564])].into_iter().collect());
+        i.set_launched_hashes([(627, 0xA085_18F5), (564, 0xFD91_2996)].into_iter().collect());
+        i.followed = Some((0xA085_18F5, 564));
+        assert_eq!(i.launched_playlist(), Some(627));
+        i.followed = Some((0xFD91_2996, 564));
+        assert_eq!(i.launched_playlist(), None, "launched by itself");
     }
 
     /// Tests that set the public-threshold knobs own the process environment one at a time.
@@ -5467,6 +5564,69 @@ mod tests {
         assert_ne!(want.blob, mayhem_off.blob, "knob off: no option");
         assert_eq!(mayhem_on.blob, want.blob);
         assert_eq!(control_on.blob, control_off.blob, "a team mode: no option");
+    }
+
+    /// A Crucible playlist of the Director is served as one entry of its list: the entry's map, and the playlist and the
+    /// entry's place in it for the client to take the mode from. A map nobody serves changes nothing.
+    #[test]
+    fn a_directors_playlist_is_served_as_an_entry_of_its_list() {
+        const FREELANCE: u32 = 0x9D97_917F;
+        let file = std::env::temp_dir().join(format!("d1ah-playlist-{}.txt", std::process::id()));
+        std::fs::write(&file, FREELANCE.to_string()).unwrap();
+        let rows = "364\t0x9d97917f\t0\t0\t131\t0xa\t0xd10020e4\t-\n364\t0x9d97917f\t1\t1\t133\t0xb\t0x5acde7cf\t-\n";
+        let entries = crate::playlist_entries::PlaylistEntries::parse(rows, "", &|_| true, Default::default()).unwrap();
+        let entries = std::sync::Arc::new(entries);
+        let state = |served: u16| {
+            let (mut i, now) = instance();
+            i.set_activity_follow(file.clone(), [(FREELANCE, 364u16)].into_iter().collect());
+            i.set_playlist_entries(entries.clone());
+            i.set_world_table(std::collections::HashMap::from([(served, served_world(None))]));
+            let out = i.on_client_message(&join_request([0; 4]), now);
+            let s = out.into_iter().find_map(|p| if let AhMessage::GlobalActivityState(s) = p.message { Some(s) } else { None }).expect("udt 1");
+            (i.activity_index(), s)
+        };
+        let ((on_map, s), (left, without)) = (state(133), state(200));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((on_map, left), (133, 364));
+        let mut want = s.clone();
+        want.set_activity_index(133);
+        want.set_playlist(364, 1);
+        assert_eq!(s.blob, want.blob, "Freelance's second entry, a Salvage");
+        let mut other = without.clone();
+        other.set_playlist(364, 1);
+        assert_ne!(other.blob, without.blob, "nothing is named without a map");
+    }
+
+    /// D1_AH_CONTENT_OPTIONS: a strike launched from the Nightfall carries the Nightfall's options in udt 1, the same strike
+    /// launched by itself only its own, and without the knob there are none.
+    #[test]
+    fn a_strike_carries_the_modifiers_of_the_playlist_it_was_launched_from() {
+        const NIGHTFALL: u32 = 0xA085_18F5; // 627
+        const STRIKE: u32 = 0x0F7D_7140; // 484, one of its strikes
+        let file = std::env::temp_dir().join(format!("d1ah-options-{}.txt", std::process::id()));
+        let options = |hash: u32, on: bool| {
+            std::fs::write(&file, hash.to_string()).unwrap();
+            let (mut i, now) = instance();
+            i.content_options = on;
+            i.set_activity_name("strike_reliquary");
+            i.set_activity_follow(file.clone(), [(STRIKE, 484)].into_iter().collect());
+            i.set_strike_playlists([(NIGHTFALL, vec![484])].into_iter().collect());
+            let out = i.on_client_message(&join_request([0; 4]), now);
+            let state = out.into_iter().find_map(|p| match p.message {
+                AhMessage::GlobalActivityState(s) => Some(s),
+                _ => None,
+            });
+            let state = state.expect("the join publishes udt 1");
+            assert_eq!(state.activity_index(), 484);
+            state.struct_bytes().expect("every option's type has an encoding");
+            state.launch_slot_count() as usize
+        };
+        let count = |launched| crate::content_options::of(484, Some(launched), d1_bap::modifier_weeks::now(), own_rules()).len();
+        assert_eq!(options(NIGHTFALL, false), 0);
+        assert_eq!(options(STRIKE, true), count(STRIKE));
+        assert_eq!(options(NIGHTFALL, true), count(NIGHTFALL));
+        assert!(count(NIGHTFALL) > count(STRIKE), "the playlist's are more");
+        let _ = std::fs::remove_file(&file);
     }
 
     /// ⭐ Activity follow: the join publishes the index the followed hash names, re-read per join,
@@ -7353,6 +7513,35 @@ mod tests {
         let (mut j, now) = public_instance(false);
         j.on_client_message(&msg, now);
         assert!(queue.lock().unwrap().is_empty(), "knob off: nothing");
+    }
+
+    /// `D1_AH_SCRIPTS_PUBLIC_SENSE`: what the game that runs a public area says of its things goes to the mission. Another
+    /// member's game may not have them loaded: its word that they are gone does not. Synthetic ids.
+    #[test]
+    fn only_the_game_that_runs_a_public_area_speaks_for_its_things() {
+        use crate::public_host::*;
+        use crate::public_registry::PublicRegistry;
+        use std::sync::{Arc, Mutex};
+        const MISSION: u64 = 0xD1A0_0000_0000_7EA2;
+        let queue = crate::script_bridge::SenseQueue::default();
+        crate::script_bridge::interaction_links().insert_senses(MISSION, &queue);
+        for (guest, told) in [(false, 1), (true, 0)] {
+            let (mut i, now) = instance();
+            let mut p = PublicHost::new(Arc::default(), Arc::new(Mutex::new(PublicRegistry::new(1))));
+            p.set_guest(guest);
+            i.set_public_host(p);
+            i.public_sense = true;
+            let mut img = vec![0u8; 0x100];
+            img[JOIN_SESSION_TYPE] = 3;
+            img[JOIN_MISSION_HOST..JOIN_MISSION_HOST + 8].copy_from_slice(&MISSION.to_le_bytes());
+            i.on_client_message(&ClientMessage::from_struct_image(3, &img).unwrap(), now);
+            i.public.as_mut().unwrap().set_guest(guest);
+            let rows = vec![crate::sense::RowStateSense { group: 0xD7F6_8DA0, kind: 4, index: 52, image: vec![1, 0, 0, 0, 0] }];
+            let counts = vec![crate::sense::SquadCount { group: 0xD7F6_8DA0, kind: 1, index: 0, live: 2 }];
+            i.on_sense_update(crate::sense::SenseUpdate { epoch: i.squad_epoch(), generation: 1, counts, squads: vec![], player_rows: vec![], rows, tallies: vec![] });
+            let parcel = queue.lock().unwrap().pop_front().expect("the counts go on for every member");
+            assert_eq!((parcel.0.len(), parcel.3.len()), (1, told), "guest {guest}");
+        }
     }
 
     /// ⭐ D1_AH_SCRIPTS_INTERACTABLE, through the client's own codec (needs the eboot): a public

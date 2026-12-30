@@ -28,6 +28,7 @@ pub mod loot;
 pub mod mission_items;
 pub mod placeholders;
 pub mod player_store_adapter;
+pub mod prison_chest;
 pub mod public_event;
 pub mod records;
 pub mod remote;
@@ -190,6 +191,7 @@ pub const RULES: &[Rule] = &[
     rule("engram.min_tier", "An engram never decrypts below its own tier (no materials from Legendary engrams)", "Patch notes 2.0.0 (Legendary engrams no longer give materials); community for the general rule", Community),
     rule("engram.upgrade", "Chance to decrypt one tier higher: 0", "Placeholder, needs evidence (not public)", Placeholder),
     rule("engram.pool", "Decrypt pools per slot from the community engram pages", "cryptarch-guide rewardBoxData (legendary-/exotic-<slot>-engram)", Community),
+    rule("engram.level_band", "A Common, Uncommon or Rare engram gives the items of the highest drop band the Guardian's level reaches, below level 40 with that band's Attack or Defense", "Manifest: DestinyInventoryItemDefinition.sources (minLevelRequired, computedStats) of the rows naming Strike, else Crucible (drop_bands.tsv). That an engram opens into those rows is inferred: the Rare engrams name the same two sources", Verified),
     rule("engram.pool.fallback", "Without a community pool: every instanced item of that tier, bucket and class; for Rare and higher, only those whose primary maximum reaches the Light cap", "Placeholder, needs evidence", Placeholder),
     rule("engram.uncommon_convert", "Level-40 characters turn Uncommon engrams into weapon or armour materials on pickup", "Patch notes 2.5.0", Verified),
     rule("engram.uncommon_convert.amount", "One material per converted engram", "Placeholder, needs evidence", Placeholder),
@@ -220,7 +222,7 @@ pub const RULES: &[Rule] = &[
     rule("grid.random_roll", "Random nodes pick one of their steps uniformly when the instance is made", "Placeholder distribution, needs evidence", Placeholder),
     rule("grid.node_cost", "A node costs the requirement set its step names (four sets: the element's byte +0x86 picks); subclass nodes are free", "Client content: talent grid steps and the requirement table 0x80A5E242, equal to the manifest on every step", Verified),
     rule("grid.xp_share", "Every equipped item with a grid, and the subclass, gains the full XP the character earns", "Community (that they all gain); the split is a placeholder, needs evidence", Placeholder),
-    rule("kill.xp", "Each enemy kill pays the character and its equipped items 20 XP (D1_KILL_XP)", "Six live captures, 51539: 20 was the commonest amount (353 of 1008 kills), then 35 and 55. Stand-in, needs evidence: the enemy's rank is not read from the kill chain, so every kill pays 20", Placeholder),
+    rule("kill.xp", "A kill pays by its enemy and its yellow bar (data/social/kill-xp.tsv), a boss 250, cut by how far the Guardian stands above the activity's level; the other equipped items gain it uncut; 20 (D1_KILL_XP) when the report names no enemy", "Measured in the original by Project Golden Age (the XP on screen and the public API); six live captures, 51539, have the same 20, 35 and 55. Ours, needs evidence: that all three weapons gain it", Placeholder),
     rule("husk.drop", "A Blade of Crota (a sword Knight) in Fist of Crota leaves the year 1 Husk of the Pit, an Ogre one of the three year 3 ones (level 40, 350 Light), one time in ten", "Where from: community (GameRant, destinygamewiki); that finished gear drops: live captures; how often: placeholder, needs evidence", Placeholder),
     rule("crux.drop", "Crota at level 33 gives a Crux of Crota one time in twenty", "Where from: manifest (the item's source line); how often: placeholder, needs evidence", Placeholder),
     rule("item.element_fields", "Element 0x80801732: SOID +0x00, level +0x18, content index +0x24, XP +0x38, progression ordinal +0x44, grid index +0x58, stat values +0x98", "Client reading (ps4/design/items-and-gear.md section 2)", Verified),

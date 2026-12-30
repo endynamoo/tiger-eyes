@@ -185,7 +185,7 @@ script carry_clock():
                 cw_9.give_up("engines_fallen_mid02_squad", engines_fallen_mid02_squad, false)
                 cw_10.give_up("engines_fallen_anchor01_squad", engines_fallen_anchor01_squad, true)
                 cw_11.give_up("engines_fallen_anchor02_squad", engines_fallen_anchor02_squad, true)
-                cw_12.give_up("engines_fallen_shanks_left_squad", engines_fallen_shanks_left_squad, true)
+                cw_12.give_up("engines_fallen_shanks_left_squad", engines_fallen_shanks_left_squad, false)
                 cw_13.give_up("engines_fallen_crawler1_squad", engines_fallen_crawler1_squad, true)
                 cw_14.give_up("engines_fallen_crawler2_squad", engines_fallen_crawler2_squad, true)
                 cw_15.give_up("engines_fallen_swinger1_squad", engines_fallen_swinger1_squad, true)
@@ -220,8 +220,6 @@ def lone(sq):
     if sq == engines_fallen_anchor01_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == engines_fallen_anchor02_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == engines_fallen_shanks_left_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == engines_fallen_crawler1_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -400,11 +398,13 @@ def brought(cell, slot, bearers):
         return false
     slot.next_user()     # what was used before is not his
     bearers.add_player(bearer)
-    while cell.holder() == bearer and cell.is_alive():
-        if slot.next_user() != "":
-            return true
+    done = false
+    while cell.holder() == bearer and cell.is_alive() and not done:
+        done = slot.next_user() != ""
         sleep(0.1)
-    return slot.next_user() != ""
+    done = done or slot.next_user() != ""
+    bearers.clear()  # a use comes without a name and goes to the object open to him: this one no more
+    return done
 
 script sc_cell1():
     terminal1_holder_object.create()

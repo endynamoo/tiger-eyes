@@ -43,6 +43,7 @@
 #include "imgui/notifications_layer.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -64,6 +65,7 @@ std::string error;
 float fov_degrees = 0.0f; // 0: the game's own field of view
 float look_sensitivity = 1.0f, ads_sensitivity = 1.0f;
 bool invert_y = false;
+bool mouse_direct = false;
 bool mouse_saved = false; // the config had mouse settings: applied on the first frame
 bool mouse_applied = false;
 int stats_mode = 0; // 0 off, 1 FPS, 2 full
@@ -72,7 +74,7 @@ bool fov_touched = false; // only write 0x18DCA70 override when custom FOV is en
 // 0x526FE0 each time the camera director takes the view's field of view (0x8F030A, 0x8F3EF7).
 // Build 56578 camera-director / FOV provenance (cross-referenced from 56578 eboot disassembly):
 //   0x18DCA70 FovOverride: global degree float read by FUN_00526FE0 (-1 = use camera tag value)
-//   0x8F0300  FovCheck / 0x8F0308 FovSkipJump: director test before applying FUN_00526FE0 result
+//   0x8F0300  FovCheck: director test before applying FUN_00526FE0 result
 //   0x26B0A28 CameraSettingsHandle, 0x26B0800 default object, 0x1A238A0 handle registry
 //   (FUN_00526F80)
 constexpr u64 FovOverride = 0x18DCA70;
@@ -114,6 +116,7 @@ bool Save() {
                                        {"look_sensitivity", look_sensitivity},
                                        {"ads_sensitivity", ads_sensitivity},
                                        {"invert_y", invert_y},
+                                       {"mouse_direct", mouse_direct},
                                        {"stats", stats_mode}});
         auto tmp = ConfigPath();
         tmp += ".d1-video.tmp";
@@ -216,32 +219,15 @@ bool EnvSet(const char* name) {
 
 // ---- Custom field of view ----
 // The camera director's update applies 0x526FE0's field of view to the view only when the view's
-// flag byte +1 bit 7 is clear (0x8F0304 test, 0x8F0308 `jne 0x8F0335`, 75 2B); the first-person
-// view takes the other branch, so the override changed the third-person camera alone. With a custom
-// field of view the jump becomes two NOPs, so every view gets it; without one the shipped jump is
-// back. Guarded by the surrounding 56578 bytes (the call to 0x526FE0 right after it).
-constexpr u64 FovSkipJump = 0x8F0308;
-void ApplyFovEverywhere(bool on) {
-    constexpr std::array<u8, 7> shipped = {0x75, 0x2B, 0xE8, 0xD1, 0x6C, 0xC3, 0xFF};
-    auto* at = reinterpret_cast<u8*>(MemoryPatcher::g_eboot_address + FovSkipJump);
-    const bool is_shipped = std::memcmp(at, shipped.data(), shipped.size()) == 0;
-    const bool is_patched =
-        at[0] == 0x90 && at[1] == 0x90 && std::memcmp(at + 2, shipped.data() + 2, 5) == 0;
-    if (on && is_shipped) {
-        at[0] = 0x90;
-        at[1] = 0x90;
-    } else if (!on && is_patched) {
-        at[0] = shipped[0];
-        at[1] = shipped[1];
-    }
-}
-
-// With the skip NOPed the director writes the override into its FOV (+0x794, +0x4AC) and the
-// view's (+0x30) every frame. A first-person camera puts its own FOV there first, scope zoom
-// included (0x8FA9DC: x 0x2FAED0's zoom), and flags it (view byte +1 bit 7); the NOP alone lost the
-// zoom. So a detour at 0x8F0300, just before the director's test, reads the camera's FOV over the
-// game's default (its zoom, or sprint widening) and sets the override to custom x that ratio: the
-// director then writes the zoomed custom FOV everywhere.
+// flag byte +1 bit 7 is clear (0x8F0304 test, 0x8F0308 `jne 0x8F0335`). A view with the bit set
+// keeps the one its camera wrote. The first-person camera sets it (0x8E77A4), with its scope zoom
+// (0x8FA9DC: x 0x2FAED0's zoom), and so does the cutscene camera (0x8E0E57), whose field of view
+// comes from the cutscene's data (0x8E0B45). So a detour at 0x8F0300, just before that test:
+//   - first person: reads the camera's value over the game's default (its zoom, or sprint
+//     widening) and writes custom x that ratio where the skipped branch would (+0x794, the view's
+//     +0x30 and +0x121);
+//   - cutscene: writes nothing;
+//   - no bit: leaves the override for the game's own branch to apply.
 constexpr u64 FovCheck = 0x8F0300;
 constexpr std::array<u8, 8> FovCheckSpan = {0x49, 0x8B, 0x45, 0x08, 0xF6, 0x40, 0x01, 0x80};
 // The camera settings object, resolved as 0x526F80 does: handle u32 at 0x26B0A28 (-1: the static
@@ -342,7 +328,17 @@ float last_default = 0.0f;
 bool settings_miss_logged = false;
 int jumps_logged = 0;
 int unflagged = 0;
+bool in_cutscene = false;
 bool fov_detour = false;
+
+// 0x8E0822: only the cutscene camera (c_cinematic_camera, vtable 0x1949DF0, type 9) sets this bit.
+constexpr u8 CutsceneViewFlag = 0x08;
+
+/// What 0x526FE0 returns for an override: radians, or 77 degrees outside 1 to 150.
+float OverrideRadians(float degrees) {
+    const float radians = degrees * DegToRad;
+    return radians >= 0.017453292f && radians <= 2.6179938f ? radians : 1.3439035f;
+}
 
 void PS4_SYSV_ABI ScaleFirstPersonFov(D1DetourRegisters* regs, u64) {
     const float custom = fov_degrees;
@@ -353,6 +349,19 @@ void PS4_SYSV_ABI ScaleFirstPersonFov(D1DetourRegisters* regs, u64) {
     bool flagged = false, own = false;
     float v = 0.0f, def = 0.0f;
     const u64 view = *reinterpret_cast<const u64*>(regs->r13 + 8);
+    const bool cutscene = view != 0 && (*reinterpret_cast<const u8*>(view) & CutsceneViewFlag) != 0;
+    if (cutscene != in_cutscene) {
+        in_cutscene = cutscene;
+        LOG_INFO(Lib_VideoOut, "D1 video: cutscene camera {}", cutscene ? "on" : "off");
+    }
+    if (cutscene) {
+        // The cutscene's own field of view, and the game's for whatever else asks 0x526FE0.
+        unflagged = 10;
+        last_ratio = 1.0f;
+        last_written = -1.0f;
+        *reinterpret_cast<float*>(MemoryPatcher::g_eboot_address + FovOverride) = -1.0f;
+        return;
+    }
     if (view != 0 && (reinterpret_cast<const u8*>(view)[1] & 0x80) != 0) {
         flagged = true;
         const u8* settings = CameraSettings();
@@ -384,8 +393,8 @@ void PS4_SYSV_ABI ScaleFirstPersonFov(D1DetourRegisters* regs, u64) {
         // a lone frame without the flag keeps the custom FOV (no flicker); ten in a row mean no
         // first-person camera
     } else {
-        // No first-person camera (character creation, loading scenes, cinematics, the sparrow's
-        // third-person camera): the game's own FOV (-1 = no override). A custom FOV there zoomed
+        // No first-person camera (character creation, loading scenes, the sparrow's third-person
+        // camera): the game's own FOV (-1 = no override). A custom FOV there zoomed
         // character creation out past its backdrop.
         last_ratio = 1.0f;
         last_written = -1.0f;
@@ -400,8 +409,13 @@ void PS4_SYSV_ABI ScaleFirstPersonFov(D1DetourRegisters* regs, u64) {
             last_ratio, ratio, flagged, v, own, def);
     }
     last_ratio = ratio;
-    last_written = custom * ratio * DegToRad;
+    last_written = OverrideRadians(custom * ratio);
     *reinterpret_cast<float*>(MemoryPatcher::g_eboot_address + FovOverride) = custom * ratio;
+    if (flagged) {
+        *reinterpret_cast<float*>(regs->r13 + 0x794) = last_written;
+        *reinterpret_cast<float*>(view + 0x30) = last_written;
+        *reinterpret_cast<u8*>(view + 0x121) = 0;
+    }
 }
 
 void ApplyFov() {
@@ -418,7 +432,6 @@ void ApplyFov() {
         }
         fov_touched = false;
     }
-    ApplyFovEverywhere(fov_degrees > 0.0f);
 }
 
 // ---- The stats overlay, measured where ImGui builds each presented frame ----
@@ -678,7 +691,21 @@ void DrawVideoTab() {
         const bool fsr_changed = ImGui::Checkbox("##fsr", &fsr.enable);
         Help("Upscales the game's image to the window with FSR 1. Most useful with a Resolution "
              "below your window's. Applies now.");
-        ImGui::BeginDisabled(!fsr.enable);
+        auto& fsr2 = presenter->GetRasterizer().GetFsr2();
+        bool fsr2_enable = fsr2.settings.enable;
+        Label("AMD FSR 2 (experimental)");
+        const bool fsr2_changed = ImGui::Checkbox("##fsr2", &fsr2_enable);
+        if (fsr2_changed) {
+            fsr2.settings.enable = fsr2_enable;
+        }
+        Help("Builds the image from several frames. The game does not say how its objects move, "
+             "only the camera's movement is followed: enemies, vehicles and your weapon can blur "
+             "or leave trails. When it cannot be used, FSR 1 or plain scaling is. Applies now; "
+             "if it finds no camera, restart the game.");
+        if (fsr2_enable) {
+            Help(fsr2.Status());
+        }
+        ImGui::BeginDisabled(!fsr.enable && !fsr2_enable);
         Label("FSR sharpening");
         const bool rcas_changed = ImGui::Checkbox("##rcas", &fsr.use_rcas);
         ImGui::BeginDisabled(!fsr.use_rcas);
@@ -696,6 +723,10 @@ void DrawVideoTab() {
             EmulatorSettings.SetFsrEnabled(fsr.enable);
             save_fsr = true;
         }
+        if (fsr2_changed && !EnvSet("D1_FSR2")) {
+            EmulatorSettings.SetFsr2Enabled(fsr2_enable);
+            save_fsr = true;
+        }
         if (rcas_changed && !EnvSet("D1_RCAS")) {
             EmulatorSettings.SetRcasEnabled(fsr.use_rcas);
             save_fsr = true;
@@ -707,8 +738,10 @@ void DrawVideoTab() {
         if (save_fsr) {
             EmulatorSettings.Save();
         }
-        if (EnvSet("D1_FSR") || EnvSet("D1_RCAS") || EnvSet("D1_RCAS_STRENGTH")) {
-            Help("D1_FSR, D1_RCAS or D1_RCAS_STRENGTH is set: env-overridden fields are not "
+        if (EnvSet("D1_FSR") || EnvSet("D1_FSR2") || EnvSet("D1_RCAS") ||
+            EnvSet("D1_RCAS_STRENGTH")) {
+            Help("D1_FSR, D1_FSR2, D1_RCAS or D1_RCAS_STRENGTH is set: env-overridden fields are "
+                 "not "
                  "saved to config.json and apply again at next start.");
         }
     }
@@ -717,8 +750,14 @@ void DrawVideoTab() {
 void DrawMouseTab() {
     Heading("Look");
     bool edited = false, done = false;
+    Label("Direct mouse");
+    if (ImGui::Checkbox("##direct", &mouse_direct)) {
+        edited = done = true;
+    }
+    Help("The view follows the mouse at once, with no smoothing, speed limit or aim pull. Off: the "
+         "console's stick handling.");
     Label("Look sensitivity");
-    ImGui::SliderFloat("##look", &look_sensitivity, 0.1f, 5.0f, "%.2f");
+    ImGui::SliderFloat("##look", &look_sensitivity, 0.1f, 10.0f, "%.2f");
     edited |= ImGui::IsItemEdited();
     done |= ImGui::IsItemDeactivatedAfterEdit();
     Label("Aiming multiplier");
@@ -736,11 +775,12 @@ void DrawMouseTab() {
         look_sensitivity = 1.0f;
         ads_sensitivity = 1.0f;
         invert_y = false;
+        mouse_direct = false;
         edited = done = true;
     }
     ImGui::Unindent(190.0f);
     if (edited || done) {
-        D1NativeMouse::SetLookSettings({look_sensitivity, ads_sensitivity, invert_y});
+        D1NativeMouse::SetLookSettings({look_sensitivity, ads_sensitivity, invert_y, mouse_direct});
     }
     if (done) {
         Save();
@@ -1179,6 +1219,7 @@ void Install() {
                 look_sensitivity = std::clamp(video.value("look_sensitivity", 1.0f), 0.05f, 10.0f);
                 ads_sensitivity = std::clamp(video.value("ads_sensitivity", 1.0f), 0.05f, 10.0f);
                 invert_y = video.value("invert_y", false);
+                mouse_direct = video.value("mouse_direct", false);
                 mouse_saved = true;
             }
         }
@@ -1321,10 +1362,14 @@ void Draw() {
         if (mouse_saved && !EnvSet("D1_MOUSE_INVERT_Y")) {
             look.invert_y = invert_y;
         }
+        if (mouse_saved && !EnvSet("D1_MOUSE_DIRECT")) {
+            look.direct = mouse_direct;
+        }
         D1NativeMouse::SetLookSettings(look);
         look_sensitivity = look.sensitivity;
         ads_sensitivity = look.ads_sensitivity;
         invert_y = look.invert_y;
+        mouse_direct = look.direct;
         mouse_applied = true;
     }
     ApplyFov(); // also puts it back if the game rewrites the override

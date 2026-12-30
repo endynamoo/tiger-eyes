@@ -32,6 +32,7 @@ mission_omen_squadwait cw_4
 mission_omen_squadwait cw_5
 mission_omen_squadwait cw_6
 mission_omen_squadwait cw_7
+encounter_handle bundle_9368148a  # recorded sequences
 
 def arm_squad(sq):
     sq.set_objective(_obj_cabal)
@@ -96,14 +97,14 @@ script carry_clock():
                 print("mission_omen: no squad report from the game yet in this world: waits hold")
         if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending():
             if idle_after([_sq_front_room_floor_fodder, _sq_front_room_phalanx, _sq_mid_room_catwalk_legionary, _sq_mid_room_under_catwalk_fodder, _sq_final_room_lure_psions, _sq_final_room_terminal_phalanx, _sq_final_room_terminal_core, _sq_final_room_terminal_psions], []) > 0:
-                cw_0.give_up("_sq_front_room_floor_fodder", _sq_front_room_floor_fodder, true)
-                cw_1.give_up("_sq_front_room_phalanx", _sq_front_room_phalanx, true)
-                cw_2.give_up("_sq_mid_room_catwalk_legionary", _sq_mid_room_catwalk_legionary, true)
-                cw_3.give_up("_sq_mid_room_under_catwalk_fodder", _sq_mid_room_under_catwalk_fodder, true)
-                cw_4.give_up("_sq_final_room_lure_psions", _sq_final_room_lure_psions, true)
-                cw_5.give_up("_sq_final_room_terminal_phalanx", _sq_final_room_terminal_phalanx, true)
+                cw_0.give_up("_sq_front_room_floor_fodder", _sq_front_room_floor_fodder, false)
+                cw_1.give_up("_sq_front_room_phalanx", _sq_front_room_phalanx, false)
+                cw_2.give_up("_sq_mid_room_catwalk_legionary", _sq_mid_room_catwalk_legionary, false)
+                cw_3.give_up("_sq_mid_room_under_catwalk_fodder", _sq_mid_room_under_catwalk_fodder, false)
+                cw_4.give_up("_sq_final_room_lure_psions", _sq_final_room_lure_psions, false)
+                cw_5.give_up("_sq_final_room_terminal_phalanx", _sq_final_room_terminal_phalanx, false)
                 cw_6.give_up("_sq_final_room_terminal_core", _sq_final_room_terminal_core, false)
-                cw_7.give_up("_sq_final_room_terminal_psions", _sq_final_room_terminal_psions, true)
+                cw_7.give_up("_sq_final_room_terminal_psions", _sq_final_room_terminal_psions, false)
             elif (cw_0.met(_sq_front_room_floor_fodder) or cw_1.met(_sq_front_room_phalanx) or cw_2.met(_sq_mid_room_catwalk_legionary) or cw_3.met(_sq_mid_room_under_catwalk_fodder) or cw_4.met(_sq_final_room_lure_psions) or cw_5.met(_sq_final_room_terminal_phalanx) or cw_6.met(_sq_final_room_terminal_core) or cw_7.met(_sq_final_room_terminal_psions)) and fight_quiet([_sq_front_room_floor_fodder, _sq_front_room_phalanx, _sq_mid_room_catwalk_legionary, _sq_mid_room_under_catwalk_fodder, _sq_final_room_lure_psions, _sq_final_room_terminal_phalanx, _sq_final_room_terminal_core, _sq_final_room_terminal_psions]):
                 cw_0.leave_out("_sq_front_room_floor_fodder", _sq_front_room_floor_fodder)
                 cw_1.leave_out("_sq_front_room_phalanx", _sq_front_room_phalanx)
@@ -116,20 +117,6 @@ script carry_clock():
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == _sq_front_room_floor_fodder:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == _sq_front_room_phalanx:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == _sq_mid_room_catwalk_legionary:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == _sq_mid_room_under_catwalk_fodder:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == _sq_final_room_lure_psions:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == _sq_final_room_terminal_phalanx:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == _sq_final_room_terminal_psions:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     return false
 
 def lone_up(squads, groups):
@@ -283,3 +270,10 @@ def entered():
 # Every player of the party has been here (with one player: it has been here).
 def passed():
     return _sq_front_room_floor_fodder.area_passed()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(il_terminal.is_scanned())
+    bundle_9368148a._seq_scan_cabal_terminal.cue_start()
+# end of recorded sequences

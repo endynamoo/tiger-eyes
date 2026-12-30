@@ -41,8 +41,6 @@ script main():
     pf_infiltrate_ketch.announce()
     pf_infiltrate_ketch._player_objective.nav_point_activate(ap_ketch)  # waypoint: the live capture's
     bundle_3a9ab084.begin_fight()
-    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
-    sleep_until(bundle_3a9ab084.cleared() or enc_ketch_m06.passed())
     pt_ketch.reset()
     # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
     sleep_until(pt_ketch.is_triggered() or enc_ketch_m06.entered())
@@ -55,6 +53,8 @@ script seq_cue_1():
     sleep_until(pf_goto_dock.seq_is_up())
     bundle_9ed3bc2b.md_vn06_010_50.cue_start()
     bundle_9ed3bc2b.md_vn06_020_20.cue_start()
+    bundle_9ed3bc2b.venus_m06_music_cue1.cue_mask(1)
+    bundle_9ed3bc2b.venus_m06_music_cue1.cue_start()
 
 @startup()
 script seq_cue_2():
@@ -67,6 +67,7 @@ script seq_cue_3():
     bundle_9ed3bc2b.venus_m06_music_cue2.cue_mask(3)
     bundle_9ed3bc2b.venus_m06_music_cue2.cue_start()
     bundle_9ed3bc2b.md_vn06_010_50.cue_stop()
+    bundle_9ed3bc2b.venus_m06_music_cue1.cue_stop()
 
 @startup()
 script seq_cue_4():

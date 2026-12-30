@@ -6,6 +6,7 @@
 // moves only on `tick`, one script tick per message, so the same messages
 // replay to the same outputs.
 
+import { applySizes } from "./squad_sizes.mjs";
 import { StillWaiting } from "./still_waiting.mjs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ import { NamedMembers, comeAndGo } from "./named_members.mjs";
 import { keepVerbs } from "./verb_names.mjs";
 import { Carriers, carriersOn, dropsRunOn } from "./carriers.mjs";
 import { ConsoleScans } from "./console_scans.mjs";
+import { darknessZones } from "./darkness_zones.mjs";
 import { DoorOpens } from "./door_opens.mjs";
 import { Players, installPlayerVerbs } from "./players.mjs";
 import { GhostScans, installGhostScanVerbs } from "./ghost_scans.mjs";
@@ -150,6 +152,8 @@ export class ActivitySession {
       this.bundles = parseBundles(options.bundles);
       this.standIn = false;
       this.bundleNotes = [];
+      const sized = applySizes(this.bundles, this.types.Squad);
+      if (sized > 0) this.bundleNotes.push(`squads: ${sized} with the original's number of enemies`);
       // The scripts' own declarations name each Encounter row's archetype.
       const twins = standInBundles(scripts, this.activity, this.types, {
         extra: this.bundles.map((t) => t.bundle),
@@ -274,7 +278,7 @@ export class ActivitySession {
     // With the generations off no member row may go out that did not before.
     this.gateGlow = comeAndGo() ? new GateGlow(this.bundles, this.types) : undefined;
     this.runtime = new Runtime({
-      bundles: /^ambient_/.test(this.activity.name) ? this.bundles.map((t) => this.pointsAtObjects(t)) : this.bundles,
+      bundles: this.bundles.map((t) => this.pointsAtObjects(t)),
       clock: { activityTicks: () => this.now },
       log: (line) => this.log(line),
       // The activity host encodes only the reference of navPoints[0]; the export has no positions, so none are given.
@@ -365,6 +369,8 @@ export class ActivitySession {
         this.out.push({ items: items.map((i) => ({ ...i })), type: "rows_cleared" });
       },
       onPhaseStarted: (decl) => this.phaseStarted(decl),
+      // a raid's phases place their own fights, as the original's; a story phase may wait for the one before's
+      wipeKeepsEarlierEnemies: !/raid/.test(options.activity),
       phaseProgress: {
         read: () => this.phaseIndex,
         write: (index) => {
@@ -387,8 +393,9 @@ export class ActivitySession {
     this.doors = this.standIn || process.env.D1_AH_SCRIPTS_DEVICE_ROWS !== "1" ? undefined
       : new DoorOpens(bs, this.runtime, this.bundles, this.types, this.activity.name, (line) => this.log(line));
     this.spawnFrom = spawnPlaces(this.api.itemKey, this.types.Squad); // squad key -> the squad whose spawn places it uses
+    this.objectPlaces = new Map(); // object key -> which of its places in content it stands at (set_object_place)
     bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
-      spawnFrom: this.spawnFrom,
+      spawnFrom: this.spawnFrom, objectPlaces: this.objectPlaces,
       down: this.squadDown, lost: this.squadLost, said: this.eventSaid, calls: this.eventCalls, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, zeros: this.zeros, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers, points: this.points, firingAreas: this.firingAreas, bundles: this.bundles,
       publicArea: /^ambient_/.test(this.activity.name),
     });
@@ -528,6 +535,9 @@ export class ActivitySession {
 
   start() {
     this.runtime.start();
+    // the steps the content makes a darkness zone, whatever the script says
+    const zones = process.env.D1_SCRIPTS_DARKNESS_ZONES === "1" ? darknessZones(this.activity.name) : [];
+    for (const p of this.runtime.phases) if (zones.includes(this.phaseRowOf.get(p.declName) ?? p.declName)) p.hardWipe = true;
     this.assist?.scan();
     this.collect();
     this.out.unshift({
@@ -588,7 +598,7 @@ export class ActivitySession {
     });
   }
 
-  // A public event's marker hangs on an object of it (nav_point_activate): the client finds where one stands by its reference
+  // A marker can hang on an object: a public event's, a beacon's (nav_point_activate): the client finds where one stands by its reference
   // (56578 0x109880), as with a nav point's below, and the export has no places.
   pointsAtObjects(tag) {
     const { bundle } = tag;
@@ -632,6 +642,8 @@ export class ActivitySession {
       const changes = this.changes.map((change) => {
         const spawnFrom = change.kind === "squad" && change.item && this.spawnFrom?.get(this.api.itemKey(change.item.bundle, change.item.typeIndex));
         if (spawnFrom) change = { ...change, state: { ...change.state, spawnFrom } };
+        const place = change.kind === "object" && change.item && this.objectPlaces?.get(this.api.itemKey(change.item.bundle, change.item.typeIndex));
+        if (Number.isInteger(place)) change = { ...change, state: { ...change.state, place } };
         // Here, after named_members.mjs has said which squads are placed.
         if (change.kind === "squad" && this.tempers) return withRecorded(change, this.tempers);
         if (change.kind === "playerObjective" && change.state.progress && progressCounters()) {
@@ -705,6 +717,19 @@ export class ActivitySession {
       else if (entry.typeId === this.types.Actor && entry.typeIndex === row.typeIndex) break;
     }
     return squad === undefined ? undefined : this.api.itemKey(row.bundle, squad);
+  }
+
+  // The squads that fell before the running phase began. Nobody makes them again after a wipe, so a phase that waits for one
+  // (Regicide's last one waits for the King of the phase before) has to hear once more that it fell.
+  fallenBefore() {
+    const { journal, options } = this.runtime;
+    if (options.wipeKeepsEarlierEnemies !== true) return [];
+    const placed = new Set(journal.standing());
+    const rows = this.bundles.flatMap((tag) => (tag.rows ?? []).filter((r) => r.typeId === this.types.Squad).map((r) => ({ ...r, bundle: tag.bundle })));
+    return rows.filter((row) => {
+      const key = `${row.bundle >>> 0}:${row.typeId}:${row.typeIndex}`; // (phase_journal.ts rowKey)
+      return placed.has(key) && !journal.alive.has(key) && this.squadDown.has(this.api.itemKey(row.bundle, row.typeIndex));
+    });
   }
 
   // Whether the bundle's area is one the host has active (all of them until it names a set).
@@ -1094,7 +1119,8 @@ export class ActivitySession {
         r.reportLootGathered((n) => materials.has(n >>> 0));
         break;
       }
-      case "hard_wipe":
+      case "hard_wipe": {
+        const fallen = this.fallenBefore();
         this.actorCommands.clear();
         for (const command of this.passengerCommands.values()) command.reported = true;
         this.squadReports.clear();
@@ -1124,7 +1150,9 @@ export class ActivitySession {
         r.resetCurrentPhase();
         this.kills?.reset();
         this.arena?.reset();
+        for (const row of fallen) for (const count of [1, 0]) this.countedAlive(row, count);
         break;
+      }
       case "sandbox":
         // D1_SANDBOX: the host only sends it with the knob on; runSandbox checks every word and never throws.
         runSandbox(this, Array.isArray(msg.args) ? msg.args : []);

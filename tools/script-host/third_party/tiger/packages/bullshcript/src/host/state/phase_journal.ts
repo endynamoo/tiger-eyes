@@ -51,6 +51,15 @@ export function rowKey(item: ItemRef): string {
   return `${item.bundle >>> 0}:${item.typeId}:${item.typeIndex}`;
 }
 
+// Project Tiger: whether the change placed enemies. The original's hard wipe
+// empties the world, and only its phase's own enemies come back: what an earlier
+// phase placed would stand in the next try (Ir Yut's whole room at Crota).
+export function standing(change: ItemChange | undefined): boolean {
+  return change?.kind === "squad"
+    ? change.state.placedAt !== undefined
+    : change?.kind === "actor" && change.state.placed;
+}
+
 function copyOf<T>(states: ReadonlyMap<string, T> | undefined): Map<string, T> {
   return new Map(
     [...(states ?? [])].map(([key, state]) => [key, structuredClone(state)])
@@ -68,6 +77,8 @@ export class PhaseJournal {
   // The top-level scripts that wrote any of the touched rows.
   private writtenBy = new Set<LuaTable>();
   private capture: PhaseShadow | undefined;
+  // Project Tiger: the enemies (by rowKey) alive as the phase started.
+  alive: ReadonlySet<string> = new Set();
 
   // A change was sent, by the top-level script `writer` when it is known.
   note(change: ItemChange, writer: LuaTable | undefined): void {
@@ -98,7 +109,8 @@ export class PhaseJournal {
   }
 
   // A phase starts: the world as it stands is what a reset puts back.
-  begin(context: HostContext): void {
+  begin(context: HostContext, alive: ReadonlySet<string> = new Set()): void {
+    this.alive = alive;
     this.origin ??= new Map(this.sent);
     this.baseline = new Map(this.sent);
     this.touched.clear();
@@ -120,6 +132,13 @@ export class PhaseJournal {
   // The top-level scripts that wrote since the phase started.
   get writers(): ReadonlySet<LuaTable> {
     return this.writtenBy;
+  }
+
+  // The rows (by rowKey) of the enemies earlier phases placed.
+  standing(): string[] {
+    return [...this.baseline.values()]
+      .filter(standing)
+      .map(({ item }) => rowKey(item));
   }
 
   // Every row touched since the phase started, and every row sent of the

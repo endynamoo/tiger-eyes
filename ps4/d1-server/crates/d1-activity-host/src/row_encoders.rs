@@ -172,8 +172,9 @@ pub const KIND_OBJECTIVE: u8 = 3;
 const SQUAD_AREAS: usize = 0x08;
 /// A squad's: the name of the spawn point it comes in at.
 const SQUAD_POINT: usize = 0x4C;
-/// A squad value's body-count cells: u16s from `+0x30` to the generation at `+0x44`.
-pub const SQUAD_CELLS: usize = 10;
+/// A squad value's body-count cells: u16s from `+0x30`. The client's schema (array 0x80805ba9) takes 8, and with one more the
+/// whole update stays unsent.
+pub const SQUAD_CELLS: usize = 8;
 /// A squad value's temperament hashes: u32s from `+0x14` to the cell count at `+0x2C`.
 pub const SQUAD_TEMPERAMENTS: usize = 6;
 pub const TAG_PLAYER_OBJECTIVE: u32 = d1_oracle::sensor_objective::TAG;
@@ -361,6 +362,10 @@ pub struct SquadWire {
     /// and whether one still waits for its placement.
     pub bumps: u32,
     gone: bool,
+    /// Per cell, who fell before the area was entered again ([`RowEncoders::fallen`]): the scripts' totals still hold them, `cells` does not.
+    pub fallen: Vec<i64>,
+    /// Per cell, what the client last said this generation lost.
+    lost: Vec<i32>,
 }
 
 /// What a script's squad state says about its placement.
@@ -398,12 +403,32 @@ impl SquadWire {
             killed: p.killed,
             bumps: 0,
             gone: false,
+            fallen: Vec::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    /// Everybody it was asked for fell. Not said of one that stands through named members too, or whose count is the content's own.
+    fn all_down(&self) -> bool {
+        let cells: i64 = self.cells.iter().sum();
+        let named = self.asked > cells + self.fallen.iter().sum::<i64>();
+        !self.empty && !named && cells > 0 && self.cells.iter().enumerate().all(|(i, n)| i64::from(self.lost.get(i).copied().unwrap_or(0)) >= *n)
+    }
+
+    /// More bodies in the same wave come on top of the fallen; anything else places the squad anew.
+    fn less_the_fallen(&mut self, p: &mut SquadPlacement) {
+        if p.wave > self.wave || p.killed > self.killed || p.asked() < self.asked || (p.asked() == self.asked && p.placed_at != self.placed_at) {
+            self.fallen.clear();
+        }
+        self.asked = p.asked();
+        if !self.empty {
+            p.cells.iter_mut().zip(&self.fallen).for_each(|(n, down)| *n = (*n - down).max(0));
         }
     }
 
     /// [`Self::step`] outside the row knobs' activities: the generation stays the wave's, but for a kill, a removal and the
     /// placement after one of them.
-    fn step_leaving(&mut self, p: SquadPlacement) {
+    fn step_leaving(&mut self, mut p: SquadPlacement) {
         let (before, asked) = (self.asked, p.asked());
         self.widest = self.widest.max(p.cells.len());
         if p.killed > self.killed {
@@ -423,19 +448,25 @@ impl SquadWire {
             }
             self.empty = false;
         }
-        self.generation = (p.wave as u32).wrapping_add(1).wrapping_add(self.bumps);
-        (self.asked, self.cells, self.placed_at) = (asked, p.cells, p.placed_at);
+        let generation = (p.wave as u32).wrapping_add(1).wrapping_add(self.bumps);
+        if generation != self.generation {
+            self.lost.clear();
+        }
+        self.generation = generation;
+        self.less_the_fallen(&mut p);
+        (self.cells, self.placed_at) = (p.cells, p.placed_at);
         (self.wave, self.killed) = (self.wave.max(p.wave), self.killed.max(p.killed));
     }
 
     /// The squad's next state from the script. A kill, a new wave, fewer bodies and a placement after a kill or a removal are
     /// each a new generation; more bodies are the same one.
-    fn step(&mut self, p: SquadPlacement) {
+    fn step(&mut self, mut p: SquadPlacement) {
         let (before, asked) = (self.asked, p.asked());
         self.widest = self.widest.max(p.cells.len());
         let next = |s: &mut Self, policy: i8, empty: bool| {
             s.generation = s.generation.wrapping_add(1);
             (s.policy, s.empty) = (policy, empty);
+            s.lost.clear();
         };
         if p.killed > self.killed {
             next(self, 1, true);
@@ -450,7 +481,8 @@ impl SquadWire {
         if p.objective != self.objective && p.objective.is_some() {
             self.binding += 1;
         }
-        (self.asked, self.objective, self.cells, self.placed_at) = (asked, p.objective, p.cells, p.placed_at);
+        self.less_the_fallen(&mut p);
+        (self.objective, self.cells, self.placed_at) = (p.objective, p.cells, p.placed_at);
         (self.wave, self.killed) = (self.wave.max(p.wave), self.killed.max(p.killed));
     }
 }
@@ -1316,6 +1348,7 @@ pub struct RowEncoders {
     /// object states and the hard wipe (empty: for every activity).
     rows_wanted: (bool, bool),
     rows_activities: Vec<u32>,
+    rows_everywhere: bool,
     /// `D1_AH_OBJECTIVE_NO_NAV=1`: objectives go out without their nav point (the null reference, as an objective with no
     /// navPoints does). An objective naming a nav point is followed within about a second by the client's crash at
     /// eboot+0x3458d3 (a slice-set registry slot with handle -1) on three Venus missions (#805); with no nav point it is not.
@@ -1360,6 +1393,12 @@ const ROW_SETTINGS: [&str; 3] = [
     "D1_AH_SCRIPTS_OBJECT_STATES",
 ];
 
+/// `D1_AH_HARD_WIPE_EVERYWHERE=1`: the hard wipe, and the row settings its reset needs (a squad placed again is a new
+/// generation), in every activity; `D1_AH_SCRIPTS_ROWS_ACTIVITIES` then only names those with the raids' scoreboard.
+pub fn rows_everywhere_knob() -> bool {
+    knob("D1_AH_HARD_WIPE_EVERYWHERE")
+}
+
 /// What the sidecar of a run of `activity` starts with beside our own environment, `activities` being the value of
 /// `D1_AH_SCRIPTS_ROWS_ACTIVITIES`: each of [`ROW_SETTINGS`] empty in an activity it does not name, so the two sides agree.
 pub fn rows_sidecar_env(activities: Option<&str>, activity: u32) -> Vec<(String, String)> {
@@ -1401,6 +1440,7 @@ impl RowEncoders {
             hop_ons: knob("D1_AH_SCRIPTS_HOP_ONS"),
             hard_wipe: false,
             rows_wanted: (knob("D1_AH_SCRIPTS_SQUAD_GENERATION"), knob("D1_AH_SCRIPTS_HOP_ONS")),
+            rows_everywhere: rows_everywhere_knob(),
             rows_activities: activity_list(std::env::var("D1_AH_SCRIPTS_ROWS_ACTIVITIES").ok().as_deref()),
             objective_no_nav: std::env::var("D1_AH_OBJECTIVE_NO_NAV").is_ok_and(|v| v.trim() == "1"),
             no_nav_all: std::env::var("D1_AH_OBJECTIVE_NO_NAV").is_ok_and(|v| v.trim() == "1"),
@@ -1438,6 +1478,12 @@ impl RowEncoders {
     pub fn set_squad_generation(&mut self, on: bool) {
         self.squad_generation = on;
         self.rows_wanted.0 = on;
+    }
+
+    /// The same knob outside `D1_AH_SCRIPTS_ROWS_ACTIVITIES`: squads just leave.
+    #[cfg(test)]
+    pub fn set_squads_leave(&mut self) {
+        (self.squad_generation, self.rows_wanted.0) = (false, true);
     }
 
     pub fn squad_generation(&self) -> bool {
@@ -1533,14 +1579,20 @@ impl RowEncoders {
     /// or `D1_AH_OBJECTIVE_NO_NAV_ACTIVITIES` lists it (#805: the client's eboot+0x3458d3 crash on three
     /// Venus missions). Returns whether it is on.
     pub fn for_activity(&mut self, activity: u32) -> bool {
-        let here = self.rows_here(activity);
+        let here = self.rows_hold(activity);
         (self.squad_generation, self.hop_ons) = (self.rows_wanted.0 && here, self.rows_wanted.1 && here);
         self.object_countdown = self.countdown_wanted || self.rows();
         self.objective_no_nav = self.no_nav_all || self.no_nav_activities.contains(&activity);
         self.objective_no_nav
     }
 
-    /// Whether `D1_AH_SCRIPTS_ROWS_ACTIVITIES` lets the row knobs hold in `activity`.
+    /// Whether the row knobs and the hard wipe hold in `activity`: `D1_AH_SCRIPTS_ROWS_ACTIVITIES` names it, or
+    /// `D1_AH_HARD_WIPE_EVERYWHERE` has them in all.
+    pub fn rows_hold(&self, activity: u32) -> bool {
+        self.rows_everywhere || self.rows_here(activity)
+    }
+
+    /// Whether `D1_AH_SCRIPTS_ROWS_ACTIVITIES` names `activity` (or nothing).
     pub fn rows_here(&self, activity: u32) -> bool {
         self.rows_activities.is_empty() || self.rows_activities.contains(&activity)
     }
@@ -1597,7 +1649,9 @@ impl RowEncoders {
         }
         if let Some(w) = self.squads.get(key).filter(|w| !w.empty) {
             let mut image = squad_default();
-            put_u32(&mut image, 0x2C, 1); // one count, of nobody: without one the client takes the content's own
+            // Nobody in any cell: the client fills one that is not counted with what it was last asked for (56578 0x103792),
+            // and those bodies then stand in the new world, where nobody moves them and nothing kills them.
+            put_u32(&mut image, 0x2C, SQUAD_CELLS as u32);
             put_u32(&mut image, 0x44, w.generation.wrapping_add(1));
             put_u32(&mut image, 0x60, w.binding);
             put_u32(&mut image, 0x68, u32::MAX);
@@ -1610,6 +1664,44 @@ impl RowEncoders {
         put_u32(&mut image, 0, w.generation.wrapping_add(1));
         (image[4], image[6]) = (0, 0);
         Some(Row { has_a: true, has_b: false, a: Some((TAG_ACTOR, image)), b: None })
+    }
+
+    /// What the client says a squad lost, per cell. A report of another generation than the row's is an old one.
+    pub fn note_lost(&mut self, key: &RowKey, generation: u32, lost: &[i32]) {
+        if let Some(w) = self.squads.get_mut(key).filter(|w| w.generation == generation) {
+            w.lost = lost.to_vec();
+        }
+    }
+
+    /// The client's new world has lost nobody yet.
+    pub fn forget_losses(&mut self) {
+        self.squads.values_mut().for_each(|w| w.lost.clear());
+    }
+
+    /// The squads that were asked for and fell to the last.
+    pub fn squads_down(&self) -> Vec<RowKey> {
+        self.squads.iter().filter(|(_, w)| w.all_down()).map(|(k, _)| *k).collect()
+    }
+
+    /// The row of a squad that fell to the last: nobody is asked for until the scripts place more. A client that enters the
+    /// area again has forgotten the losses and would make them all once more.
+    // shortcut: a squad that lost only some comes back whole, until a row can leave the living of another player's game alone.
+    pub fn fallen(&mut self, key: &RowKey, row: &Row) -> Option<Row> {
+        let (tag, image) = row.a.as_ref()?;
+        let w = self.squads.get_mut(key).filter(|w| w.all_down())?;
+        w.fallen.resize(w.cells.len().max(w.fallen.len()), 0);
+        w.fallen.iter_mut().zip(&w.cells).for_each(|(down, n)| *down += n);
+        w.cells.clone_from(&w.fallen);
+        w.lost.clear();
+        w.generation = w.generation.wrapping_add(1);
+        w.bumps += 1;
+        (w.policy, w.empty, w.gone) = (1, true, true);
+        let mut image = image.clone();
+        put_u32(&mut image, 0x2C, w.widest.clamp(1, SQUAD_CELLS) as u32);
+        image[0x30..0x30 + 2 * SQUAD_CELLS].fill(0);
+        put_u32(&mut image, 0x44, w.generation);
+        image[0x74] = 1;
+        Some(Row { a: Some((*tag, image)), ..row.clone() })
     }
 
     /// A row the scripts put back to where it started (a hard wipe): what is made of it next counts from the start.
@@ -1787,7 +1879,7 @@ impl RowEncoders {
                 // placement was 1 (hangar, 866 s), BullShcript's place() wave 0: generation =
                 // wave + 1.
                 put_u32(&mut image, 0x44, (wave + 1) as u32);
-                let (mut emptied, mut widest) = (false, 0);
+                let (mut emptied, mut widest, mut fallen) = (false, 0, Vec::new());
                 if self.leaves() {
                     let all = self.squad_generation;
                     let placement = SquadPlacement {
@@ -1810,6 +1902,7 @@ impl RowEncoders {
                         std::collections::hash_map::Entry::Vacant(e) => e.insert(SquadWire::first(placement)),
                     };
                     (emptied, widest) = (wire.empty, wire.widest);
+                    fallen.clone_from(&wire.fallen);
                     put_u32(&mut image, 0x44, wire.generation);
                     if all || wire.bumps > 0 {
                         image[0x74] = wire.policy as u8;
@@ -1892,12 +1985,15 @@ impl RowEncoders {
                 if emptied {
                     image[0x30..0x30 + 2 * SQUAD_CELLS].fill(0);
                 }
+                for (cell, down) in image[0x30..0x30 + 2 * SQUAD_CELLS].chunks_exact_mut(2).zip(&fallen) {
+                    let asked = i64::from(i16::from_le_bytes([cell[0], cell[1]]));
+                    cell.copy_from_slice(&((asked - down).max(0) as i16).to_le_bytes());
+                }
                 // The client takes over the cells that are counted here and keeps what it was last asked for in the others
                 // (56578 0x103792), which a new generation fills again: a squad of three cells that was taken away with the
-                // bodies alone came back with two. So the cells it once had are counted too, with no one. In public areas alone until
-                // it was seen in a mission or a strike, whose squads come and go the same way.
+                // bodies alone came back with two. So the cells it once had are counted too, with no one.
                 let counted = u32_at(&image, 0x2C).unwrap_or(0) as usize;
-                if self.public_area && (1..widest.min(SQUAD_CELLS)).contains(&counted) {
+                if (1..widest.min(SQUAD_CELLS)).contains(&counted) {
                     image[0x30 + 2 * counted..0x30 + 2 * SQUAD_CELLS].fill(0);
                     put_u32(&mut image, 0x2C, widest.min(SQUAD_CELLS) as u32);
                 }
@@ -2020,7 +2116,7 @@ impl RowEncoders {
                     return e;
                 }
                 let usable = self.interactable || self.public_uses;
-                let known: &[&str] = if usable { &["incarnation", "present", "device", "interactable", "countdown", "objectTimer", "icon", "marker", "markerFaction", "markerNumber"] } else { &["incarnation", "present", "device", "countdown", "objectTimer"] };
+                let known: &[&str] = if usable { &["incarnation", "present", "place", "device", "interactable", "countdown", "objectTimer", "icon", "marker", "markerFaction", "markerNumber"] } else { &["incarnation", "present", "place", "device", "countdown", "objectTimer"] };
                 self.note_fields_rows(kind, state, known, &["commands", "capturable"]);
                 // D1_AH_SCRIPTS_INTERACTABLE: the placement's mission-interactable command, from
                 // the script's own set_enabled_player_filter / set_disabled_player_filter / enable_all_players / clear.
@@ -2045,6 +2141,10 @@ impl RowEncoders {
                 put_u32(&mut image, 0, incarnation.max(1));
                 let present = state.get("present").and_then(Value::as_bool).unwrap_or(false);
                 image[8] = u8::from(present);
+                // Which of its places in content it stands at (56578 0x124af7), when the script says so (`set_object_place`).
+                if let Some(place) = state.get("place").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()) {
+                    put_u32(&mut image, 4, place);
+                }
                 // With the row knobs a new object of the row begins at rest: the row is built on the one the client holds,
                 // which still says what the last object was told.
                 let rows = self.rows();
@@ -2071,7 +2171,7 @@ impl RowEncoders {
                 // o_breach_gating_lights to position 1 with BullShcript's stamp (`revision`) 1.
                 // ⚠ Inferred beyond those values: each channel's first i32 carries the stamp, the
                 // second the position as an integer, the float the position. `+4` is not a stamp but
-                // which of the object's places it appears at (56578 0x124af7): it stays as served.
+                // which of the object's places it appears at (56578 0x124af7): the script's `place` above, else as served.
                 // Outside the rows' activities only an object to carry has them: without its command the client never says who has it.
                 let wanted = |c: &&Vec<Value>| !c.is_empty() && (rows || c.iter().any(|c| c.get("carry").is_some()));
                 if let Some(cmds) = state.get("commands").and_then(Value::as_array).filter(wanted) {
@@ -3044,6 +3144,22 @@ mod object_timer_tests {
     }
 
     #[test]
+    fn an_object_stands_at_the_place_its_script_names() {
+        let mut e = with_row_knobs();
+        let mut row = None;
+        let mut sent = |state: Value| {
+            say(&mut e, &mut row, state);
+            let image = &row.as_ref().unwrap().a.as_ref().unwrap().1;
+            (u32_at(image, 4).unwrap(), image[8])
+        };
+        assert_eq!(sent(json!({"incarnation": 1, "present": true})), (0, 1), "no place named: the first");
+        assert_eq!(sent(json!({"incarnation": 2, "present": true, "place": 1})), (1, 1));
+        let moved = json!({"incarnation": 2, "present": true, "place": 1, "device": {"position": 0.5, "revision": 1}});
+        assert_eq!(sent(moved), (1, 1), "a device's move leaves it there");
+        assert_eq!(sent(json!({"incarnation": 3, "present": true, "place": 0})), (0, 1));
+    }
+
+    #[test]
     fn a_new_object_of_a_row_begins_at_rest_and_its_counters_go_on() {
         let mut e = with_row_knobs();
         let mut row = None;
@@ -3498,11 +3614,11 @@ mod squad_generation_tests {
             let n = u32_at(&i, 0x2C).unwrap() as usize;
             (u32_at(&i, 0x44).unwrap(), (0..n).map(|c| i16::from_le_bytes([i[0x30 + 2 * c], i[0x31 + 2 * c]])).collect::<Vec<_>>())
         };
-        let mut mission = run_of(7);
-        counts(&mut mission, json!({"wave": 0, "roster": [2, 1, 2], "placedAt": 5}));
-        assert_eq!(counts(&mut mission, json!({"wave": 0, "bodies": 0, "placedAt": 5})), (2, vec![0]), "outside public areas as before");
+        let mut wiped = run_of(7);
+        counts(&mut wiped, json!({"wave": 0, "roster": [2, 1, 2], "placedAt": 5}));
+        let Some((_, i)) = wiped.take_away(&RowKey { group: 7, kind: KIND_SQUAD, index: 3 }).unwrap().a else { panic!() };
+        assert_eq!((u32_at(&i, 0x2C), &i[0x30..0x40]), (Some(8), &[0; 16][..]), "a wipe: nobody in any cell the client takes");
         let mut e = run_of(7);
-        e.set_public_area(true);
         let mut counts = |state: Value| counts(&mut e, state);
         assert_eq!(counts(json!({"wave": 0, "roster": [2, 1, 2], "placedAt": 5})), (1, vec![2, 1, 2]));
         assert_eq!(counts(json!({"wave": 0, "bodies": 0, "placedAt": 5})), (2, vec![0, 0, 0]), "removed");

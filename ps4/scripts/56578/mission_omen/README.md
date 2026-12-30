@@ -63,7 +63,7 @@ Order is `capture`. The objectives of a phase are listed in the order one run of
 
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
-| 1 | `goto_hold_phase` | `0x2C0A62EE` (8, the start) | weaken the Cabal, enter the ship | `bundle_66bd8c9f` | ready; the ship fight, then the miniboss; the start-next-phase trigger |
+| 1 | `goto_hold_phase` | `0x2C0A62EE` (8, the start) | weaken the Cabal, enter the ship | `bundle_66bd8c9f` | ready; the ship fight until the four initial Cabal squads are dead (ours), then the miniboss; the start-next-phase trigger |
 | 2 | `use_hold_computer_phase` | `0x2C0A62EE` (8, then 96) | use the computer | `bundle_1c988963` | the hold's squads, done once they are dead (ours) |
 | 3 | `goto_wall_phase` | `hold` (96, then 152) | goto the wall | none | the wall monitor's count; three triggers declared |
 | 4 | `activate_rupture_phase` | `wall` (152) | scout the wall, scout the rupture, scan the first statue, scan the other statues | `bundle_14d44d70` | the wall squads; the entry and retreat triggers; the statue trigger; a wait (open value, ours) |
@@ -84,6 +84,7 @@ The test also checks that every declared member (119 of them) is a row of its bu
 - 300 s: the longest wait for the scan of the terminal and of each statue, so that a scan the game never reports does not stop the mission. Open value, placeholder of ours.
 - 3 s: the wait before the activity completes. Open value, ours.
 - Which squads each objective counts, which trigger ends which objective (read from the row names) and that the echo is the gatekeeper are ours.
+- The two lines on the Cabal ship: `_seq_enter_cabal_ship` as its door is reached, `_seq_scan_cabal_terminal` once the terminal is scanned. The recording shows the rows starting; which moment each belongs to is inferred from the transcript (destinypedia) and the rows' lengths.
 
 ## Not observable (open)
 

@@ -137,6 +137,23 @@ mission_research_squadwait cw_39
 mission_research_squadwait cw_40
 mission_research_squadwait cw_41
 
+# Ours: the next group comes when 2 or fewer of this one are left (see tools/strike-gen/waves.mjs). A squad counts once reported.
+def squads_low(squads, groups, n):
+    ok = true
+    left = 0
+    for sq in squads:
+        if not squad_gone(sq):
+            if not sq.was_reported_alive():
+                ok = false
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            if not squad_gone(sq):
+                if not sq.was_reported_alive():
+                    ok = false
+                left = left + sq.alive_count()
+    return ok and left <= n
+
 def arm_squad(sq):
     pass
 
@@ -376,7 +393,7 @@ script carry_clock():
                 cw_17.give_up("sq_left_courtyard", sq_left_courtyard, false)
                 cw_18.give_up("sq_left_catwalk", sq_left_catwalk, false)
                 cw_19.give_up("sq_left_hallway", sq_left_hallway, true)
-                cw_20.give_up("sq_left_fodder", sq_left_fodder, true)
+                cw_20.give_up("sq_left_fodder", sq_left_fodder, false)
                 cw_21.give_up("sq_left_bomb_guards", sq_left_bomb_guards, true)
                 cw_22.give_up("sq_left_upper", sq_left_upper, true)
                 cw_23.give_up("sq_left_rooftop", sq_left_rooftop, false)
@@ -388,7 +405,7 @@ script carry_clock():
                 cw_31.give_up("sq_right_courtyard", sq_right_courtyard, false)
                 cw_32.give_up("sq_right_catwalk", sq_right_catwalk, false)
                 cw_33.give_up("sq_right_hallway", sq_right_hallway, true)
-                cw_34.give_up("sq_right_fodder", sq_right_fodder, true)
+                cw_34.give_up("sq_right_fodder", sq_right_fodder, false)
                 cw_35.give_up("sq_right_bomb_guards", sq_right_bomb_guards, true)
                 cw_36.give_up("sq_right_upper", sq_right_upper, true)
                 cw_37.give_up("sq_right_rooftop", sq_right_rooftop, false)
@@ -450,8 +467,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_left_hallway:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_left_fodder:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_left_bomb_guards:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_left_upper:
@@ -461,8 +476,6 @@ def lone(sq):
     if sq == sq_right_ledge:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_right_hallway:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_right_fodder:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_right_bomb_guards:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -652,11 +665,11 @@ script sc_ambush():
     o_alarm_1.create()
     sc_fly_sq_skiff_front.wake()
     place_squads([sq_hawk_1, sq_wave1_frontleft, sq_wave1_frontright, sq_wave1_back], [])
-    sleep_until(squads_dead([sq_hawk_1, sq_wave1_frontleft, sq_wave1_frontright, sq_wave1_back, sq_skiff_front], []))
+    sleep_until(squads_dead([sq_hawk_1, sq_wave1_frontleft, sq_wave1_frontright, sq_wave1_back, sq_skiff_front], []) or squads_low([sq_hawk_1, sq_wave1_frontleft, sq_wave1_frontright, sq_wave1_back, sq_skiff_front], [], 2))
     sc_fly_sq_skiff_front2.wake()
     sc_fly_sq_skiff_back.wake()
     place_squads([sq_wave2_back, sq_wave2_frontright, sq_wave2_frontleft], [])
-    sleep_until(squads_dead([sq_wave2_back, sq_wave2_frontright, sq_wave2_frontleft, sq_skiff_front2, sq_skiff_back], []))
+    sleep_until(squads_dead([sq_wave2_back, sq_wave2_frontright, sq_wave2_frontleft, sq_skiff_front2, sq_skiff_back], []) or squads_low([sq_wave2_back, sq_wave2_frontright, sq_wave2_frontleft, sq_skiff_front2, sq_skiff_back], [], 2))
     place_squads([sq_wave3_frontright, sq_wave3_frontleft, sq_wave3_back], [])
     sleep_until(squads_dead([sq_wave3_frontright, sq_wave3_frontleft, sq_wave3_back], []))
     ambush_done = true
@@ -673,7 +686,7 @@ script sc_bomb1():
     sc_fly_sq_skiff2_bomb1.wake()
     sleep_until(squads_dead([sq_skiff_bomb1, sq_skiff2_bomb1], []))
     place_squads([sq_left_arch, sq_left_ledge, sq_left_courtyard, sq_left_catwalk, sq_left_hallway, sq_left_fodder], [])
-    sleep_until(squads_dead([sq_left_arch, sq_left_ledge, sq_left_courtyard, sq_left_catwalk, sq_left_hallway, sq_left_fodder], []))
+    sleep_until(squads_dead([sq_left_arch, sq_left_ledge, sq_left_courtyard, sq_left_catwalk, sq_left_hallway, sq_left_fodder], []) or squads_low([sq_left_arch, sq_left_ledge, sq_left_courtyard, sq_left_catwalk, sq_left_hallway, sq_left_fodder], [], 2))
     place_squads([sq_left_bomb_guards, sq_left_upper, sq_left_rooftop, sq_left_back_rooftop_1, sq_left_back_rooftop_2, sq_left_back_hallway], [])
     sleep_until(squads_dead([sq_left_bomb_guards, sq_left_upper, sq_left_rooftop, sq_left_back_rooftop_1, sq_left_back_rooftop_2, sq_left_back_hallway], []))
     bomb1_done = true
@@ -690,7 +703,7 @@ script sc_bomb2():
     sc_fly_sq_skiff2_bomb2.wake()
     sleep_until(squads_dead([sq_skiff_bomb2, sq_skiff2_bomb2], []))
     place_squads([sq_right_arch, sq_right_ledge, sq_right_courtyard, sq_right_catwalk, sq_right_hallway, sq_right_fodder], [])
-    sleep_until(squads_dead([sq_right_arch, sq_right_ledge, sq_right_courtyard, sq_right_catwalk, sq_right_hallway, sq_right_fodder], []))
+    sleep_until(squads_dead([sq_right_arch, sq_right_ledge, sq_right_courtyard, sq_right_catwalk, sq_right_hallway, sq_right_fodder], []) or squads_low([sq_right_arch, sq_right_ledge, sq_right_courtyard, sq_right_catwalk, sq_right_hallway, sq_right_fodder], [], 2))
     place_squads([sq_right_bomb_guards, sq_right_upper, sq_right_rooftop, sq_right_back_rooftop_1, sq_right_back_rooftop_2, sq_right_back_hallway], [])
     sleep_until(squads_dead([sq_right_bomb_guards, sq_right_upper, sq_right_rooftop, sq_right_back_rooftop_1, sq_right_back_rooftop_2, sq_right_back_hallway], []))
     bomb2_done = true

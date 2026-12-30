@@ -161,6 +161,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         if (STAND_IN_ROW_TYPE[type]) continue;
         // an activity flag is on the players, bound by identifier: no row
         if (type === "activity_flag") continue;
+        // a listener is the script's own; a scan gives it its ghost link by bundle and name (src/ghost_scans.mjs)
+        if (type === "interactable_incident_listener") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -369,7 +371,33 @@ describe("The Promethean Code places its squads when their slice is loaded", () 
   });
 });
 
-// The Dreadnaught's two player steps wait on the player: the node triggers armed together, the link's placement used.
+// Siege of the Warmind: the fight waits for Rasputin's console, and the room's light takes its three recorded positions in order.
+describe("Siege of the Warmind's control room", () => {
+  const dir = join(SCRIPTS, "act_cosmo_m6_rasputin/es/act_cosmo_m6_rasputin/act_cosmo_m6_rasputin");
+  const read = (n) => readFileSync(join(dir, n), "utf8").replace(/\r/g, "");
+  const inOrder = (text, steps) => {
+    const at = steps.map((s) => text.indexOf(s));
+    assert.ok(at.every((n, i) => n >= 0 && (i === 0 || n > at[i - 1])), `${steps} at ${at}`);
+  };
+
+  it("ends the way to the terminal once the console is used, or after the cap", () => {
+    inOrder(read("act_cosmo_m6_rasputin_mission2.esp"), [
+      "enc_rasputin_m6.arm_console()", "sleep_until(sp_objective_goto_terminal.reached())",
+      "sleep_until_timeout(enc_rasputin_m6.console_used(), 180)", "enc_rasputin_m6.console_disarm()", "sp_objective_goto_terminal.finish()",
+    ]);
+  });
+
+  it("puts the light at 0.5 before Omnigul comes and at 1 after the ogre's death", () => {
+    inOrder(read("act_cosmo_m6_rasputin_mission3.esp"), [
+      "make_recorded_3()", "alarm_lights()", "begin_boss()", "sp_objective_kill.finish()", "open_recorded_3()",
+    ]);
+    const boss = read("enc_rasputin_m6.es");
+    assert.match(boss, /def alarm_lights\(\):\n {4}o_core_lights\.set_device_position\(0\.5\)/);
+    assert.match(boss, /def open_recorded_3\(\):\n {4}o_core_lights\.set_device_position\(1\)/);
+  });
+});
+
+// The Dreadnaught's two player steps wait on the player: the nodes scanned (their triggers armed together), the link's placement used.
 describe("The Dreadnaught waits for the nodes and for the link", () => {
   const dir = join(SCRIPTS, "mission_touchdown/es/mission_touchdown/mission_touchdown");
   const read = (n) => readFileSync(join(dir, `mission_touchdown_mission${n}.esp`), "utf8").replace(/\r/g, "");
@@ -379,7 +407,7 @@ describe("The Dreadnaught waits for the nodes and for the link", () => {
     const first = text.indexOf("sc_passage_node.wake()");
     for (const node of ["passage", "wall", "breech"]) {
       assert.ok(text.indexOf(`${node}_node_capture_trigger.reset()`) < first, `${node} is armed first`);
-      assert.match(text, new RegExp(`script sc_${node}_node\\(\\):\\n    sleep_until\\(${node}_node_capture_trigger\\.is_triggered\\(\\)\\)\\n[^]*?${node}_shell\\.delete_object\\(\\)[^]*?${node}_done = true`));
+      assert.match(text, new RegExp(`script sc_${node}_node\\(\\):\\n[^]*?sleep_until\\(${node}_node_capture_trigger\\.is_triggered\\(\\) or il_${node}\\.is_scanned\\(\\)\\)\\n    sleep_until_timeout\\(il_${node}\\.is_scanned\\(\\), 300\\)[^]*?${node}_shell\\.delete_object\\(\\)[^]*?${node}_done = true`));
       assert.match(text, new RegExp(`sleep_until\\([^\\n]*${node}_done`));
     }
   });
@@ -434,7 +462,12 @@ describe("Siege of the Warmind's boss fight", () => {
     take(session.handle({ type: "start" }));
     take(session.handle({ key: "2", type: "player_spawned" }));
     // Omnigul is never reported dead: the fight goes on without it
-    run(120, () => has("sq_minions_c3_1"));
+    const FIRST = wave("init_thrall init_thrall_1 init_thrall_2 init_thrall_4");
+    run(30, () => FIRST.every(has));
+    report(FIRST, 1);
+    run(5);
+    report(FIRST, 0);
+    run(60, () => has("sq_minions_c3_1"));
     assert.ok(events.indexOf("shield") >= 0 && events.indexOf("shield") < events.indexOf("sq_omnigul_watch"), "shielded, then placed");
     assert.ok(events.indexOf("sq_omnigul") < events.indexOf("sq_omnigul_watch"));
     assert.ok(WAVE1.every(has) && !WAVE2.some(has) && !has("sq_boss"), "the first wave alone");

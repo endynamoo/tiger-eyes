@@ -51,9 +51,11 @@ def used():
   B.one("pt_anchor_back");
   const door = "objective_overlord_door_to_tank";
   const bayOrders = B.orders(door, bay), hallOrders = B.orders(door, hall);
+  const way = B.sq("sq_goto_deck0[1-4]_taken");
+  B.one("objective_overlord_goto_deck");
   const vents = B.pick(22, "d_vent0[1-6]");
   const ventsAt = (position) => vents.map((v) => [v, position]);
-  encounter(W, "enc_hold_overlord", "0xEFF1B0C8", `The hold: the encounter of hold_goto, hold_door and hold_tank, in the bundle whose group id is 0xeff1b0c8 (slice set 96, region hold; its name was not found, so the file name is ours and the bundle is written as its hash). The engine bay squads, the hall squads and the firing line, then the tank with its guards, its three rounds of adds and the two named squads. The six vent devices are closed as the party sets out, opened as the hall objective is shown and closed again when the tank is down (one run of the live capture). The Taken variants (names ending in _taken) and the Taken turrets and goto-deck squads are not placed. Authored from the row names (the bundle's objectives are objective_overlord_hold, _door_to_tank and _goto_deck, in this order); the order of the squads is ours. Not written: the mines, the ammo crates, the fx objects and the volumes pt_deck and tv_deck (the walk to the deck is the deck phase's own).`,
+  encounter(W, "enc_hold_overlord", "0xEFF1B0C8", `The hold: the encounter of hold_goto, hold_door and hold_tank, in the bundle whose group id is 0xeff1b0c8 (slice set 96, region hold; its name was not found, so the file name is ours and the bundle is written as its hash). The engine bay squads, the hall squads and the firing line, then the tank with its guards, its three rounds of adds and the two named squads. The six vent devices are closed as the party sets out, opened as the hall objective is shown and closed again when the tank is down (one run of the live capture). The goto-deck squads, which the rows have as Taken only, stand on the way to the deck once the tank is down (footage of the original shows Taken there; that these are the ones is ours). The Taken variants of the other squads (names ending in _taken) and the Taken turrets are not placed. Authored from the row names (the bundle's objectives are objective_overlord_hold, _door_to_tank and _goto_deck, in this order); the order of the squads is ours. Not written: the mines, the ammo crates, the fx objects and the volumes pt_deck and tv_deck (the walk to the deck is the deck phase's own).`,
     B.decls().replace(/^/, "bool bay_done = false\nbool hall_done = false\nbool tank_done = false\n"), `
 def begin_bay():
     sc_bay.wake()
@@ -80,20 +82,42 @@ def begin_tank():
     sc_tank.wake()
 
 # The tank with its first guards, as in the recording; the rear guard and the named squads when the party is at the back
-# (pt_anchor_back), then the adds in three rounds.
+# (pt_anchor_back). The adds come round by round for as long as it stands, 36 s apart, and its death alone ends the fight
+# (Project Golden Age's version, from recordings of the original).
 script sc_tank():
     place_group(${L(tank)})
-    fight(${L(guard)})
-    sleep_until(pt_anchor_back.is_triggered())
-    fight(${L(back)})
-    fight(${L(adds1)})
-    fight(${L(adds2)})
-    fight(${L(adds3)})
+    place_group(${L(guard)})
+    sc_back.wake()
+    sc_support.wake()
     wait_fall(${tankMember})
+    sc_back.kill()
+    sc_support.kill()
     tank_done = true
+
+script sc_back():
+    sleep_until(pt_anchor_back.is_triggered())
+    place_group(${L(back)})
+
+script sc_support():
+    sleep(12)
+    while true:
+        for sq in ${L(adds1)}:
+            sq.respawn()
+        sleep(36)
+        for sq in ${L(adds2)}:
+            sq.respawn()
+        sleep(36)
+        for sq in ${L(adds3)}:
+            sq.respawn()
+        sleep(36)
 
 def tank_dead():
     return tank_done
+
+# The Taken on the way to the deck. Nothing waits on them: the party may run past.
+def begin_goto_deck():
+${way.map((n) => `    ${n}.set_objective(objective_overlord_goto_deck)`).join("\n")}
+    place_group(${L(way)})
 
 ${deviceOrders({ close_vents: ventsAt(0), open_vents: ventsAt(1) })}`, { waitFall: true });
 }
@@ -136,13 +160,15 @@ def deck_cleared():
 }
 { // crux
   const B = new Bundle(world, 0xfe74a4d7);
-  const w1 = B.sq("sq_psions0[12]", "sq_phalanx01", "sq_enforcers_lite0[12]");
-  const w2 = B.sq("sq_legionary0[12]", "sq_centurion01", "sq_enforcers_heavy0[12]");
+  const w1 = B.sq("sq_psions0[12]", "sq_phalanx01", "sq_enforcers_lite01");
+  const flee1 = B.sq("sq_enforcers_lite02");
+  const w2 = B.sq("sq_legionary0[12]", "sq_centurion01", "sq_enforcers_heavy01");
+  const flee2 = B.sq("sq_enforcers_heavy02");
   const w3 = B.sq("sq_mixed0[123]", "sq_enforcers_anchor0[12]");
   B.sq("sq_boss_mortar", "sq_boss_melee");
   const [mortar, melee] = B.pick(2, "sq_boss_mortar__boss_mortar", "sq_boss_melee__boss_melee");
   const ctl = B.obj("o_device_control_[1-6]");
-  encounter(W, "enc_crux_overlord", "0xFE74A4D7", `The crux: the encounter of crux_boss, in the bundle whose group id is 0xfe74a4d7 (slice set 80, region crux; its name was not found, so the file name is ours). The two bosses come as players of the original describe them: Valus Mau'ual (sq_boss_melee) until his health is down to 0.4, then Valus Tlu'urn (sq_boss_mortar) in the same way, then both again. The recording of the original has the same order in the squads' reports, and moves the six device controls (o_device_control_1 to 6) together at each of these steps: no player uses them. The Cabal that come with each step, and at what health (0.8), are ours; so is that a boss leaves at once. Not written: the central pillar, the ammo squads and crates, the boss machines and safeguards, the slippery and ultra-health hop-ons, the scan ghost.`,
+  encounter(W, "enc_crux_overlord", "0xFE74A4D7", `The crux: the encounter of crux_boss, in the bundle whose group id is 0xfe74a4d7 (slice set 80, region crux; its name was not found, so the file name is ours). Valus Mau'ual (sq_boss_melee) fights until half his health, then Valus Tlu'urn (sq_boss_mortar) in the same way, then both again; the groups and their times are those of Project Golden Age's version, from recordings of the original. The recording of ours has the same order in the squads' reports, and moves the six device controls (o_device_control_1 to 6) together at each of these steps: no player uses them. That a boss leaves at once is ours. Not written: the central pillar, the ammo squads and crates, the boss machines and safeguards, the slippery and ultra-health hop-ons, the scan ghost.`,
     B.decls().replace(/^/, "bool bosses_done = false\n"), `
 def begin_bosses():
     sc_bosses.wake()
@@ -153,26 +179,50 @@ ${ctl.map((n) => `    ${n}.snap_device_position(1)\n    ${n}.create()`).join("\n
 def move_controls():
 ${ctl.map((n) => `    ${n}.set_device_position(1)`).join("\n")}
 
+def worn_out(sq, member):
+    return member.get_health_fraction() <= 0.5 or group_dead([sq])
+
 script sc_bosses():
     move_controls()
     place_group([sq_boss_melee])
-    sleep_until(${melee}.get_health_fraction() <= 0.8 or group_dead([sq_boss_melee]))
-    place_group(${L(w1)})
-    sleep_until(${melee}.get_health_fraction() <= 0.4 or group_dead([sq_boss_melee]))
+    sc_wave1.wake()
+    sleep_until(worn_out(sq_boss_melee, ${melee}))
     sq_boss_melee.remove()
-    sleep_until(group_dead(${L(w1)}))
+    sleep(1)
+    place_group([sq_enforcers_lite01, sq_enforcers_lite02])
+    sleep(30)
+    sleep_until_timeout(group_dead([sq_enforcers_lite01, sq_enforcers_lite02]), 8)
     move_controls()
     place_group([sq_boss_mortar])
-    sleep_until(${mortar}.get_health_fraction() <= 0.8 or group_dead([sq_boss_mortar]))
-    place_group(${L(w2)})
-    sleep_until(${mortar}.get_health_fraction() <= 0.4 or group_dead([sq_boss_mortar]))
+    sc_wave3.wake()
+    sleep_until(worn_out(sq_boss_mortar, ${mortar}))
     sq_boss_mortar.remove()
-    sleep_until(group_dead(${L(w2)}))
+    sleep(1)
+    place_group([sq_enforcers_heavy01, sq_enforcers_anchor02])
+    sleep(53)
     move_controls()
     place_group([sq_boss_melee, sq_boss_mortar])
-    place_group(${L(w3)})
+    sc_wave5.wake()
+    sleep_until(group_dead([sq_boss_melee]) or group_dead([sq_boss_mortar]))
+    sc_wave6.wake()
     sleep_until(group_dead([sq_boss_melee, sq_boss_mortar]))
     bosses_done = true
+
+script sc_wave1():
+    sleep(25)
+    place_group([sq_psions01, sq_psions02, sq_phalanx01])
+
+script sc_wave3():
+    sleep(24)
+    place_group([sq_legionary01, sq_legionary02, sq_centurion01])
+
+script sc_wave5():
+    sleep(12)
+    place_group([sq_mixed01, sq_mixed02, sq_enforcers_anchor01])
+
+script sc_wave6():
+    sleep(2)
+    place_group([sq_enforcers_heavy02, sq_mixed03])
 
 def bosses_dead():
     return bosses_done
@@ -248,9 +298,11 @@ mission(W, 4, 7, phases[3][0], "to the deck. The objective's trigger has no volu
 location deck
 encounter_handle enc_deck_overlord
 encounter_handle enc_doors_overlord
+encounter_handle enc_hold_overlord
 encounter_handle enc_hull_overlord`, `
 script main():
     pf_enter_deck.announce()
+    enc_hold_overlord.begin_goto_deck()
     enc_doors_overlord.open_deck()
     enc_hull_overlord.close_ways()
     enc_hull_overlord.open_hull()

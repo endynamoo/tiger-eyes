@@ -18,6 +18,10 @@ squad psion_left_squad
 objective mission_elevator_ship_objective
 mission_elevator_squadwait cw_0
 mission_elevator_squadwait cw_1
+squad anchor_left_squad
+squad anchor_right_squad
+squad sniper_back_squad
+squad sniper_left_squad
 
 def arm_squad(sq):
     sq.set_objective(mission_elevator_ship_objective)
@@ -52,18 +56,14 @@ script carry_clock():
                 print("mission_elevator: no squad report from the game yet in this world: waits hold")
         if cw_0.pending() or cw_1.pending():
             if idle_after([psion_right_squad, psion_left_squad], []) > 0:
-                cw_0.give_up("psion_right_squad", psion_right_squad, true)
-                cw_1.give_up("psion_left_squad", psion_left_squad, true)
+                cw_0.give_up("psion_right_squad", psion_right_squad, false)
+                cw_1.give_up("psion_left_squad", psion_left_squad, false)
             elif (cw_0.met(psion_right_squad) or cw_1.met(psion_left_squad)) and fight_quiet([psion_right_squad, psion_left_squad]):
                 cw_0.leave_out("psion_right_squad", psion_right_squad)
                 cw_1.leave_out("psion_left_squad", psion_left_squad)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == psion_right_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == psion_left_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     return false
 
 def lone_up(squads, groups):
@@ -182,3 +182,14 @@ script sc_psions():
 
 def psions_cleared():
     return psions_done
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    anchor_left_squad.place()
+    anchor_right_squad.place()
+    sniper_back_squad.place()
+    sniper_left_squad.place()
+
+@startup()
+script sc_area():
+    make_area()

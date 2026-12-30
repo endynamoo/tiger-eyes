@@ -31,6 +31,7 @@ function world() {
   const opened = [];
   const objects = [1, 2].map((typeIndex) => ({ row: { bundle: 7, typeId: 4, typeIndex }, alive: true, objectRow: {} }));
   const runtime = {
+    journal: { last: () => opened.length ? { state: { revision: opened.at(-1)[2] } } : undefined },
     now: 0, objects, writer: { set: (row, change) => opened.push([row.typeIndex, change.state.position, change.state.revision]) },
     context: { objectStates: new Map() },
   };
@@ -101,15 +102,15 @@ const LEFT_SHUT = {
   mission_rook: [/^tower_door_device$/, RECORDED],
   mission_elevator: [/^gantry_ball_phase\.elevator_device$/, PLAYED],
   mission_memory: [/^d_ketch_door$/, "the same ketch as mission_beagle's"],
+  mission_pitbull: [/^dummy_door3_device$/, "the penthouse's door again, for the courtyard"],
+  mission_mutt: [/^d_tdome_door$/, "it stands open: position 1 shuts it (seen in the game)"],
   mission_omen: [/^hold_to_(breach|wall)_door_device$|^(breech|wall)_door_device$/, PLAYED],
   mission_paradox: [/^throne_chest_phase\.door_device$|^timegate_device$/, RECORDED],
-  mission_pitbull: [/^dummy_door3_device$/, "a dummy by its name"],
   mission_pug: [/^d_iron_tower_gate$/, PLAYED],
   mission_toaster: [/_door_device$/, RECORDED],
   mission_topknot: [/_door_device$/, PLAYED],
   mission_touchdown: [/_door_device$/, PLAYED],
   mission_turing: [/^open_door_mind_a_phase\.door_device$|^device_turing_elevator$/, PLAYED],
-  mission_word: [/^d_container_door\[\d\]$/, "containers beside the way"],
   patrol_accel_com01: [/^d_wisdom_to_reactor_door$/, "patrol: not a mission's way"],
   patrol_plains_com01: [/^d_ambush_door$/, "patrol: not a mission's way"],
   quest_lithium: [/^mesa_prox_door$/, "opens by itself, by its name"],
@@ -204,7 +205,9 @@ const noReplay = skip || (findBullshcript() ? false : "no built BullShcript chec
 describe("the doors in a replay", { skip: noReplay }, () => {
   for (const [world, rows] of Map.groupBy(doorRows().filter((r) => !r.after.length), (r) => r.world)) {
     it(`${world}: open in their steps`, async () => {
-      const opened = await replay(world, 7200);
+      // the Foundry goes on with what the party does there (wrath_foundry.test.mjs): no assist stands in for it
+      const foundry = (phase, second) => (phase === "foundry_phase" && second % 2 === 0 ? [0x06fbb745, 0x7f697195] : []).map((name_hash) => ({ type: "incident", name_hash }));
+      const opened = await replay(world, 7200, foundry);
       for (const r of rows) for (const d of r.doors) assert.equal(opened.get(d.name)?.[0], r.phase, d.name);
     });
   }

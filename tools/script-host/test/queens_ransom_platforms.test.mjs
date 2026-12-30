@@ -46,7 +46,8 @@ async function play({ wipeIn } = {}) {
         const i = c.item.typeIndex;
         const now = { present: c.state.present, position: c.state.device?.position ?? 0 };  // a new object has no device state until set: it stands at 0
         const was = last[i] ?? { present: false, position: 0 };
-        const what = now.present !== was.present ? (now.present ? "create" : "delete") : now.position !== was.position ? (now.position === 1 ? "up" : "down") : undefined;
+        const fresh = now.present && (!was.present || c.state.incarnation > was.incarnation);  // a wipe can find the block up: the new one takes its place
+        const what = fresh ? "create" : now.present !== was.present ? "delete" : now.position !== was.position ? (now.position === 1 ? "up" : "down") : undefined;
         if (what === "create") assert.ok(c.state.incarnation > (was.incarnation ?? 0), `block ${i}: a create with a new incarnation`);
         now.incarnation = c.state.incarnation;
         if (what) rows[i].push([session.runtime.now, what]);
@@ -102,9 +103,9 @@ describe("the platforms over the chasm in Queen's Ransom", { skip }, () => {
       const { rows, wiped } = await play({ wipeIn: phase });
       assert.ok(wiped !== undefined);
       rows.forEach((changes, row) => {
-        const again = changes.filter(([at, what]) => what === "create" && at > wiped + 0.05); // a create on the wipe tick is the old cycle
+        const again = changes.filter(([at, what]) => what === "up" && at > wiped + 0.05); // a block that stood when the wipe came is kept: it drops and comes up again
         assert.ok(again.length >= 1, `block ${row} cycles again`);
-        near(again[0][0], wiped + 5 * (row % 5), `block ${row} restarts`);
+        near(again[0][0], wiped + 5 * (row % 5) + 0.4, `block ${row} restarts`);
       });
     });
   }

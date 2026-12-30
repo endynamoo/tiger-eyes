@@ -24,6 +24,7 @@ const OTHERS = new Set(["moon_raid_1", "raid_epiphany", "venus_raid_1"]); // rai
 const UNMARKED = {
   act_cosmo_m1_dome_a: ["cosmo_m1_phase01_dome_a/obj_m1_o2"],
   act_cosmo_m6_rasputin: ["phase_rasputin_boss/sp_objective_kill"],
+  arena_angelfish: ["phase_prison_angelfish_round1/round_1_objective", "phase_prison_angelfish_round2/round_2_objective", "phase_prison_angelfish_round3/round_3_objective"],
   arena_champion: ["phase_prison_main/airlock_objective", "phase_prison_main/round_1_objective", "phase_prison_main/round_2_objective", "phase_prison_main/round_3_objective", "phase_prison_main/round_4_objective", "phase_prison_main/round_5_objective", "phase_prison_treasure_room/treasure_room"],
   cosmo_portal_1: ["phase06/obj_s1_phase06_m1"],
   cosmo_portal_2: ["phase02/obj_r1_s2_strike2_phase02_m1", "phase03/obj_r1_s2_strike2_phase03_m1", "phase06/obj_r1_s2_strike2_phase05_m2"],
@@ -47,7 +48,7 @@ const UNMARKED = {
   mission_pug: ["phase_gondola/obj_ride_the_gondola", "phase_gondola/obj_start_gondola", "phase_mountain_top/obj_kill_worshippers", "phase_mountain_top/obj_mountain_clear"],
   mission_pursuit: ["phase_baby_dock_main/kill_tank_generic_objective"],
   mission_research: ["phase_prep/pobj_defend"],
-  mission_souvenir: ["lens_bridge_phase/lens_get_key_objective", "lens_bridge_phase/lens_summon_bridge_objective"],
+  mission_souvenir: ["lens_bridge_phase/goto_lens_objective", "lens_bridge_phase/lens_get_key_objective", "lens_bridge_phase/lens_summon_bridge_objective"],
   mission_topknot: ["phase_topknot_deadking_closing_orb/closing_stage", "phase_topknot_deadking_opening_orb/opening_stage"],
   mission_touchdown: ["phase_touchdown_disable_core/disable_shroud", "phase_touchdown_disable_core/goto_core_fallback"],
   mission_traitor: ["phase_tower_kill/pf_kill_boss"],
@@ -71,8 +72,7 @@ const UNMARKED = {
   strike_tracker: ["fallen_northerntides_phase/pf_tracker_door_obj", "gates_southerntides_phase/pf_bring_charge", "gates_southerntides_phase/pf_get_charge"],
   strike_turtle_dlc03: ["phase01/po_kill_reinforcements"],
   strike_vampire: ["phase_moonbay_boss/kill_bay_generic_objective", "phase_moonbay_tank/kill_tank_generic_objective"],
-  venus_portal_2: ["phase_dock_defend/pf_defend_ghost", "phase_dock_goto/pf_goto_dock", "phase_dock_objective01/pf_clear_dock", "phase_technogod_boss/pf_kill_archon", "phase_technogod_boss/pf_summon_boss", "phase_technogod_goto/pf_goto_technogod", "phase_technogod_objective02/pf_kill_fallen", "phase_thieves_den_goto/pf_goto_thieves_den"],
-  venus_portal_2_redux: ["phase_dock_defend_redux/pf_defend_ghost", "phase_dock_goto_redux/pf_goto_dock", "phase_dock_objective1_redux/pf_clear_dock", "phase_technogod_boss_redux/pf_kill_archon", "phase_technogod_boss_redux/pf_kill_taken_boss", "phase_technogod_boss_redux/pf_summon_boss", "phase_technogod_boss_redux/pf_summon_taken_boss", "phase_technogod_goto_redux/pf_goto_technogod", "phase_technogod_objective_redux/pf_kill_fallen", "phase_technogod_objective_redux/pf_kill_taken", "phase_thieves_den_goto_redux/pf_goto_thieves_den"],
+  venus_portal_2_redux: ["phase_technogod_objective_redux/pf_kill_taken"],
 };
 
 const skip = bundlesPathFor("act_venus_m06_ketch", process.env) ? false : "no content export (set D1_BUNDLES_DIR)";
@@ -185,6 +185,15 @@ async function replay(world) {
 }
 
 describe("offline replay: a marked objective shows its waypoint when announced", { skip }, () => {
+  it("Dread Patrol: a beacon marks the object to use", async () => {
+    const seen = await replay("quest_deadflower");
+    for (const [phase, beacon] of [["plant0sight_breach_phase", 0], ["plant1_wall_phase", 1], ["plant2_core_phase", 2]]) {
+      const entry = seen.get(`${phase}.plant_beacon${beacon}._player_objective`);
+      assert.deepEqual([...entry.points], [`${phase}._object`]);
+      assert.ok(entry.cleared, `${phase}: the marker goes`);
+    }
+  });
+
   it("Scourge of Winter: all six objectives of its four phases, each cleared at finish", async () => {
     const seen = await replay("act_venus_m06_ketch");
     const want = {

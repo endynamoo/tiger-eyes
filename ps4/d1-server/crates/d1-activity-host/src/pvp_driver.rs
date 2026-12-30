@@ -364,6 +364,9 @@ pub fn parse_match_line(line: &str) -> Result<MatchSetup, String> {
     })
 }
 
+/// The machine id a lab bot joins with (`crucible-bot-join`): it has no console and no account.
+pub const BOT: &[u8; 8] = b"cbbot\0\0\0";
+
 /// One player of the match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
@@ -456,8 +459,15 @@ impl std::fmt::Debug for MatchDriver {
 impl MatchDriver {
     /// A match of `setup`'s playlist, in its lobby (lifetime 1, pregame).
     pub fn new(setup: MatchSetup, shared: Arc<Shared>, now: Millis) -> Result<Self, String> {
+        Self::with_mode(setup, None, shared, now)
+    }
+
+    /// [`Self::new`] in the mode of the playlist's entry that is played (`record`, [`crate::playlist_entries`]): a playlist
+    /// can hold several. `None`: the playlist's own.
+    pub fn with_mode(setup: MatchSetup, record: Option<u32>, shared: Arc<Shared>, now: Millis) -> Result<Self, String> {
         let playlist = shared.data.playlist(setup.playlist).cloned().ok_or_else(|| format!("{:#010x} is not a Crucible playlist", setup.playlist))?;
-        let mode = Arc::new(shared.data.mode(&playlist.mode).cloned().ok_or_else(|| format!("playlist {} plays unknown mode {}", playlist.name, playlist.mode))?);
+        let entry = record.and_then(|r| shared.data.mode_of_record(r));
+        let mode = Arc::new(entry.or_else(|| shared.data.mode(&playlist.mode)).cloned().ok_or_else(|| format!("playlist {} plays unknown mode {}", playlist.name, playlist.mode))?);
         if !shared.data.maps.iter().any(|m| m.hash == setup.map) {
             tracing::warn!("crucible: {:#010x} is not one of the Crucible maps; the match runs anyway", setup.map);
         }
@@ -885,7 +895,8 @@ impl MatchDriver {
             Faction::Crucible
         };
         let trials = self.playlist.flavours.iter().any(|f| f == "trials") || data.trials.playlists.contains(&self.playlist.hash);
-        let present: Vec<Member> = self.members.values().filter(|m| m.present).cloned().collect();
+        // A bot has no store to pay into.
+        let present: Vec<Member> = self.members.values().filter(|m| m.present && !m.character.identity.starts_with(BOT)).cloned().collect();
         for m in &present {
             let id = m.id();
             let pr = pvp::rewards_for(r, id, &self.playlist, &data.rewards);
@@ -961,12 +972,14 @@ impl MatchRegistry {
     /// from the formed match if one names the host, else `playlist` (the launch's). A join after a
     /// finished match (8) starts the next one on the same host (a rematch).
     pub fn join(&mut self, host: u64, map: u32, playlist: Option<u32>, member: Member, now: Millis) -> Result<(), String> {
-        self.join_as(host, map, playlist, member, false, now)
+        self.join_as(host, map, playlist, None, member, false, now)
     }
 
     /// [`Self::join`]; `private` when the launch is a Private Match, which starts with whoever is
     /// in it. Teams are the lobby's own, as each game reports them ([`MatchDriver::set_team`]).
-    pub fn join_as(&mut self, host: u64, map: u32, playlist: Option<u32>, member: Member, private: bool, now: Millis) -> Result<(), String> {
+    /// `record`: the mode of the playlist's entry that is played ([`MatchDriver::with_mode`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_as(&mut self, host: u64, map: u32, playlist: Option<u32>, record: Option<u32>, member: Member, private: bool, now: Millis) -> Result<(), String> {
         if self.matches.get(&host).is_some_and(|d| d.over()) {
             self.matches.remove(&host);
         }
@@ -981,7 +994,7 @@ impl MatchRegistry {
                     fireteams: Vec::new(),
                 },
             };
-            let d = MatchDriver::new(setup, Arc::clone(&self.shared), now)?;
+            let d = MatchDriver::with_mode(setup, record, Arc::clone(&self.shared), now)?;
             self.matches.insert(host, d);
         }
         self.matches.get_mut(&host).expect("just made").join(member, now);
@@ -1227,6 +1240,28 @@ pub(crate) mod tests {
         assert_eq!(m.m.scoreboard.player_stat(id(1), pvp::fnv1("kills")), 1.0, "the suicide scores no kill");
         // A report from outside the instance is dropped.
         m.report(id(9), &[ANY_KILL, KILL], 15_500);
+    }
+
+    #[test]
+    fn a_bot_is_paid_nothing() {
+        let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+        let d = data();
+        let mut m = MatchDriver::new(MatchSetup { host: 7, map: map(&d), playlist: playlist_of(&d, "clash", None), expected_players: Some(2), fireteams: vec![] }, shared(&rewards), 0).unwrap();
+        let mut bot = identity(2, 22);
+        bot.identity[..8].copy_from_slice(BOT);
+        m.join(Member::new(identity(1, 11), Some(0), 11), 0);
+        m.join(Member::new(bot, Some(1), 22), 0);
+        m.tick(10_000);
+        m.leave(id(2), 11_000);
+        assert_eq!((m.lifetime(), rewards.lock().unwrap().grants.len()), (6, 1));
+        let mut m = MatchDriver::new(MatchSetup { host: 8, map: map(&d), playlist: playlist_of(&d, "clash", None), expected_players: Some(2), fireteams: vec![] }, shared(&rewards), 0).unwrap();
+        let mut bot = identity(2, 22);
+        bot.identity[..8].copy_from_slice(BOT);
+        m.join(Member::new(bot, Some(1), 22), 0);
+        m.join(Member::new(identity(1, 11), Some(0), 11), 0);
+        m.tick(10_000);
+        m.tick(10_000 + 3_600_000);
+        assert_eq!((m.lifetime() >= 6, rewards.lock().unwrap().grants.len()), (true, 2), "the clock ran out with both there: one is paid");
     }
 
     #[test]

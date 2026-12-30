@@ -200,6 +200,126 @@ fn activities(c: &mut Content) -> Result<BTreeMap<String, String>> {
     ]))
 }
 
+/// A week of the unlock schedule, and the reset it starts at (Tuesday 09:00 UTC, as every weekly entry has it).
+const WEEK: u64 = 7 * 86_400;
+const FIRST_RESET: u64 = 1_410_253_200; // Tuesday 9 September 2014, 09:00 UTC, the first of the live game
+
+/// The weekly modifiers: which unlock flags pick the option sets of the activities that change by the week.
+///
+/// The client turns these flags on by itself from a dated schedule in its content, and that ends in May 2017. Each
+/// group of activities that reads the same flags gets the last unbroken run of weeks its own flags have there, one
+/// line a week, for the servers to repeat. A group whose flags the schedule never sets (the live service sent them)
+/// borrows the run of the group most of whose option tags it shares, one week on for the first such group, two for
+/// the second, so that they do not all have the same week. That shift is ours; everything else is the content's.
+fn modifier_weeks(c: &mut Content) -> Result<String> {
+    let mut src = Sources::default();
+    let root = src.read(c, 0x80A5_8001, 0x8080_1750)?;
+    let b = src.read(c, u32_at(&root, 0x48)?, 0x8080_1915)?;
+    let s = src.read(c, u32_at(&root, 0x518)?, 0x8080_17DE)?;
+    let mut schedule: BTreeMap<u32, Vec<(u64, u8)>> = BTreeMap::new();
+    for at in block(&s, 8, 16, 0x8080_18E4)? {
+        schedule
+            .entry(u32::from(u16_at(&s, at)?))
+            .or_default()
+            .push((u64_at(&s, at + 8)?, s[at + 2]));
+    }
+    // (activity, flag, option tag) of every set one flag picks.
+    let mut sets = Vec::new();
+    for (index, r) in block(&b, 8, 16, 0x8080_18A7)?.into_iter().enumerate() {
+        let def = relative(&b, r + 8)?.ok_or_else(|| shape("activity missing its definition"))?;
+        for o in block(&b, def + 0x78, 40, 0x8080_19A4)? {
+            let tokens = block(&b, o, 8, 0x8080_1776)?;
+            let tag = u32_at(&b, o + 16)?;
+            if let ([at], true) = (&tokens[..], tag != u32::MAX) {
+                if b[*at] == 1 {
+                    sets.push((index as u32, u32_at(&b, at + 4)?, tag));
+                }
+            }
+        }
+    }
+    Ok(src.header()
+        + "# The activities' weekly modifiers (d1_bap::modifier_weeks): activities, the first week's reset (Unix\n\
+           # seconds), the flags of one week. A group's lines are its weeks in order; they start over after the last.\n\
+           # The line *: the flags the schedule leaves on for good, and its last entry's time.\n\
+           activities\tstart\tflags\n"
+        + &weeks_table(&sets, &schedule))
+}
+
+/// The lines of [`modifier_weeks`].
+fn weeks_table(sets: &[(u32, u32, u32)], schedule: &BTreeMap<u32, Vec<(u64, u8)>>) -> String {
+    type Group = (BTreeSet<u32>, BTreeMap<u32, u32>); // the activities, and the tag each flag picks
+    let mut groups: Vec<Group> = Vec::new();
+    for &(activity, flag, tag) in sets {
+        let mut one: Group = (BTreeSet::from([activity]), BTreeMap::from([(flag, tag)]));
+        let (same, mut other): (Vec<Group>, Vec<Group>) =
+            groups.into_iter().partition(|g| g.0.contains(&activity) || g.1.contains_key(&flag));
+        for g in same {
+            one.0.extend(g.0);
+            one.1.extend(g.1);
+        }
+        other.push(one);
+        groups = other;
+    }
+    groups.sort();
+    // The last entry at or before `t` decides; 2 is on.
+    let on = |flag: &u32, t: u64| {
+        schedule
+            .get(flag)
+            .is_some_and(|e| e.iter().rfind(|e| e.0 <= t).is_some_and(|e| e.1 == 2))
+    };
+    let end = schedule.values().flatten().map(|e| e.0).max().unwrap_or(0);
+    let run = |flags: &BTreeMap<u32, u32>| {
+        let mut run: (u64, Vec<Vec<u32>>) = (0, Vec::new());
+        let mut open = false;
+        for start in (FIRST_RESET..=end).step_by(WEEK as usize) {
+            let week: Vec<u32> = flags.keys().copied().filter(|f| on(f, start + WEEK / 2)).collect();
+            if !week.is_empty() {
+                if !open {
+                    run = (start, Vec::new());
+                }
+                run.1.push(week.clone());
+            }
+            open = !week.is_empty();
+        }
+        run
+    };
+    let dated = |g: &Group| {
+        2 * g.1.keys().filter(|f| schedule.contains_key(f)).count() > g.1.len()
+    };
+    let list = |v: &mut dyn Iterator<Item = &u32>| v.map(u32::to_string).collect::<Vec<_>>().join(",");
+    let mut parts = Vec::new();
+    let mut shift = 0;
+    for g in &groups {
+        let (start, weeks) = if dated(g) {
+            run(&g.1)
+        } else {
+            let shared = |o: &&Group| {
+                o.1.values().filter(|t| g.1.values().any(|x| x == *t)).count()
+            };
+            let Some(from) = groups.iter().filter(|o| dated(o)).max_by_key(shared).filter(|o| shared(o) > 0) else {
+                continue;
+            };
+            shift += 1;
+            let (start, weeks) = run(&from.1);
+            let ours = |week: &Vec<u32>| -> Vec<u32> {
+                let tags: Vec<u32> = week.iter().map(|f| from.1[f]).collect();
+                g.1.iter().filter(|(_, t)| tags.contains(t)).map(|(f, _)| *f).collect()
+            };
+            let n = weeks.len();
+            (start, (0..n).map(|i| ours(&weeks[(i + shift) % n])).collect())
+        };
+        let mut text = String::new();
+        for week in &weeks {
+            text.push_str(&format!("{}\t{start}\t{}\n", list(&mut g.0.iter()), list(&mut week.iter())));
+        }
+        parts.push((std::cmp::Reverse(start), text));
+    }
+    // The newest calendar first: the servers cannot always show every group.
+    parts.sort_by_key(|p| p.0);
+    let settled = schedule.keys().filter(|f| on(f, end)).copied().collect::<Vec<_>>();
+    format!("*\t{end}\t{}\n", list(&mut settled.iter())) + &parts.into_iter().map(|p| p.1).collect::<String>()
+}
+
 fn vendors(c: &mut Content) -> Result<(String, String)> {
     let mut src = Sources::default();
     let b = src.read(c, crate::vendor_sales::VENDOR_TABLE_TAG, 0x8080_193B)?;
@@ -456,6 +576,108 @@ fn activity_options(c: &mut Content) -> Result<Value> {
     Ok(src.json(json!(rows)))
 }
 
+/// One unlock expression in the tables' own notation ([`program`]).
+fn condition(b: &[u8], field: usize) -> Result<String> {
+    Ok(block(b, field, 8, 0x8080_1776)?
+        .into_iter()
+        .map(|o| Ok(format!("{}:{}", b[o], u32_at(b, o + 4)?)))
+        .collect::<Result<Vec<_>>>()?
+        .join(","))
+}
+
+/// The empty string hash: "none" where the content names a mode.
+const NO_NAME: u32 = 0x811C_9DC5;
+
+/// What every playlist can be: its entries in their own order (an entry's place in the list is what the client's mode
+/// pick is told: 56578 `0x3DD170` reads the entry's mode at `+0x20`, stride `0x38`), and when the flags they wait for are set.
+fn playlists(c: &mut Content) -> Result<BTreeMap<String, String>> {
+    let mut src = Sources::default();
+    let root = src.read(c, 0x80A5_8001, 0x8080_1750)?;
+    let b = src.read(c, u32_at(&root, 0x48)?, 0x8080_1915)?;
+    let mut defs = Vec::new();
+    for r in block(&b, 8, 16, 0x8080_18A7)? {
+        defs.push((u32_at(&b, r)?, relative(&b, r + 8)?.ok_or_else(|| shape("activity missing its definition"))?));
+    }
+    let (mut tsv, mut flags) = (String::new(), BTreeSet::new());
+    for (index, (hash, def)) in defs.iter().enumerate() {
+        let Some(playlist) = relative(&b, def + 0x18)? else { continue };
+        let own = u32_at(&b, def + 0xA4)?;
+        for (n, e) in block(&b, playlist + 8, 0x38, 0x8080_175E)?.into_iter().enumerate() {
+            let member = usize::from(u16_at(&b, e + 8)?);
+            let (member_hash, _) = defs.get(member).ok_or_else(|| shape("a playlist entry names no activity"))?;
+            let mode = Some(u32_at(&b, e + 0x20)?).filter(|m| *m != NO_NAME).unwrap_or(own);
+            let need = condition(&b, e + 0x10)?;
+            flags.extend(need.split(',').filter_map(|o| o.strip_prefix("1:")?.parse::<u16>().ok()));
+            let need = if need.is_empty() { "-".into() } else { need };
+            tsv.push_str(&format!("{index}\t{hash:#010x}\t{n}\t{}\t{member}\t{member_hash:#010x}\t{mode:#010x}\t{need}\n", float(&b, e + 4)?));
+        }
+    }
+    let entries = src.header() + "playlist\thash\tentry\tweight\tactivity\tactivity_hash\tmode\trequirement\n" + &tsv;
+    // The content's own calendar: `{i16 flag, u8 state, u64 unix time}`, state 2 is set.
+    let mut src = Sources::default();
+    let root = src.read(c, 0x80A5_8001, 0x8080_1750)?;
+    let (_, _, _, s) = c.entry_bytes_for_tag(u32_at(&root, 0x518)?)?;
+    src.0.insert(u32_at(&root, 0x518)?, d1_pkg::manifest::sha256_hex(&s));
+    let mut dates: BTreeMap<u16, Vec<(u64, u8)>> = BTreeMap::new();
+    let (n, first) = list(&s, 8)?;
+    for at in (0..n).map(|i| first + 16 * i) {
+        let flag = u16_at(&s, at)?;
+        if flags.contains(&flag) {
+            dates.entry(flag).or_default().push((u64_at(&s, at + 8)?, s[at + 2]));
+        }
+    }
+    let mut tsv = String::new();
+    for (flag, mut when) in dates {
+        when.sort_unstable();
+        let mut open = None;
+        for (at, state) in when {
+            match (state == 2, open) {
+                (true, None) => open = Some(at),
+                (false, Some(from)) => {
+                    tsv.push_str(&format!("{flag}\t{from}\t{at}\n"));
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(from) = open {
+            tsv.push_str(&format!("{flag}\t{from}\t-\n"));
+        }
+    }
+    Ok(BTreeMap::from([
+        ("activities/playlist-entries.tsv".into(), entries),
+        ("activities/playlist-flags.tsv".into(), src.header() + "flag\tfrom\tuntil\n" + &tsv),
+    ]))
+}
+
+/// The tag of the game's mode records.
+const MODE_TABLE: u32 = 0x80B1_A070;
+
+/// The game's own record of every mode (56578 `0x3DD280` finds it by the mode's name hash): how long a player waits for the
+/// next life, where players come in, and which scoreboard definition it plays by.
+/// `respawn_s` (`+0x1C`) is read by its values: 3.5 where many play, 7 in the modes of three, 0 in Mayhem, -1 where nobody
+/// comes back (Elimination, whose `+0x20` is 4). No code of the client that reads it has been found.
+fn modes(c: &mut Content) -> Result<String> {
+    let mut src = Sources::default();
+    let b = src.read(c, MODE_TABLE, 0x8080_2951)?;
+    let name = |field: usize| -> Result<String> {
+        let Some(at) = relative(&b, field)? else { return Ok("-".into()) };
+        let end = b[at..].iter().position(|c| *c == 0).ok_or_else(|| shape("unterminated content path"))? + at;
+        let path = std::str::from_utf8(&b[at..end]).map_err(|_| shape("a content path is no text"))?;
+        Ok(path.rsplit('\\').next().and_then(|f| f.split('.').next()).unwrap_or("-").to_string())
+    };
+    let mut tsv = String::new();
+    for m in block(&b, 8, 0x140, 0x8080_2985)? {
+        let board = u32_at(&b, m + 0x48)?;
+        let board = if board == u32::MAX { "-".to_string() } else { format!("{board:#010x}") };
+        tsv.push_str(&format!(
+            "{:#010x}\t{}\t{}\t{}\t{}\t{board}\n",
+            u32_at(&b, m)?, float(&b, m + 0x1C)?, float(&b, m + 0x20)?, name(m + 0x28)?, name(m + 0x40)?
+        ));
+    }
+    Ok(src.header() + "mode\trespawn_s\tvalue_20\tspawn_policy\tscoreboard\tscoreboard_tag\n" + &tsv)
+}
+
 /// Compute all outputs before writing any file. `root` is a fixture directory, not private storage.
 pub fn export(c: &mut Content) -> Result<BTreeMap<String, String>> {
     let image = d1_eboot::image::Image::open_default().map_err(|e| shape(e.to_string()))?;
@@ -471,6 +693,8 @@ pub fn export(c: &mut Content) -> Result<BTreeMap<String, String>> {
         return Err(shape("wrong build's item table"));
     }
     let mut out = activities(c)?;
+    out.extend(playlists(c)?);
+    out.insert("activities/mode-records.tsv".into(), modes(c)?);
     out.insert(
         "activities/scoreboard-definitions.json".into(),
         render_json(&scoreboards(c)?),
@@ -478,6 +702,10 @@ pub fn export(c: &mut Content) -> Result<BTreeMap<String, String>> {
     out.insert(
         "activities/activity-options.json".into(),
         render_json(&activity_options(c)?),
+    );
+    out.insert(
+        "activities/modifier-weeks.tsv".into(),
+        modifier_weeks(c)?,
     );
     out.insert(
         "items/item-content-index.tsv".into(),
@@ -572,7 +800,7 @@ mod tests {
         assert!(Path::new(&eboot).is_file());
         let mut c = Content::open_default().unwrap();
         let out = export(&mut c).unwrap();
-        assert_eq!(out.len(), 13);
+        assert_eq!(out.len(), 16);
         for (name, expected) in out {
             let path = Path::new(&repo).join("ps4/fixtures/56578").join(&name);
             assert_eq!(

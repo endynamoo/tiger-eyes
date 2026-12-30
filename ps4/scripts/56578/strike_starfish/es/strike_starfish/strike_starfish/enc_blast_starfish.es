@@ -35,6 +35,13 @@ squad sq_dropship_turret
 squad sq_dropship_tank
 squad sq_tank
 objective obj_tank
+squad_member sq_dropship_turret__dropship
+control_point_set dropship_entry_path_turret
+control_point_set dropship_exit_path_turret
+squad_member sq_dropship_tank__dropship
+control_point_set dropship_entry_path
+control_point_set dropship_exit_path
+c_command_script __cs
 strike_starfish_squadwait cw_0
 strike_starfish_squadwait cw_1
 strike_starfish_squadwait cw_2
@@ -53,6 +60,23 @@ strike_starfish_squadwait cw_14
 strike_starfish_squadwait cw_15
 strike_starfish_squadwait cw_16
 static_array<strike_starfish_area_o_siva_tendril_cloud, 11> o_siva_cloud_blast
+
+# Ours: the next group comes when 2 or fewer of this one are left (see tools/strike-gen/waves.mjs). A squad counts once reported.
+def squads_low(squads, groups, n):
+    ok = true
+    left = 0
+    for sq in squads:
+        if not squad_gone(sq):
+            if not sq.was_reported_alive():
+                ok = false
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            if not squad_gone(sq):
+                if not sq.was_reported_alive():
+                    ok = false
+                left = left + sq.alive_count()
+    return ok and left <= n
 
 def arm_squad(sq):
     pass
@@ -171,8 +195,8 @@ script carry_clock():
                 cw_8.give_up("sq_fallen_mid05", sq_fallen_mid05, true)
                 cw_9.give_up("sq_fallen_rear01", sq_fallen_rear01, false)
                 cw_10.give_up("sq_fallen_door01", sq_fallen_door01, false)
-                cw_11.give_up("sq_fallen_shanks01", sq_fallen_shanks01, true)
-                cw_12.give_up("sq_fallen_shanks02", sq_fallen_shanks02, true)
+                cw_11.give_up("sq_fallen_shanks01", sq_fallen_shanks01, false)
+                cw_12.give_up("sq_fallen_shanks02", sq_fallen_shanks02, false)
                 cw_13.give_up("sq_fallen_anticheese01", sq_fallen_anticheese01, false)
             elif (cw_0.met(sq_fallen_left01) or cw_1.met(sq_fallen_left02) or cw_2.met(sq_fallen_right01) or cw_3.met(sq_fallen_right02) or cw_4.met(sq_fallen_mid01) or cw_5.met(sq_fallen_mid02) or cw_6.met(sq_fallen_mid03) or cw_7.met(sq_fallen_mid04) or cw_8.met(sq_fallen_mid05) or cw_9.met(sq_fallen_rear01) or cw_10.met(sq_fallen_door01) or cw_11.met(sq_fallen_shanks01) or cw_12.met(sq_fallen_shanks02) or cw_13.met(sq_fallen_anticheese01)) and fight_quiet([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01, sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_tank]):
                 cw_0.leave_out("sq_fallen_left01", sq_fallen_left01)
@@ -193,10 +217,6 @@ script carry_clock():
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
     if sq == sq_fallen_mid05:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_shanks01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_fallen_shanks02:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_tank:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -378,8 +398,8 @@ script sc_blast():
     sq_fallen_door01.set_task("0xA422EB12")
     carry_mark(sq_fallen_door01)
     sq_fallen_door01.place()
-    sleep_until(squads_dead([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01], []))
-    place_squads([sq_dropship_turret], [])
+    sleep_until(squads_dead([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01], []) or squads_low([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01], [], 2))
+    sc_fly_sq_dropship_turret.wake()
     sq_fallen_shanks01.set_objective(obj_ground)
     sq_fallen_shanks01.set_task("shanks01")
     carry_mark(sq_fallen_shanks01)
@@ -392,8 +412,8 @@ script sc_blast():
     sq_fallen_anticheese01.set_task("right02")
     carry_mark(sq_fallen_anticheese01)
     sq_fallen_anticheese01.place()
-    sleep_until(squads_dead([sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_dropship_turret], []))
-    place_squads([sq_dropship_tank], [])
+    sleep_until(squads_dead([sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_dropship_turret], []) or squads_low([sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_dropship_turret], [], 2))
+    sc_fly_sq_dropship_tank.wake()
     sq_tank.set_objective(obj_tank)
     sq_tank.set_task("tank")
     carry_mark(sq_tank)
@@ -404,6 +424,53 @@ script sc_blast():
 
 def blast_cleared():
     return blast_done
+
+# The ships (ours: ships.mjs): in, their squads out, off again.
+script sc_fly_sq_dropship_turret():
+    carry_mark(sq_dropship_turret)
+    sq_dropship_turret__dropship.place()
+    __cs.clear()
+    __cs.snap_to(dropship_entry_path_turret, 0)
+    __cs.ability("dropship", "enter_45")
+    __cs.move_to(dropship_entry_path_turret, 1, false)
+    __cs.move_to(dropship_entry_path_turret, 2, true)
+    __cs.set_channel_scalar("doors", 1)
+    sq_dropship_turret__dropship.execute(__cs)
+    sleep(2)
+    sleep_until_timeout(sq_dropship_turret__dropship.get_command_script_state() != e_command_script_state.executing, 40)
+    sleep(12)  # ours: which squads it brings is not known, they are placed as before
+    __cs.clear()
+    __cs.set_channel_scalar("doors", 0)
+    __cs.move_to(dropship_exit_path_turret, 0, false)
+    __cs.move_to(dropship_exit_path_turret, 1, false)
+    __cs.ability("dropship", "exit_25")
+    sq_dropship_turret__dropship.execute(__cs)
+    sleep(2)
+    sleep_until_timeout(sq_dropship_turret__dropship.get_command_script_state() != e_command_script_state.executing, 40)
+    sq_dropship_turret__dropship.remove()
+
+script sc_fly_sq_dropship_tank():
+    carry_mark(sq_dropship_tank)
+    sq_dropship_tank__dropship.place()
+    __cs.clear()
+    __cs.snap_to(dropship_entry_path, 0)
+    __cs.ability("dropship", "enter_45")
+    __cs.move_to(dropship_entry_path, 1, false)
+    __cs.move_to(dropship_entry_path, 2, true)
+    __cs.set_channel_scalar("doors", 1)
+    sq_dropship_tank__dropship.execute(__cs)
+    sleep(2)
+    sleep_until_timeout(sq_dropship_tank__dropship.get_command_script_state() != e_command_script_state.executing, 40)
+    sleep(12)  # ours: which squads it brings is not known, they are placed as before
+    __cs.clear()
+    __cs.set_channel_scalar("doors", 0)
+    __cs.move_to(dropship_exit_path, 0, false)
+    __cs.move_to(dropship_exit_path, 1, false)
+    __cs.ability("dropship", "exit_25")
+    sq_dropship_tank__dropship.execute(__cs)
+    sleep(2)
+    sleep_until_timeout(sq_dropship_tank__dropship.get_command_script_state() != e_command_script_state.executing, 40)
+    sq_dropship_tank__dropship.remove()
 
 # The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
 def entered():

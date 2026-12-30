@@ -49,6 +49,24 @@ that needs it. With it the Director also shows the Dreadnaught.
 | 5021 | Needed by 117 activities (the later story missions, strikes and patrols). |
 | 5998, 6029 | Needed by about 70 activities each, among them Rise of Iron's (The Plaguelands, Blighted Chalice, A Khvostov Rising). |
 
+## The list of 50 and the profile's list
+
+The client takes flags from several places. The list above (responses 503 and 205) holds 50. With `D1_STORY_FRONTIER=1` each open
+mission needs a place in it, and a Guardian of level 34 and up missed as many as twelve missions. So `D1_PROFILE_UNLOCKS=1`
+puts the 20 flags only the Director's cards read (`IN_PROFILE` in `frontier.rs`) into the character's profile: field [15] has a
+list of 20 (`+0x7054` a count, then `{i16 flag, u8 state}`). The client lays it over its flags in pass 0 of `0x28BC60`, in the
+full build (`0x28DE90`) and in the short one (`0x28C4D0`, passes 12, 3, 1 and 0). The account's own list (field [12], 64 places,
+pass 5) is no use for them: the short build leaves it out, and with the flags only there the game offered the expansions for sale
+(lab, 30 December 2026).
+
+## The week's modifiers
+
+With `D1_MODIFIER_FLAGS=1` the responder adds the flags of the week's modifiers (Nightfall 3410 to 3435, 5766, 5767, 7161,
+7162; Heroic strikes 3436 to 3453; weekly story 6832 to 6849; Challenge of the Elders 5478 to 5495), so that the Director's
+cards list them. The container holds 50 flags: with the clock served (`D1_UNLOCK_CLOCK`), the flags the client's own
+schedule leaves on for good (419, 433, 440 and 5998 of the default list) are left out to make room, and a group that does not
+fit whole is not shown. See [the modifiers note](../notes/ps4-56578-modifiers-2026-12-28.md).
+
 ## Never serve these
 
 Each ban comes as a pair, one flag from each of two ranges, and each activity's rule wants both of

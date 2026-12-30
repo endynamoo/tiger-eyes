@@ -761,6 +761,7 @@ fn main() -> anyhow::Result<()> {
             let mut control_builder: Option<d1_activity_host::state::ControlBuilder> = None;
             let mut script_config: Option<std::sync::Arc<d1_activity_host::script_bridge::ScriptConfig>> = None;
             let mut crucible_config: Option<std::sync::Arc<d1_activity_host::pvp_wire::CrucibleConfig>> = None; // stream R
+            let mut playlist_entries: std::sync::Arc<d1_activity_host::playlist_entries::PlaylistEntries> = Default::default();
             let sensor_payload = match std::env::var("D1_AH_SENSOR_PHASE")
                 .ok()
                 .and_then(|s| s.trim().parse::<i8>().ok())
@@ -1116,6 +1117,11 @@ fn main() -> anyhow::Result<()> {
                         .map_err(|e| anyhow::anyhow!("D1_AH_CRUCIBLE {}: {e}", path.display()))?;
                         let rewards: Option<std::sync::Arc<std::sync::Mutex<dyn d1_activity_host::rewards::ActivityRewards + Send>>> =
                             grant_forwarder.clone().map(|f| std::sync::Arc::new(std::sync::Mutex::new(f)) as _);
+                        // The Director's playlists: each match is one entry of the launched one's list in the content.
+                        let entries = d1_activity_host::playlist_entries::PlaylistEntries::load(&dir, &|h| data.playlist(h).is_some())
+                            .map_err(|e| anyhow::anyhow!("D1_AH_CRUCIBLE {e}"))?;
+                        tracing::info!("⭐ the Director's Crucible: {} playlists from the content's own lists", entries.len());
+                        playlist_entries = std::sync::Arc::new(entries);
                         crucible_config = d1_activity_host::pvp_wire::CrucibleConfig::from_env(&params, std::sync::Arc::new(data), rewards)
                             .map_err(|e| anyhow::anyhow!("D1_AH_CRUCIBLE: {e}"))?
                             .map(std::sync::Arc::new);
@@ -1265,29 +1271,22 @@ fn main() -> anyhow::Result<()> {
                     _ => anyhow::bail!("D1_AH_ACTIVITY_FOLLOW_FILE and D1_AH_ACTIVITY_TABLE go together"),
                 };
 
-            // D1_AH_STRIKE_PLAYLISTS=1: a launched strike playlist is served as one of its strikes.
+            // D1_AH_STRIKE_PLAYLISTS=1: a launched playlist is served as one of its members.
             let strike_playlists = if activity_follow.is_some() && d1_activity_host::noworld::strike_playlists_on() {
                 let worlds = std::env::var("D1_AH_WORLDS").map_err(|_| anyhow::anyhow!("D1_AH_STRIKE_PLAYLISTS needs D1_AH_WORLDS"))?;
-                let table = match (std::env::var("D1_AH_PLAYLISTS"), std::env::var("D1_AH_ACTIVITY_FRAMEWORK")) {
-                    (Ok(p), _) if !p.is_empty() => std::path::PathBuf::from(p),
-                    (_, Ok(dir)) if std::path::Path::new(&dir).is_dir() => std::path::Path::new(&dir).join("matchmaking-playlists.tsv"),
-                    _ => "ps4/fixtures/56578/activities/matchmaking-playlists.tsv".into(),
+                // The client's own lists, beside the matchmaker's table: sets do not run from the repository root.
+                let dir = match (std::env::var("D1_AH_PLAYLISTS"), std::env::var("D1_AH_ACTIVITY_FRAMEWORK")) {
+                    (Ok(p), _) if !p.is_empty() => std::path::PathBuf::from(p).with_file_name(""),
+                    (_, Ok(dir)) if std::path::Path::new(&dir).is_dir() => dir.into(),
+                    _ => "ps4/fixtures/56578/activities".into(),
                 };
+                let lists = d1_activity_host::playlist_entries::PlaylistEntries::load(&dir, &|_| true)
+                    .map_err(|e| anyhow::anyhow!("D1_AH_STRIKE_PLAYLISTS: {e}"))?;
                 let scripts = std::env::var("D1_SCRIPTS_DIR_FOR").unwrap_or_default();
-                let p = d1_activity_host::noworld::strike_playlists_from(std::path::Path::new(&worlds), &table, &scripts)
+                let p = d1_activity_host::noworld::strike_playlists_from(std::path::Path::new(&worlds), &lists, &scripts)
                     .map_err(|e| anyhow::anyhow!("D1_AH_STRIKE_PLAYLISTS: {e:#}"))?;
-                // The story lists sit next to the playlist table: sets do not run from the repository root.
-                let story_file = table.with_file_name("story-playlists.tsv");
-                let story = if story_file.is_file() {
-                    d1_activity_host::noworld::story_playlists_from(std::path::Path::new(&worlds), &story_file, &scripts)
-                        .map_err(|e| anyhow::anyhow!("D1_AH_STRIKE_PLAYLISTS (story): {e:#}"))?
-                } else {
-                    tracing::warn!("D1_AH_STRIKE_PLAYLISTS: no {}; the Weekly Story playlists are not served", story_file.display());
-                    Default::default()
-                };
-                let p: std::collections::HashMap<u32, Vec<u16>> = p.into_iter().chain(story).collect();
                 for (hash, members) in &p {
-                    tracing::info!("strike playlist {hash:#010x}: served as one of {members:?}");
+                    tracing::info!("playlist {hash:#010x}: served as one of {members:?}");
                 }
                 p
             } else {
@@ -1454,6 +1453,7 @@ fn main() -> anyhow::Result<()> {
                         i.set_activity_follow(file, map);
                         i.set_launched_hashes(launched_hashes.clone());
                         i.set_strike_playlists(strike_playlists.clone());
+                        i.set_playlist_entries(playlist_entries.clone());
                         i.set_activity_remaps(remapped_hashes.clone());
                     }
                     i.set_activity_checksum(activity_checksum);

@@ -27,7 +27,7 @@ export const SITES = [
   ["act_moon_m6_reactor", 4, 0x879f48fa, "o_capacitor_a"],
   ["act_venus_m02_southern_tides", 4, 0x6d4a34f4, "phase02.o_m02_terminal_cage", "pf_po_defend.finish()"],
   ["act_venus_m02_southern_tides", 1, 0x22859cf8, "o_m1_sensor_cage_a"],
-  ["act_venus_m05_vault", 2, 0xfca39099, "light_seq_event1", "pf_po_open_door.announce()"],
+  ["act_venus_m05_vault", 4, 0xfca39099, "light_seq_event1", "pf_defend_terminal.finish()"],
   ["act_venus_m06_ketch", 2, 0x21d6e12f, "phase_ketch_infiltrate.o_door"],
   ["act_venus_m06_ketch", 4, 0x21d6e12f, "phase_ketch_kill_captain.o_door"],
   ["ambient_cosmo", 0, 0x4e11ec55, "o_breach_control o_breach_gating_lights"],
@@ -933,7 +933,7 @@ export const LEFT_OUT = {
     [/vestige/, "collectible"],
     [/blight_floor|d_cutter|fire_floor|thermal_vent/, "a hazard the original turns off again"],
     [/_placement[\w\[\]]*\._objects?(\[\d+\])?$|_placement_button\w*\._object/, "state of a console or scan point after a player uses it"],
-    [/specops_heart|o_dumpling|^phase_cinematic|lowergarden_cinematic|specops_deadking|^veil$|awoken_escort|o_crota_chant/, "set piece of a film or performance"],
+    [/specops_heart|o_dumpling|^phase_cinematic|lowergarden_cinematic|specops_deadking|^veil$|o_crota_chant/, "set piece of a film or performance"],
     [/o_vip_target|o_warden/, "arena target or warden object, placed by the arena"],
     [/lure/, "AI lure"],
     [/countdown_device/, "countdown timer"],
@@ -1089,9 +1089,9 @@ export const ZONE_SITES = [
 // [world, script file, script, our step after which he is there, member, sequence, seconds after that step]
 export const ENTRANCES = [
   // the original orders it when the fight begins (two runs, 111 and 173 s after it made him); ours makes him then
-  ["act_venus_m06_ketch", "enc_ketch_m06", "sc_throne", "place_squads([sq_throne_captain, sq_captain_dreg01, sq_captain_dreg02, sq_captain_shanks01, sq_captain_shanks02, sq_captain_vandals], [])", "sq_throne_captain__captain", "0xAC48BEB4", 0.5],
+  ["act_venus_m06_ketch", "enc_ketch_m06", "sc_throne", "place_squads([sq_throne_captain], [])", "sq_throne_captain__captain", "0xAC48BEB4", 0.5],
   // one run: 6.75 s after she is placed, with her laugh
-  ["cosmo_portal_2", "enc_dome_hive_portal2", "sc_boss", "place_group([sq_bossbattle_boss01])", "sq_bossbattle_boss01__wizard01", "0xC1D2964B", 6.75],
+  ["cosmo_portal_2", "enc_dome_hive_portal2", "sc_intro", "place_group([sq_bossbattle_boss01])", "sq_bossbattle_boss01__wizard01", "0xC1D2964B", 6.75],
 ];
 
 // Why a recorded switch is not ordered: reason -> "world:row:state".

@@ -27,6 +27,7 @@ import {
   type JournalledRow,
   type PhaseShadow,
   rowKey,
+  standing,
 } from "../state/phase_journal.ts";
 import { itemKey } from "../tags/item_key.ts";
 import * as schedulingThreads from "./scheduling_threads.ts";
@@ -304,18 +305,25 @@ function restoreRows(
   restarted: ReadonlyMap<string, ItemRef>
 ): void {
   const cleared: ItemRef[] = [];
-  for (const row of self.journal.rows(new Set(restarted.keys()))) {
+  const also = new Set([...restarted.keys(), ...self.journal.standing()]);
+  for (const row of self.journal.rows(also)) {
+    // Project Tiger: an object an earlier phase made is there again, as it was
+    // when this one started: that phase doesn't run again to make it.
+    const stood =
+      row.before?.kind === "object" && row.before.state.present === true;
     const restart = restarted.has(rowKey(row.item));
     // no script has changed it since the host started it
     if (restart && row.current === row.origin) {
       continue;
     }
-    const change = restart ? restartedChange(row) : restoredChange(row);
+    const back = !restart && comesBack(self, row);
+    const change =
+      restart && !stood ? restartedChange(row) : restoredChange(row, back);
     restoreShadow(
       self,
       row,
       change,
-      restart ? NOTHING_HELD : self.journal.shadow
+      restart && !stood ? NOTHING_HELD : self.journal.shadow
     );
     if (change === undefined) {
       self.journal.noteCleared(row.kind, row.item);
@@ -330,7 +338,17 @@ function restoreRows(
     }
     // What the client said of the row is of a world that is gone.
     self.world.forget(itemKey(row.item.bundle, row.item.typeIndex));
-    if (restart && row.kind === "squad") {
+    if (
+      (restart || (standing(row.before) && !back)) &&
+      row.kind === "squad"
+    ) {
+      // Project Tiger: the objective an earlier phase gave it still holds.
+      const key = itemKey(row.item.bundle, row.item.typeIndex);
+      const held =
+        row.before?.kind === "squad" ? row.before.state.objective : undefined;
+      if (held && !self.squadObjectives.has(key)) {
+        self.squadObjectives.set(key, held);
+      }
       forgetSquadPlacement(
         self.context,
         itemKey(row.item.bundle, row.item.typeIndex)
@@ -349,29 +367,34 @@ function restoreRows(
   }
 }
 
+// Project Tiger: enemies of an earlier phase that were alive as this one
+// started, and that its scripts didn't clear away since.
+function comesBack(
+  self: EncounterHostContext,
+  { item, before, current }: JournalledRow
+): boolean {
+  if (!self.journal.alive.has(rowKey(item))) {
+    return false;
+  }
+  if (before?.kind === "squad" && current.kind === "squad") {
+    return (current.state.killed ?? 0) === (before.state.killed ?? 0);
+  }
+  if (before?.kind === "actor" && current.kind === "actor") {
+    return (current.state.kill?.epoch ?? 0) === (before.state.kill?.epoch ?? 0);
+  }
+  return false;
+}
+
 // The change that puts a row back; none for a row left to its encoder's idle.
 // A row's counters (a squad's wave, an object's incarnation) only go up: the
 // client takes a lower one for a stale write.
-function restoredChange({
-  before,
-  current,
-}: JournalledRow): ItemChange | undefined {
-  return before === undefined || clearedAway(before, current)
+function restoredChange(
+  { before, current }: JournalledRow,
+  back: boolean
+): ItemChange | undefined {
+  return before === undefined || (standing(before) && !back)
     ? untouched(current)
     : advanced(before, current);
-}
-
-// Project Tiger: what the phase's scripts killed was an earlier phase's, and
-// they cleared it away. Put back it would stand in the next try (Ir Yut's
-// whole room at Crota).
-function clearedAway(before: ItemChange, current: ItemChange): boolean {
-  if (before.kind === "squad" && current.kind === "squad") {
-    return (current.state.killed ?? 0) > (before.state.killed ?? 0);
-  }
-  if (before.kind === "actor" && current.kind === "actor") {
-    return (current.state.kill?.epoch ?? 0) > (before.state.kill?.epoch ?? 0);
-  }
-  return false;
 }
 
 // The change that puts a restarted encounter's row back: to the change the

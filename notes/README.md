@@ -19,6 +19,7 @@ is the current summary. Titles below are the notes' own.
 - [PS4 56578: multiplayer infrastructure on one local server (5 November 2026)](ps4-56578-multiplayer-2026-11-05.md)
 - [PS4 56578: public instances and the bubble host (5 November 2026)](ps4-56578-public-instances-2026-11-05.md)
 - [PS4 56578: the complete client incident catalogue (5 November 2026)](ps4-56578-incident-catalog-2026-11-05.md)
+- [PS4 56578: the Trials Passage (28 December 2026)](ps4-56578-trials-passage-2026-12-28.md)
 - [PS4 56578: enemies on patrol (24 December 2026)](ps4-56578-patrol-enemies-2026-12-24.md)
 - [PS4 56578: engram drops, what was tried and what works (16 December 2026)](ps4-56578-engram-drops-2026-12-16.md)
 - [PS4 56578: rewards and character growth services (5 November 2026)](ps4-56578-rewards-and-growth-2026-11-05.md)
@@ -36,6 +37,7 @@ is the current summary. Titles below are the notes' own.
 - [PS4 56578: The Awoken plays end to end (awk5, 7 November 2026)](ps4-56578-awoken-2026-11-07.md)
 - [PS4 56578: the reveal hands off to the Tower; the Guardian spawns in Tower North (rev3-rev11, 8 November 2026)](ps4-56578-reveal-tower-2026-11-08.md)
 - [PS4 56578: activity options from the server, and the Ghost in the palm (F54) (8 November 2026)](ps4-56578-ghost-option-2026-11-08.md)
+- [PS4 56578: how the game is told its modifiers (28 December 2026)](ps4-56578-modifiers-2026-12-28.md)
 - [PS4 56578: the Ghost over the palm (F54), what 12 November ruled out (12 November 2026)](ps4-56578-ghost-palm-f54-2026-11-12.md)
 - [PS4 56578: lens flares and glare stop at walls, real occlusion queries (F51) (8 November 2026)](ps4-56578-occlusion-f51-2026-11-08.md)
 - [PS4 56578: the Khvostov's sight reticle draws, masked stencil clears (F53) (12 November 2026)](ps4-56578-sight-reticle-f53-2026-11-12.md)
@@ -97,6 +99,7 @@ is the current summary. Titles below are the notes' own.
 - [PS4 build 56578: client sensor sense updates](ps4-sensor-sense.md)
 - [Native active squad members on PS4 build 56578](ps4-native-squad-targets.md)
 - [PS4 56578: strikes, raids, arenas and the Crucible as data (5 November 2026)](ps4-56578-strikes-raids-crucible-2026-11-05.md)
+- [PS4 56578: how long a dead Guardian stays down (28 December 2026)](ps4-56578-respawn-rules-2026-12-28.md)
 
 ## PS4: emulator, input and the 01.29 starting point
 

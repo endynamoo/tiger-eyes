@@ -83,7 +83,8 @@ void d1_detour_track_code(u64 addr, u32 n);
 int d1_detour_seal(void);
 int d1_detour_is_sealed(void);
 void d1_code_poke(u64 addr, const void* bytes, u32 n);
-int d1_render_height(void);      // loader.c: what the game renders at: 1080, or the raised height it started with
+int d1_render_height(void);      // loader.c: the display's height, which the interface is drawn for: 1080, or the raised height it started with
+int d1_render_width(void);
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
 enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX, D1_GUARD_RSI, D1_GUARD_R9, D1_GUARD_R13 };
 int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
@@ -113,6 +114,8 @@ int d1_prompts_button(int button);                      // the picture to show f
 void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
 void d1_prompts_report(void);      // logs the symbols drawn as text (with a frame capture)
 void d1_guards_poll(void);
+void d1_jobs_boot(void);            // d1jobs.c: D1_JOB_THREADS
+int d1_job_threads_parse(const char* s, u8* job, u8* async);
 void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
 int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
 int d1_render_cap(void);            // host render limit, zero when uncapped or coupled
@@ -179,6 +182,7 @@ void d1_hle_trace_mark(const char* why); // D1_HLE_TRACE=1: report the HLE calls
 
 // calls a guest function on a terminal frame (see stub.S)
 PS4_SYSV_ABI u64 d1_call_guest(void* fn, u64 a0, u64 a1, u64 a2);
+void d1_guest_fp(void);  // hle_kernel.c: this thread computes as a PS4 thread does; call it before the game's code runs there
 
 // ---- event queues / memory (hle_kernel.c) ----
 typedef struct GEqueue GEqueue;

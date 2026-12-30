@@ -79,6 +79,7 @@ pub mod activity_driver; // stream O2: drives encounter_framework::ActivityRun o
 pub mod checkpoints;
 pub mod codec;
 pub mod completion;
+pub mod content_options; // D1_AH_CONTENT_OPTIONS: an activity's modifiers and other options
 pub mod controls;
 pub mod encounter_framework;
 pub mod entity;
@@ -95,6 +96,7 @@ pub mod noworld; // D1_AH_NOWORLD_RESOLVE: a stub path for activities whose row 
 pub mod messages;
 pub mod native;
 pub mod open_world;
+pub mod playlist_entries; // what each playlist can launch, from the content
 pub mod protocol;
 pub mod event_times;
 pub mod public_events;

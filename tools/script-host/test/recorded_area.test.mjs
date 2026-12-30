@@ -224,7 +224,7 @@ describe("replays", { skip: dir ? false : "D1_BUNDLES_DIR is not set (the conten
   // one: the Undying Mind's arena blocks move through partial positions with the fight, the two others are never recorded.
   it("every world's conflux rows are made by its scripts", () => {
     const leftOut = ["patrol_plains_com01:o_vex_block_network_a", "patrol_shat_com01:o_vex_network_block_a", "quest_rock:o_vex_block",
-      ...["mars_portal_3", "mars_portal_3_com01"].flatMap((w) => ["o_vex_block", "o_vex_block_1"].map((n) => `${w}:${n}`)),
+      ...["mars_portal_3_com01"].flatMap((w) => ["o_vex_block", "o_vex_block_1"].map((n) => `${w}:${n}`)),
       ...[1, 2, 3, 4].map((n) => `strike_lobster:o_vex_block_${n}`)];
     const missing = [];
     let rows = 0;
@@ -258,6 +258,22 @@ describe("replays", { skip: dir ? false : "D1_BUNDLES_DIR is not set (the conten
       ["dumpling_control", [0, 1, 0]], ["dumpling_control_notrans", [0, 1, 0]]]) {
       assert.ok(of(n)[0]?.t < 1, `${n} from the start: ${of(n)[0]?.t}`);
       assert.deepEqual(steps(n), want, n);
+    }
+  });
+  // The film's slice set does not hold the lower garden's bundle: what stands there is not in the film.
+  it("The Black Garden's film has its own heart, statues and minotaurs, until it is done", async () => {
+    const world = "act_mars_m07_lowergarden";
+    const rows = JSON.parse(readFileSync(bundlesPathFor(world, process.env), "utf8")).slices.filter((s) => s.bundles.includes(0xf937a69b));
+    const film = rows.filter((s) => s.state_hash === fnv1("phase_lowergarden_cinematic"));
+    assert.deepEqual(film.map((s) => [s.slice_set, s.region_hash === fnv1("lowergarden"), s.bundles.includes(0x369a44dd)]), [[105, true, false]]);
+    const { events } = await replay(await loadBullshcript(), world, 40, 5);
+    const of = (n) => events.filter((e) => e.name === `phase_lowergarden_cinematic.sp_specops_heart.${n}`);
+    const standing = (e) => Boolean(e.state.present) || e.state.bodies > 0;
+    for (const n of [...["spectacle", "heart", "statue_a", "statue_b", "statue_c", "dumpling_control", "dumpling_control_notrans", "collar_illum"].map((o) => `o_${o}`),
+      ...["a", "b", "c"].map((l) => `sq_bg_mino_${l}`)]) {
+      const first = of(n).find(standing);
+      assert.ok(first?.t < 1, `${n} stands as the film starts: ${first?.t}`);
+      assert.ok(!standing(of(n).at(-1)) && of(n).at(-1).t > 10, `${n} is gone when it ends: ${of(n).at(-1).t}`);
     }
   });
   it("sends every listed create with its position, with no row setting on", async () => {

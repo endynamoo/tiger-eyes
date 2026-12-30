@@ -68,8 +68,8 @@ Order is `capture` for the first four phases, inferred for the rest (above). The
 | 2 | `goto_bridge_phase` | `baby_ruins` (16) | none | none | the destination trigger |
 | 3 | `bridge_phase` | `raid_bridge` (128) | destroy the Taken | `bundle_f93d2241` | the six wave steps one at a time (ours); the gate trigger |
 | 4 | `goto_pit_phase` | `raid_bridge` (128) | none | none | the pit trigger |
-| 5 | `pit_chase_phase` | `raid_pit` (136) | none (inferred) | `bundle_f9440ab9` | the waves 1 to 3 one at a time (ours); the chase trigger; wave 4 |
-| 6 | `pit_boss_phase` | `raid_pit` (136) | kill the boss (inferred place) | `bundle_f9440ab9` | done once the boss squad is dead (ours) |
+| 5 | `pit_chase_phase` | `raid_pit` (136) | none (inferred) | `bundle_f9440ab9` | starts the waves 1 to 3 one at a time (ours), then wave 4 at the chase trigger; ends as the boss is there |
+| 6 | `pit_boss_phase` | `raid_pit` (136) | kill the boss (inferred place) | `bundle_f9440ab9` | done once the waves and the boss squad are dead (ours) |
 | 7 | `pit_scan_phase` | `raid_pit` (136) | scan the remains (inferred place) | none | the ghost link's scan (seen in a lab game), or 300 s (open value, ours) |
 | 8 | `buffer_phase` | `raid_pit` (136) | none (inferred) | none | a 3 s wait (open value, ours), then `set_activity_complete()` and the lifetime's `end_game(30)` |
 
@@ -96,7 +96,7 @@ Everything the scripts do about them is ours and labelled so above.
 
 ## Not written
 
-- The dialogue and music sequences, the memory objects and sequences, the objectives' own incoming and completion lines beyond waiting on them.
+- The dialogue and music sequences beyond the recorded cues (`tools/script-host/tools/strike-gen/sequences.tsv`), the memory objects and sequences, the objectives' own incoming and completion lines beyond waiting on them.
 - The secret objective and secret chest objective, the throne phases, the throne chest door, the pit floor trigger.
 - The bridge's blight spawners and spawn points, the wall, blocker and blight objects, the monitor, the volumes and the AI objective (the vault's gate, the bridge door, the Taken area effect and the pit's door are ordered; the device rows need D1_AH_SCRIPTS_DEVICE_ROWS=1); the vault's squads and gate performance (`0x795379bc`) and the baby ruins' squad (`0xa83a643e`).
 - The pit's wave 2 to 4 boss and spawn squads, the shield generators and detain applicator, the shield hop-ons and filter, the blight spawners, the boss performance, look trigger and teleport and chase points, the AI objective.

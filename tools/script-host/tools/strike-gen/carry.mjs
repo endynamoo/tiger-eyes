@@ -103,8 +103,8 @@ export const NAMED_TARGETS = {
   mars_portal_3: ["wave_boss._squad[0]"], // the Undying Mind's lower garden: the last wave, a boss by its name
   mission_omen: ["_sq_echo"], // the echo of the last fight, a named mini-boss
   // by name and the objective they close (ours, from review)
-  mars_portal_1: ["sq_gate04_flayer3"], // the last boss
-  mars_portal_1_com01: ["sq_gate04_flayer3", "sq_atrium_named_major"],
+  mars_portal_1: ["sq_gate04_flayer1", "sq_gate04_flayer2", "sq_gate04_flayer3"], // the last three bosses
+  mars_portal_1_com01: ["sq_gate04_flayer1", "sq_gate04_flayer2", "sq_gate04_flayer3", "sq_atrium_named_major"],
   // several bodies under a named squad that may be a boss: held, as before (ours)
   strike_reliquary: ["sq_mind_a_fodder_1_named"],
   mars_portal_3_com01: ["sq_int_named"],
@@ -131,9 +131,11 @@ export function bossName(ref) {
 export const PURE_WAITS = { cosmo_portal_1: [1, 2, 3, 4].map((i) => `sq_bossbattle_fallen0${i}`) };
 
 // A squad the content declares with one member (cells; the script's rows do not carry the count). By name, for the hand-kept scripts:
-// any row of that name with one member counts. Such a squad is never let go, since it may be a target; a sniper is none, and
-// one on a ledge nobody looks at held a strike's last room for good (27 December).
-export const isLone = (row) => row?.cells?.reduce((a, b) => a + Number(b), 0) === 1 && !/sniper/i.test(row.name ?? "");
+// any row of that name with one member counts. Such a squad is never let go, since it may be a target; an ordinary enemy by its name is none:
+// a sniper on a ledge nobody looks at held a strike's last room for good (27 December), one Dreg the end of A Khvostov Rising (30 December).
+const ORDINARY = /sniper|fodder|trash|thrall|dreg|vandal|shank|acolyte|goblin|harpy|legionary|phalanx|psion|hopper|trickle|bouncer|minion|helper/i;
+const NAMED = /boss|ultra|major|captain|servitor|tank|named|elite|vip|target/i;
+export const isLone = (row) => row?.cells?.reduce((a, b) => a + Number(b), 0) === 1 && !(ORDINARY.test(row.name ?? "") && !NAMED.test(row.name ?? ""));
 const loneNames = new Map(); // world -> { lone, all }
 export function loneSquad(world, label) {
   if (!loneNames.has(world)) {
@@ -415,12 +417,28 @@ function waitSquads(wt, encounters) {
 // phases (a trigger, a cinematic, reached(), an interaction, a timeout). The first wait (from the end) that names squads decides. An empty Map means
 // the world has no kill wait at all.
 export function finalSquads(phases, encounters) {
+  // a method whose flag comes right after a wait on one boss (wait_fall): that boss is the last fight, no squad of an earlier one is
+  const bossEnds = (wt) => [...wt.matchAll(/\b(\w+)\.(\w+)\(/g)].some((m) => {
+    const blocks = blocksOf(encounters.get(m[1])?.body ?? "");
+    const flag = /^\s*return\s+(\w+)\s*$/m.exec(blocks.get(m[2])?.text ?? "")?.[1];
+    return flag && [...blocks.values()].some((b) => {
+      const at = b.text.search(new RegExp(`^\\s*${flag}\\s*=\\s*true\\b`, "m"));
+      return at >= 0 && /wait_fall\(/.test(b.text.slice(0, at).split("\n").filter((l) => /\b(?:sleep_until(?:_timeout)?|wait_fall)\(/.test(l)).at(-1) ?? "");
+    });
+  });
+  // the same when the flag comes right after a wait on a prefab (its class waits on its own squads)
+  const prefabEnds = (wt) => [...wt.matchAll(/\b(\w+)\.(\w+)\(/g)].some((m) => {
+    const body = encounters.get(m[1])?.body ?? "";
+    const flag = /^\s*return\s+(\w+)\s*$/m.exec(blocksOf(body).get(m[2])?.text ?? "")?.[1];
+    return flag && new RegExp(`^\\s*sleep_until\\([\\w.]+\\.dead\\(\\)\\)\\n\\s*${flag} = true\\b`, "m").test(body);
+  });
   for (let i = phases.length - 1; i >= 0; i--) {
     const all = [...(phases[i].body ?? "").matchAll(/sleep_until\(([^\n]*)\)\s*$/gm)].map((m) => m[1]);
     for (const wt of all.reverse()) {
       // A phase-owned terminal squad has its own wait instance, not an encounter slot.
       // Do not mark a preceding encounter (e.g. the Nexus dig site) as the final fight.
       if (/^squad_gone\(\w+\)$/.test(wt)) return new Map();
+      if (bossEnds(wt) || prefabEnds(wt)) return new Map();
       const got = waitSquads(wt, encounters);
       if (got.size) return got;
     }

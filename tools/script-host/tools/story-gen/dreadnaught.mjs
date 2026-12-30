@@ -3,7 +3,7 @@
 import { READY, build } from "../strike-gen/build.mjs";
 import { HDR, comment } from "../strike-gen/lib.mjs";
 import { PRELUDE, beats, lane } from "./beats.mjs";
-import { INTERACT_CLASS, listenerBind } from "./common.mjs";
+import { INTERACT_CLASS, SCANNER, listenerBind } from "./common.mjs";
 
 export const W = "mission_touchdown";
 const P = "phase_touchdown_";
@@ -33,6 +33,13 @@ def raise_floor():
     for part in aod_floor_device:
         part.set_device_position(1)
 `;
+// A node's shell stands until a Ghost has scanned it. The content puts each node's ghost link on that node's shell object, which the phase
+// creates. ours: the 300 s run from the party's arrival at the node, so a scan the game never reports does not stop the mission.
+const NODE_SCAN = (n) => `il_${n}.bind_scan("0x368A1501", "${P}disable_core.${n}_node_ghost_link")
+    il_${n}.start_scan()
+    sleep_until(${n}_node_capture_trigger.is_triggered() or il_${n}.is_scanned())
+    sleep_until_timeout(il_${n}.is_scanned(), 300)  # open value: ours
+    il_${n}.stop_scan()`;
 const LINK = "deploy_link_placement";
 const BIND = listenerBind(W, W, `${P}goto_breech`, LINK, "deploy_link");
 
@@ -78,7 +85,7 @@ sleep_until(pf_cinematic_bookend.done())`,
       name: `${P}infiltrate_shroud`,
       region: "shroud",
       short: "goto the core, find a path",
-      comment: `the way into the shroud. The cave squads (cave1_h1_squad, cave2_h1_squad of bundle 0x9405a5b0, served from the start until slice 72 loads, capture) and the courtyard's door sentries and first summoner (bundle 0x9e35e180, served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Four objective announcements in the order one run of the live capture shows: goto_core, find_path, goto_core again, then goto_core_fallback. What switches between them is not observed. Ours: find_path follows at once and is done at its own trigger; goto_core is announced again; and goto_core_fallback follows after a wait (one run of the live capture shows each fallback objective after its main one; what brings it is not observed, the phase's objective_fallback_trigger or a timer; the 60 s hold is an open value: ours) and is done at its own trigger. The phase's other trigger sets (platforms, caves, exploring, the ghost prompt) and nav points are not written. The caves' six bridges rise as the squads come (capture: as the party enters; ordered as the phase starts, inferred) One run of the live capture retracts them after the second cave squad; not written, so that nobody is shut out.`,
+      comment: `the way into the shroud. The cave squads (cave1_h1_squad, cave2_h1_squad of bundle 0x9405a5b0, served from the start until slice 72 loads, capture) and the courtyard's door sentries and first summoner (bundle 0x9e35e180, served from the start until slice 8 loads, capture) are placed as the phase starts (ours). goto_core first; at the phase's objective_fallback_trigger, unless the core was reached before, find_path and then goto_core again; goto_core_fallback last: the order and the triggers of Project Golden Age's recording of the original. The phase's other trigger sets (platforms, caves, exploring, the ghost prompt) and nav points are not written. The caves' six bridges rise as the squads come (capture: as the party enters; ordered as the phase starts, inferred) One run of the live capture retracts them after the second cave squad; not written, so that nobody is shut out.`,
       objectives: ["goto_core", "find_path", "goto_core_fallback"],
       encs: [CAVE, COURT],
       decls: [["trigger_volume", "fallback_volume"]],
@@ -86,11 +93,14 @@ sleep_until(pf_cinematic_bookend.done())`,
       body: `goto_core.announce()
 ${CAVE}.place_caves()
 ${COURT}.place_courtyard()
-find_path.announce()
-sleep_until(find_path.reached())
-find_path.finish()
-goto_core.announce()
-sleep_until(objective_fallback_trigger.is_triggered())
+sleep_until(objective_fallback_trigger.is_triggered() or goto_core.reached())
+if objective_fallback_trigger.is_triggered():
+    goto_core.finish()
+    find_path.announce()
+    sleep_until(find_path.reached())
+    find_path.finish()
+    goto_core.announce()
+    sleep_until(goto_core.reached())
 goto_core.finish()
 goto_core_fallback.announce()
 sleep_until(goto_core_fallback.reached())
@@ -100,7 +110,7 @@ goto_core_fallback.finish()`,
       name: `${P}disable_core`,
       region: "core",
       short: "goto the core, disable the shroud",
-      comment: `the core. The three guard squads of bundle 0x45de78dc (guard01..03, the ambient guard-engaged task; served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Three objectives in the order one run of the live capture shows: goto_core, goto_core_fallback and disable_shroud. None of the three has a trigger of its own (the rows hold none), so what completes them is ours, read from the phase's own trigger names: the view trigger (the party has the core in view) completes goto_core; one run of the live capture shows the fallback after its main one (the 60 s hold is an open value: ours), done at the view trigger or at the fallback trigger; disable_shroud is done once the shroud's three nodes have each had their capture trigger fire (inferred from the row names; one run of the live capture shows none of them). The three triggers are armed together as the objective goes up, so a node the party reaches early still counts. Each node's shell object is placed at the start of the phase and removed once its node is reached, in any order (the holds are the 56578 reference notes'). As one run of the live capture shows (capture): the three conduits are created up as the phase starts, and so is the ring's floor; each node's shell device moves to 1 when the node is begun (the trigger as the moment is inferred), then its light comes on and its conduit goes out as the shell goes; the breech door to the next area opens after the third. That run moves the third node's shell back and forth while it is contested; only the opening is ordered. The wall node's shell goes about 12 s after its device moves, as in that run. The ghost links (no script class reads them), turret squads, stun hop-on and look triggers are not written.`,
+      comment: `the core. The three guard squads of bundle 0x45de78dc (guard01..03, the ambient guard-engaged task; served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Three objectives in the order one run of the live capture shows: goto_core, goto_core_fallback and disable_shroud. None of the three has a trigger of its own (the rows hold none), so what completes them is ours, read from the phase's own trigger names: the view trigger (the party has the core in view) completes goto_core; one run of the live capture shows the fallback after its main one (the 60 s hold is an open value: ours), done at the view trigger or at the fallback trigger; disable_shroud is done once a Ghost has scanned each of the shroud's three nodes, in any order (testers' notes on the original). The content puts each node's ghost link (passage_, wall_, breech_node_ghost_link) on that node's shell object. A scan the game never reports lets the node go on 300 s after its capture trigger fired (open value: ours). The three triggers are armed together as the objective goes up, so a node the party reaches early still counts. Each node's shell object is placed at the start of the phase and removed once its node is scanned (the holds are the 56578 reference notes'). As one run of the live capture shows (capture): the three conduits are created up as the phase starts, and so is the ring's floor; each node's shell device moves to 1 when the node is begun (the scan as the moment is inferred), then its light comes on and its conduit goes out as the shell goes; the breech door to the next area opens after the third. That run moves the third node's shell back and forth while it is contested; only the opening is ordered. The wall node's shell goes about 12 s after its device moves, as in that run. The other ghost link (invisible_highlight1_ghostlink), turret squads, stun hop-on and look triggers are not written.`,
       objectives: ["goto_core", "goto_core_fallback", "disable_shroud"],
       decls: [
         ["trigger_volume", "view_volume"],
@@ -119,6 +129,7 @@ goto_core_fallback.finish()`,
         ["player_trigger", "breech_node_capture_trigger bind(breech_node_capture_volume)"],
         ["player_trigger", "passage_node_capture_trigger bind(passage_node_capture_volume)"],
         ["player_trigger", "wall_node_capture_trigger bind(wall_node_capture_volume)"],
+        ...["passage", "wall", "breech"].map((n) => SCANNER(`il_${n}`)),
       ],
       encs: [GUARD, DEF, GATE],
       defs: `bool passage_done = false
@@ -126,7 +137,7 @@ bool wall_done = false
 bool breech_done = false
 
 script sc_passage_node():
-    sleep_until(passage_node_capture_trigger.is_triggered())
+    ${NODE_SCAN("passage")}
     ${DEF}.after_passage()
     passage_shell_device.set_device_position(1)
     sleep(18)
@@ -136,7 +147,7 @@ script sc_passage_node():
     passage_done = true
 
 script sc_wall_node():
-    sleep_until(wall_node_capture_trigger.is_triggered())
+    ${NODE_SCAN("wall")}
     wall_shell_device.set_device_position(1)
     sleep(12)  # capture, one run
     wall_shell.delete_object()
@@ -145,7 +156,7 @@ script sc_wall_node():
     wall_done = true
 
 script sc_breech_node():
-    sleep_until(breech_node_capture_trigger.is_triggered())
+    ${NODE_SCAN("breech")}
     ${DEF}.after_breech_node()
     breech_shell_device.set_device_position(1)
     sleep(47)
@@ -171,7 +182,7 @@ disable_shroud.announce()
 passage_node_capture_trigger.reset()
 wall_node_capture_trigger.reset()
 breech_node_capture_trigger.reset()
-# in any order, as the tester's notes on the original have it; each node's shell goes on its own once its node is reached, and the holds are the 56578 reference notes'
+# in any order, as the tester's notes on the original have it; each node's shell goes on its own once its node is scanned, and the holds are the 56578 reference notes'
 sc_passage_node.wake()
 sc_wall_node.wake()
 sc_breech_node.wake()
@@ -270,7 +281,7 @@ def open_breech_door():
       header: `The caves: the encounter of phase_touchdown_infiltrate_shroud, in the bundle 0x9405a5b0 (no name found for it). Written (the 56578 reference notes' values and order): the cave and hall squads that come at the shroud trigger, with their tasks, the two lures with their triggers, the lures' devices and the six bridges. Not written: the Taken effect, the other cave, exterior and hall squads, the monitors. Authored from the row names.`,
       body(e) {
         e.decl("objective", "infiltrate_objective");
-        e.sq("cave2_h1_squad", "hall1_h1_squad");
+        e.sq("cave2_h1_squad", "hall1_h1_squad", "hall2_h1_squad");
         e.obj("hall_lure", "chasm_lure");
         const bridges = [0, 1, 2, 3, 4, 5].map((i) => e.decl("device", `bridge0${i}_device`));
         e.decl("device", "hall_lure_device");
@@ -278,15 +289,17 @@ def open_breech_door():
         const move = (x) => bridges.map((b) => `    ${b}.set_device_position(${x})`).join("\n");
         return `${PRELUDE}
 
-# The cave and hall squads wait for the shroud trigger, each with its task, and the lures stand while the party crosses the hall (lanes of beats, see
+# A cave and a hall squad stand there from the start (Project Golden Age's recording of the original), the other hall squad waits for
+# the shroud trigger, and the lures stand while the party crosses the hall (lanes of beats, see
 # beats.mjs; the 56578 reference notes' values).
 def place_caves():
 ${move(1)}
     cave2_h1_squad.set_objective(infiltrate_objective)
+    ${e.P("hall2_h1_squad")}
     hall1_h1_squad.set_objective(infiltrate_objective)
-    ${beats(e, [["wake", "lane_shroud"], ["wake", "lane_lures"]])}
+    ${beats(e, [["place", ["cave2_h1_squad", "0x88697CA4"]], ["wake", "lane_shroud"], ["wake", "lane_lures"]])}
 
-${lane(e, "lane_shroud", [["trig", "shroud_trigger"], ["place", ["cave2_h1_squad", "0x88697CA4"], ["hall1_h1_squad", "0xC73B9F5D"]]])}
+${lane(e, "lane_shroud", [["trig", "shroud_trigger"], ["place", ["hall1_h1_squad", "0xC73B9F5D"]]])}
 
 ${lane(e, "lane_lures", [
   ["prop", "hall_lure", "create"], ["trig", "hall_kickoff_trigger"], ["prop", "hall_lure_device", 1], ["prop", "chasm_lure", "create"], 2, ["prop", "hall_lure", "delete"],
