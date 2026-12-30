@@ -1047,6 +1047,16 @@ impl MatchDriver {
                 self.m.credit(incident, *p);
             }
         }
+        // A Crest falls, is seen and is taken in the clients: this is all there is to do for one.
+        if self.mode.objective.as_deref() == Some("crests") && heard.has(pvp_objectives::CREST_SECURED) {
+            tracing::info!("⭐ crucible: host {:#018x}: {:#x} has a Crest of {:x?}, killed by {:x?}", self.setup.host, about[0], heard.victim, heard.killer);
+            // One for who takes it and one for who made the kill, who may be the same.
+            let killer = heard.killer.filter(|k| self.members.contains_key(k));
+            for player in std::iter::once(about[0]).chain(killer) {
+                let fx = self.m.handle(MatchEvent::Incident { name: "crest_collected".into(), player: Some(player), team: None });
+                self.apply(fx);
+            }
+        }
         self.count(reporter, heard);
         self.pair();
         if self.lifetime == 3 {
@@ -1871,6 +1881,41 @@ pub(crate) mod tests {
         m.heard(id(3), &heard(&["pvp_dominion_zone_defense_kill"], &[2]), 12_000);
         m.heard(id(3), &heard(&["pvp_dominion_zone_offense_kill"], &[]), 12_500);
         assert_eq!((own(&m, 2, pvp::score_hash()), own(&m, 3, pvp::score_hash()), m.m.scoreboard.team_score(0)), (100.0, 25.0, 75.0));
+    }
+
+    /// In a Supremacy a kill is worth nothing and an enemy's Crest one to whoever takes it and one to whoever made the kill, and so two to
+    /// their side; one's own side's is denied.
+    #[test]
+    fn a_supremacy_counts_the_crests() {
+        use crate::pvp_objectives::tests::{catalog, crest_image};
+        let c = catalog();
+        let taken = |types: &[u32], killer, victim, picker| Heard::read(&crest_image(types, id(killer), id(victim), id(picker)), &c);
+        for mode in ["supremacy", "supremacy_rumble"] {
+            let d = data();
+            let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+            let mut m = MatchDriver::new(MatchSetup { host: 7, map: map(&d), playlist: playlist_of(&d, mode, None), expected_players: Some(3), fireteams: vec![] }, shared(&rewards), 0).unwrap();
+            for (n, fireteam) in [(1, 11), (2, 11), (3, 33)] {
+                m.join(Member::new(identity(n, fireteam), Some(n as usize - 1), fireteam), 0);
+            }
+            m.heard(id(1), &taken(&[1200, 2807], 1, 3, 2), 5_000);
+            m.tick(10_000);
+            let score = |m: &MatchDriver, n: u64| m.m.scoreboard.player_stat(id(n), pvp::score_hash());
+            let own = |m: &MatchDriver, n: u64, name_hash: u32| m.m.scoreboard.player_stat(id(n), name_hash);
+            assert_eq!(score(&m, 2), 0.0, "not before play");
+            m.report(id(1), &[incidents::KILL], 11_000);
+            m.report(id(3), &[incidents::PLAYER_DIED], 11_100);
+            assert_eq!(score(&m, 1), 0.0, "{mode}: a kill is worth nothing");
+            // 1 killed 3, and 2 takes the Crest: the simulating console says so of everybody.
+            m.heard(id(1), &taken(&[1200, 2807, 617], 1, 3, 2), 12_000);
+            assert_eq!((score(&m, 2), score(&m, 1)), (1.0, 1.0), "{mode}: who takes it and who made the kill");
+            let team = m.member(id(2)).unwrap().side();
+            assert_eq!(m.m.scoreboard.team_score(team), if mode == "supremacy" { 2.0 } else { 1.0 }, "{mode}: {team}");
+            // The mode's own columns: taken by 2, confirmed for 1, lost by 3.
+            assert_eq!((own(&m, 2, 0x4F37_72E3), own(&m, 1, 0x0A5C_E9A5), own(&m, 3, 0xCD68_51B5)), (1.0, 1.0, 1.0));
+            // 3 killed 1, and 2 saves the Crest of their own side.
+            m.heard(id(1), &taken(&[1200, 2956], 3, 1, 2), 13_000);
+            assert_eq!((score(&m, 2), own(&m, 2, 0x470B_8BA5)), (1.0, 1.0), "denied: no point");
+        }
     }
 
     #[test]
