@@ -811,10 +811,37 @@ fn push_zone_command(image: &mut [u8], zone: &Value) -> bool {
     true
 }
 
-/// A zone's object in a match: there, open to whoever comes, and new at `resets`.
-pub(crate) fn zone_object(resets: u32) -> Vec<u8> {
+/// A zone's object in a match: there, open to whoever comes, and new at `resets`; `letter` is its place among the map's, which the
+/// HUD shows as A, B or C (56578 `0x3dbe6d`).
+pub(crate) fn zone_object(letter: u32, resets: u32) -> Vec<u8> {
     let mut image = object_default();
-    push_zone_command(&mut image, &serde_json::json!({"icon": 0, "locked": false, "lockStamp": 1, "resetStamp": resets}));
+    push_zone_command(&mut image, &serde_json::json!({"icon": letter, "locked": false, "lockStamp": 1, "resetStamp": resets}));
+    image
+}
+
+/// The HUD's own row, kind 8, one beside the lifetime. Its A (`0x808023BA`, 128 bytes) is `+0` a bool nothing was found to read, `+4` a count of up to eight
+/// `{u32 name hash, f32}`, `+0x48` a count of up to four `{u32 name hash, row}` and `+0x7C` a name hash. What a Crucible mode plays
+/// for is drawn from the objects named here, by the mode's option `pvp_objective_hud` (56578 `0x3db790`): for `control` its zones in
+/// their order, whatever their names.
+pub const KIND_HUD: u8 = 8;
+pub const TAG_HUD: u32 = 0x8080_23BA;
+const HUD_VALUES: usize = 8;
+const HUD_ROWS: usize = 4;
+
+/// The HUD's row with these values and rows; what does not fit is left out.
+pub fn hud_image(values: &[(u32, f32)], rows: &[(u32, Option<MappedRef>)]) -> Vec<u8> {
+    let mut image = vec![0u8; 128];
+    put_u32(&mut image, 4, values.len().min(HUD_VALUES) as u32);
+    for (i, (name, v)) in values.iter().take(HUD_VALUES).enumerate() {
+        put_u32(&mut image, 8 + 8 * i, *name);
+        image[12 + 8 * i..16 + 8 * i].copy_from_slice(&v.to_le_bytes());
+    }
+    put_u32(&mut image, 0x48, rows.len().min(HUD_ROWS) as u32);
+    for (i, (name, row)) in rows.iter().take(HUD_ROWS).enumerate() {
+        put_u32(&mut image, 0x4C + 12 * i, *name);
+        put_ref(&mut image, 0x50 + 12 * i, *row);
+    }
+    put_u32(&mut image, 0x7C, NONE_HASH);
     image
 }
 
@@ -840,7 +867,7 @@ impl Turn {
 /// The zone that decides a round: another one each time it `opens`, and gone in the next. A row put back to its start says nothing, and
 /// the client keeps what it has: the zone stood open all through the next round.
 pub(crate) fn tiebreaker_zone(opens: u32, is: Turn) -> Vec<u8> {
-    let mut image = zone_object(opens);
+    let mut image = zone_object(0, opens);
     put_u32(&mut image, 0, is.number(opens));
     image[8] = u8::from(is == Turn::There);
     image
@@ -4774,9 +4801,9 @@ mod tests {
 
     #[test]
     fn a_matchs_zone_is_open_and_says_whose_it_is() {
-        let made = zone_object(1);
+        let made = zone_object(2, 1);
         assert_eq!((u32le(&made, 0), made[8], u32le(&made, 0x20), u32le(&made, 0x30)), (1, 1, 1, TAG_ZONE_COMMAND));
-        assert_eq!([0x44, 0x48, 0x4C].map(|at| u32le(&made, at)), [1, 0, 1], "one lock's word, open, one reset");
+        assert_eq!([0x40, 0x44, 0x48, 0x4C].map(|at| u32le(&made, at)), [2, 1, 0, 1], "zone C, one lock's word, open, one reset");
         // Its report: another component first, then the zone's, 60 % full and Bravo's.
         let mut b = vec![0u8; 0x100];
         put_u32(&mut b, 0x20, 2);
@@ -4789,6 +4816,32 @@ mod tests {
         assert_eq!(zone_state(&b).map(|z| z.0), Some(-1));
         put_u32(&mut b, 0x20, 1);
         assert_eq!(zone_state(&b), None);
+    }
+
+    #[test]
+    fn the_huds_row_names_its_values_and_objects() {
+        let zone = MappedRef { group: 0x5A5A_0001, kind: KIND_OBJECT, index: 16 };
+        let b = hud_image(&[(7, 2.0)], &[(NONE_HASH, Some(zone)), (9, None)]);
+        assert_eq!((b.len(), b[0], u32le(&b, 4), u32le(&b, 8), u32le(&b, 12)), (128, 0, 1, 7, 2f32.to_bits()));
+        assert_eq!((u32le(&b, 0x48), u32le(&b, 0x4C), u32le(&b, 0x50), b[0x54], b[0x56]), (2, NONE_HASH, 0x5A5A_0001, 4, 16));
+        assert_eq!((u32le(&b, 0x58), u32le(&b, 0x5C), b[0x60]), (9, NONE_HASH, 0xFF));
+        assert_eq!(hud_image(&[(1, 0.0); 20], &[(1, None); 20]).len(), 128, "what does not fit is left out");
+    }
+
+    /// What a Crucible mode puts out, through the native codec and back: the same bytes.
+    #[test]
+    fn what_a_mode_puts_out_survives_the_native_codec() {
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: set D1_EBOOT to the owned 56578 executable");
+            return;
+        }
+        let row = |kind, index| MappedRef { group: 0x44CE_FBEC, kind, index };
+        let survives = |tag: u32, image: Vec<u8>, what: &str| {
+            let e = d1_rsat::encode(tag, &image).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(d1_rsat::decode(tag, &e.payload).unwrap_or_else(|e| panic!("{what}: {e}")).object, image, "{what}");
+        };
+        survives(TAG_HUD, hud_image(&[(7, 2.0), (8, 0.0), (9, 1.0)], &[(NONE_HASH, Some(row(KIND_OBJECT, 16))), (9, None)]), "the HUD's row");
+        survives(TAG_OBJECT, zone_object(2, 1), "a zone");
     }
 
     #[test]

@@ -3779,6 +3779,10 @@ impl ActivityInstance {
                 self.pending_incidents.push((t, Vec::new()));
             }
         }
+        // What a Crucible match's host says to its clients itself (pvp_objectives.rs).
+        if let (InstanceState::Live, Some((t, body))) = (&self.state, self.crucible.as_mut().and_then(crate::pvp_wire::CrucibleConn::take_said)) {
+            self.pending_incidents.push((t, body));
+        }
         if !matches!(self.state, InstanceState::Live) || self.pending_incidents.is_empty() {
             return None;
         }
@@ -4118,7 +4122,8 @@ impl ActivityInstance {
                     p.ambient_losses(&update.tallies);
                 }
             }
-            if let Some(c) = self.crucible.as_ref() {
+            if let Some(c) = self.crucible.as_mut() {
+                c.in_world = true;
                 c.player_rows_sensed(&update.player_rows);
                 c.row_states(&update.rows, Instant::now());
             }
@@ -5875,7 +5880,6 @@ mod tests {
             activities: Default::default(),
             hash_of_index: Default::default(),
             round_columns: crate::scoreboard_rows::Columns::rounds(),
-            tiebreakers: Default::default(),
             columns: Default::default(),
             codec: crate::script_bridge::ScriptConfig::host_codec(),
             catalog: std::sync::Arc::new(crate::incident_catalog::IncidentCatalog::built_in().unwrap()),
@@ -5884,7 +5888,7 @@ mod tests {
             playlist: None,
             matches_file: None,
             epoch: Instant::now(),
-            zones: Default::default(),
+            objects: Default::default(),
         })
     }
 
