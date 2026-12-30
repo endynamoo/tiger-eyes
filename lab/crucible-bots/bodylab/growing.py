@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A fireteam that begins when you begin: each of them has a level and a bag of their own, finds things beside you, and wears the best of it (gear.py).
+
+    python growing.py                      who they are, and what they wear
+    python growing.py try 1 40             a trial run without the game: a new Guardian and three others, activity by activity
+
+  Growing      one of them: begin(), earn() after an activity, wear() before the next
+  Fireteam     all of them, kept in one file beside people.json
+
+What they get follows the local server, so that nobody has it better than you: the same tables (d1-responder, rewards/tables) say what drops at a level and
+how strong it is, and the same chances apply, each of them rolled for on their own. Experience is what you got out of the activity: whoever was with you
+did the same. Slots that are not open for you yet are not open for them either.
+
+Ours are the numbers under "ours" below, and that somebody you meet later begins at your level. Nothing here reads or writes the game."""
+import json
+import os
+import random
+import sys
+
+import gear
+
+try:
+    from loadouts import GUNS                            # {item hash: (name, type, ...)}, where the bots have one
+except ImportError:
+    GUNS = {}
+
+TABLES = os.path.join(gear.REPO, 'ps4', 'd1-server', 'crates', 'd1-responder', 'src', 'rewards', 'tables')
+BUCKETS = {1498876634: 'primary', 2465295065: 'special', 953998645: 'heavy', 3448274439: 'head', 3551918588: 'arms', 14239492: 'chest', 20886954: 'legs',
+           1585787867: 'class item'}
+DROPS = tuple(BUCKETS.values())                          # what an engram can be for (rewards::loot)
+COMMON, UNCOMMON, RARE, LEGENDARY, EXOTIC = 2, 3, 4, 5, 6
+# As the server has them (rewards::loot, rewards::placeholders, rewards::light; tests/test_crucible_bots_growing.py compares them)
+LOW_LEVEL_MAX, LOW_LEVEL_CHANCE, CHANCES = 15, 400, ((RARE, 400), (LEGENDARY, 100), (EXOTIC, 10))        # of a thousand
+LIGHT_CAP, DECODE_CAP, SPREAD, SLOW_ZONE, SLOW_ZONE_UP = 400, {RARE: 365, LEGENDARY: 390, EXOTIC: 400}, 4, 15, 500
+# ours
+KEEP = 10                       # of a slot, the one that is worn among them: as many as the game has room for
+TOP_LEVEL = 40
+SHOP_BELOW = 0.6                # what is weaker than this part of what a plain one of their level has, they replace at the vendors, as you would
+
+
+class Item:
+    __slots__ = ('hash', 'tier', 'slot', 'kind', 'cls', 'low', 'high', 'needs')
+
+    def __init__(self, f):
+        self.hash, self.tier, self.slot = int(f[0]), int(f[1]), BUCKETS.get(int(f[2]))
+        self.kind, self.cls, self.low, self.high, self.needs = int(f[3]), int(f[4]), int(f[10]), int(f[11]), int(f[13])
+
+    def fits(self, cls):
+        return self.cls in (3, cls)
+
+
+_READ = {}
+
+
+def _rows(name):
+    with open(os.path.join(TABLES, name), encoding='utf-8') as f:
+        return [line.rstrip('\n').split('\t') for line in f if line[:1].isdigit()]
+
+
+def items():
+    """{hash: Item}: every weapon and piece of armour that can be worn."""
+    if 'items' not in _READ:
+        _READ['items'] = {int(f[0]): Item(f) for f in _rows('items.tsv') if len(f) > 13 and int(f[2]) in BUCKETS and f[6] == '1' and f[5] == '1' and f[3] in ('2', '3')}
+    return _READ['items']
+
+
+def bands():
+    """{hash: [(from level, least, most, by strikes)]}: what drops at which level, and how strong."""
+    if 'bands' not in _READ:
+        _READ['bands'] = {int(h): [(int(a), int(b), int(c), d != '0') for a, b, c, d in (x.split(':') for x in some.split(','))]
+                          for h, some in _rows('drop_bands.tsv')}
+    return _READ['bands']
+
+
+def steps():
+    """The experience each level takes, from the first on (the game's character_level)."""
+    if 'steps' not in _READ:
+        _READ['steps'] = next([int(n) for n in f[4].split(',')] for f in _rows('progressions.tsv') if f[1] == 'character_level')
+    return _READ['steps']
+
+
+def level_of(xp):
+    """The level somebody with this experience has, up to TOP_LEVEL."""
+    level = 0
+    for step in steps():
+        if xp < step:
+            break
+        xp, level = xp - step, level + 1
+    return max(1, min(TOP_LEVEL, level))
+
+
+def xp_for(level):
+    """The least experience of a level."""
+    return sum(steps()[:level])
+
+
+def band_pool(tier, slot, cls, level):
+    """What a Common, Uncommon or Rare one for `slot` can be at `level`: the highest band the level reaches (rewards::engrams::band_pool)."""
+    if (tier, slot, cls) not in _READ:
+        of = ((h, items().get(h), some) for h, some in bands().items())
+        _READ[tier, slot, cls] = [(h, b) for h, i, some in of if i and i.tier == tier and i.slot == slot and i.fits(cls) for b in some]
+    rows = _READ[tier, slot, cls]
+    for strikes in (True, False):
+        reached = [b[0] for _, b in rows if b[3] == strikes and b[0] <= level]
+        if reached:
+            return sorted(h for h, b in rows if b[3] == strikes and b[0] == max(reached))
+    lowest = min(((b[0], b[3]) for _, b in rows), default=None)
+    return sorted(h for h, b in rows if (b[0], b[3]) == lowest)
+
+
+def full_pool(tier, slot, cls):
+    """What a Legendary or an Exotic one can be: those that reach the highest Light (rewards::engrams::candidate_pool without the guide's lists)."""
+    return sorted(i.hash for i in items().values() if i.tier == tier and i.slot == slot and i.fits(cls) and i.high >= LIGHT_CAP)
+
+
+def band_light(hash_, light, level):
+    """`light` held to what the item drops with at `level`; None when nothing says."""
+    some = [b for b in bands().get(hash_, ()) if b[0] <= level and b[2] > 0]
+    if not some:
+        return None
+    _, least, most, _ = max(some, key=lambda b: (b[3], b[0]))
+    return max(min(least, most), min(most, light))
+
+
+def drop_light(rng, basis, tier, item):
+    """The Light of a Rare, Legendary or Exotic drop for somebody whose best gear gives `basis` (rewards::light::roll_drop_light)."""
+    cap = min(LIGHT_CAP, DECODE_CAP[tier], item.high or LIGHT_CAP)
+    if cap <= item.low:
+        return item.low
+    base = max(min(basis, cap), item.low)
+    if base >= cap:
+        return cap
+    up = min(base + SPREAD, cap)
+    if base + SLOW_ZONE >= cap:
+        return rng.randint(base + 1, up) if rng.randrange(1000) < SLOW_ZONE_UP else base
+    return rng.randint(base, up)
+
+
+def piece(thing, worn=()):
+    """A thing of a bag as gear.py takes it."""
+    i = items()[thing['item']]
+    return gear.Piece(thing['id'], i.slot, thing['light'], *GUNS.get(i.hash, (f'{i.hash:08X}', ''))[:2], i.tier, i.needs, None if i.cls == 3 else gear.CLASSES[i.cls], thing['id'] in worn)
+
+
+class Growing:
+    """Somebody who gets better by playing. m is all there is to keep."""
+
+    def __init__(self, name, cls, m=None):
+        self.name, self.cls, self.m = name, cls, m or {'xp': 0, 'next': 1, 'bag': [], 'worn': [], 'done': 0}
+
+    @property
+    def level(self):
+        return level_of(self.m['xp'])
+
+    def rng(self):
+        return random.Random(f"growing:{self.name}:{self.m['done']}:{self.m['next']}")
+
+    def begin(self, level=1, locked=()):
+        """What somebody of this level has who has only just come: a plain one of what drops there, for each slot that is open."""
+        self.m['xp'] = xp_for(level)
+        rng = self.rng()
+        for slot in DROPS:
+            if slot not in locked:
+                self._plain(slot, rng)
+        self.wear(locked=locked)
+        return self
+
+    def _plain(self, slot, rng):
+        """A plain one for a slot, of what there is at their level; None when nothing is that low."""
+        pool = [h for t in (COMMON, UNCOMMON) for h in band_pool(t, slot, self.cls, self.level) if items()[h].needs <= self.level]
+        if not pool:
+            return None
+        hash_ = rng.choice(pool)
+        return self._keep(hash_, band_light(hash_, gear.attack(self.level), self.level) or gear.attack(self.level))
+
+    def shop(self, rng, locked=()):
+        """What the vendors are for: a plain one for every open slot that has nothing, or only what they have long outgrown."""
+        best = {}
+        for p in self.pieces():
+            best[p.slot] = max(best.get(p.slot, 0), p.light)
+        return [t for t in (self._plain(s, rng) for s in DROPS if s not in locked and best.get(s, 0) < SHOP_BELOW * gear.attack(self.level)) if t]
+
+    def _keep(self, hash_, light):
+        thing = {'id': self.m['next'], 'item': hash_, 'light': light}
+        self.m['next'] += 1
+        self.m['bag'].append(thing)
+        slot = items()[hash_].slot
+        same = [t for t in self.m['bag'] if items()[t['item']].slot == slot]
+        if len(same) > KEEP:                              # (no room: the weakest that nobody wears goes, whatever it was)
+            self.m['bag'].remove(min((t for t in same if t['id'] not in self.m['worn']), key=lambda t: (t['light'], items()[t['item']].tier, t['id'])))
+        return thing
+
+    def pieces(self):
+        return [piece(t, self.m['worn']) for t in self.m['bag']]
+
+    def wearing(self):
+        return gear.now_worn(self.pieces())
+
+    @property
+    def light(self):
+        return gear.light(self.wearing())
+
+    def best_light(self):
+        """The highest Light they could have: what the Light of new things is reckoned from (rewards::light::basis_for)."""
+        return gear.light({s: max((p for p in self.pieces() if p.slot == s), key=lambda p: p.light) for s in {p.slot for p in self.pieces()}})
+
+    def find(self, rng):
+        """What an activity leaves for them besides experience: [thing]."""
+        out = []
+        low = self.level <= LOW_LEVEL_MAX
+        for tier, chance in (((UNCOMMON, LOW_LEVEL_CHANCE),) if low else CHANCES):
+            if rng.randrange(1000) >= chance:
+                continue
+            slot = rng.choice(DROPS)
+            pool = band_pool(tier, slot, self.cls, self.level) if tier <= RARE else full_pool(tier, slot, self.cls)
+            pool = [h for h in pool if items()[h].needs <= self.level or tier <= RARE]
+            if not pool:
+                continue
+            hash_ = rng.choice(pool)
+            light = drop_light(rng, self.best_light(), tier, items()[hash_]) if tier >= RARE else gear.attack(self.level)
+            if tier <= RARE:
+                light = band_light(hash_, max(light, gear.attack(self.level)), self.level) or light
+            out.append(self._keep(hash_, light))
+        return out
+
+    def earn(self, xp, locked=(), where=None):
+        """After an activity: `xp` more, what they found (and bought, with a new level), and what of it they put on. (new things, [line])"""
+        before = self.level
+        self.m['xp'] += max(0, int(xp))
+        self.m['done'] += 1
+        rng = self.rng()
+        found, said = self.find(rng), []
+        if self.level > before:
+            said, found = [f'level {self.level}'], found + self.shop(rng, locked)
+        return found, said + self.wear(where, locked)
+
+    def wear(self, where=None, locked=()):
+        """Put on the best they have for `where` (gear.FITS); what they changed, one line each."""
+        pieces = self.pieces()
+        new = gear.changes(pieces, self.level, gear.CLASSES[self.cls], where, locked)
+        said, slots = gear.says(pieces, new), {p.slot for p in new}
+        self.m['worn'] = [p.id for p in pieces if p.worn and p.slot not in slots] + [p.id for p in new]
+        return said
+
+    def guns(self):
+        """((item hash, Attack) or None for primary, special, heavy)"""
+        worn, of = self.wearing(), {t['id']: t for t in self.m['bag']}
+        return tuple((of[worn[s].id]['item'], worn[s].light) if s in worn else None for s in gear.WEAPONS)
+
+    def __str__(self):
+        return f"{self.name}, {gear.CLASSES[self.cls]}, level {self.level}, {self.light} Light, {len(self.m['bag'])} things"
+
+
+class Fireteam:
+    """Those who grow with you. path None: nothing is kept."""
+
+    def __init__(self, path=None):
+        self.path, self.of = path, {}
+        try:
+            with open(path, encoding='utf-8') as f:
+                self.of = {n: Growing(n, m.pop('cls'), m) for n, m in json.load(f)['people'].items()}
+        except (OSError, TypeError, ValueError, KeyError):
+            pass
+
+    def join(self, name, cls, your_level=1, locked=()):
+        """Somebody who comes along; at your level when they are new, and never left far behind for having been away."""
+        who = self.of.get(name)
+        if who is None:
+            who = self.of[name] = Growing(name, cls).begin(your_level, locked)
+        elif who.level < your_level:
+            who.m['xp'] = xp_for(your_level)
+        return who
+
+    def after(self, names, xp, locked=(), where=None):
+        """An activity is over: {name: (found, said)} for those of `names` who were there."""
+        out = {n: self.of[n].earn(xp, locked, where) for n in names if n in self.of}
+        self.save()
+        return out
+
+    def save(self):
+        if self.path:
+            os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
+            with open(self.path + '.new', 'w', encoding='utf-8') as f:
+                json.dump({'version': 1, 'people': {n: {'cls': g.cls, **g.m} for n, g in self.of.items()}}, f, indent=1)
+            os.replace(self.path + '.new', self.path)
+
+
+def home():
+    """Beside people.json, which says who they are."""
+    import people
+    return os.path.join(os.path.dirname(people.home()), 'growing.json')
+
+
+def main(args):
+    if args[:1] == ['try']:
+        first, last = (int(n) for n in args[1:3]) if len(args) > 2 else (1, 40)
+        team, xp, n = Fireteam(), xp_for(first), 0
+        for k, name in enumerate(('Anya', 'Bex', 'Corin')):
+            team.join(name, k, first)
+        print('\n'.join(map(str, team.of.values())))
+        while level_of(xp) < last and n < 500:
+            n, xp = n + 1, xp + 4500                      # (about what a story mission with its fights gives)
+            for name, (_, said) in team.after(team.of, 4500).items():
+                if said and level_of(xp) % 5 == 0:
+                    print(f'  activity {n}, {name}: ' + '; '.join(said))
+        print(f'after {n} activities, you level {level_of(xp)}:')
+        print('\n'.join(map(str, team.of.values())))
+        return 0
+    team = Fireteam(home())
+    for who in team.of.values():
+        print(who)
+        for slot, p in who.wearing().items():
+            print(f'    {slot:<10} {p!r}')
+    if not team.of:
+        print('nobody yet')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
