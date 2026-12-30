@@ -1433,7 +1433,7 @@ mission_pursuit	77151182	cove_dialog	start	objective_done	phase_baby_dock_main.k
 mission_pursuit	77151182	dock_exit_dialog	start	report	laserweb_pusher_2_object	0.0	1	a report our scripts do not wait for
 mission_pursuit	77151182	landing_dialog	start	start	lifetime	0.0	1	-
 mission_pursuit	77151182	mesa_dialog	start	after	skolas_flee_dialog	2.3	1	-
-mission_pursuit	77151182	mission_complete_dialog	start	after	pit_complete_dialog	0.2	1	follows a piece nothing here plays
+mission_pursuit	77151182	mission_complete_dialog	start	after	pit_complete_dialog	0.2	1	-
 mission_pursuit	77151182	music_cue1	mask:1	with_start	music_cue1	0.0	1	-
 mission_pursuit	77151182	music_cue1	mask:3	objective_done	phase_baby_dock_main.kill_tank_generic_objective._player_objective	0.0	1	-
 mission_pursuit	77151182	music_cue1	start	start	lifetime	0.0	1	-

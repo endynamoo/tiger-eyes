@@ -61,6 +61,7 @@ sequence skolas_intro_dialog  # recorded sequences
 sequence tank_dialog  # recorded sequences
 sequence tank_done_dialog  # recorded sequences
 sequence mesa_dialog  # recorded sequences
+sequence mission_complete_dialog  # recorded sequences
 
 @startup()
 script ss_mission_pursuit():
@@ -89,4 +90,9 @@ script seq_cue_3():
     sleep_until(bundle_a4930efa.pit_vandal_major_squads[1].alive_count() == 0)
     sleep(1.3)
     pit_complete_dialog.cue_start()
+
+@startup()
+script seq_cue_4():
+    sleep_until(pit_complete_dialog.is_done())
+    mission_complete_dialog.cue_start()
 # end of recorded sequences

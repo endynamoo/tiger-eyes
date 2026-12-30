@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // A Kell Rising (mission_pursuit): the last fight starts again when the whole team dies in it. The phase before it wakes the den, so
-// after such a wipe nobody brought the mesa's captain back and the mission waited for him for ever. Played by the mission sandbox's
-// simulated player. Offline and synthetic. Needs BullShcript and the private content export.
+// after such a wipe nobody brought the mesa's captain back and the mission waited for him for ever. And the mission's last
+// recorded line is said. Played by the mission sandbox's simulated player. Offline and synthetic. Needs BullShcript and the private content export.
 
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
@@ -40,7 +40,8 @@ async function play(wipe) {
       if (state.state === "placed" && (died || wipe === undefined)) came[client.name(key)] = (came[client.name(key)] ?? 0) + 1;
     };
     client.run(900);
-    return { outcome: client.outcome, came };
+    const said = client.timeline.map((l) => /^line or sequence: (\w+)$/.exec(l.text)?.[1]).filter(Boolean);
+    return { outcome: client.outcome, came, said };
   } finally {
     client.close();
   }
@@ -61,5 +62,9 @@ describe("A Kell Rising, the den after a wipe (simulated player)", { skip }, () 
     assert.equal(outcome, "complete");
     assert.equal(came.mesa_captain_spear_squad, 1);
     assert.equal(came["pit_captain_spear_squads[0]"], 1);
+  });
+  it("the recorded line at the end follows the one for the pit", async () => {
+    const { said } = await play();
+    assert.deepEqual(said.slice(-2), ["pit_complete_dialog", "mission_complete_dialog"]);
   });
 });
