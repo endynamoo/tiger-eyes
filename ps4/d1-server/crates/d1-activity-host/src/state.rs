@@ -4430,7 +4430,10 @@ impl ActivityInstance {
         let target_hash = image.get(TARGET + 4..TARGET + 8).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         // The empty-name hash is "unset" only on index 0 when D1_AH_FOLLOW_PRIVATE_TARGET is on
         // (a private slice set's record carries it on its real index); without it, it is always unset.
-        let unset_name = target_hash == Some(0x811C_9DC5) && (!self.follow_private_target || target == 0);
+        // But for the area a restart of the world sends it to: a Crucible map has one, on index 0 and without a name. Left
+        // unanswered, the client waits for it until the wipe times out (120 s) and goes to orbit.
+        let sent_there = self.restart_sent.is_some_and(|r| r.step > 0 && r.area == Some((target, 0x811C_9DC5)));
+        let unset_name = target_hash == Some(0x811C_9DC5) && (!self.follow_private_target || target == 0) && !sent_there;
         if matches!(target_hash, None | Some(0)) || unset_name || target == 0x3FF || client_token == 0 {
             return false;
         }
@@ -5978,6 +5981,26 @@ mod tests {
         img[0x1F8] = 4;
         i.on_client_message(&ClientMessage::ClientAuthoritativeDataUpdate { struct_image: img.clone() }, now);
         assert_eq!(i.pah_region(), Some((24, 0, 4)), "a same-target retry follows the client's token");
+    }
+
+    /// A Crucible map's only area is index 0 and has no name, which otherwise means "no target". After a round's restart the client asks
+    /// for it with a new token; without the answer it hung on the round's result until its wipe timed out (30 December 2026).
+    #[test]
+    fn the_unnamed_area_a_restart_sends_the_client_to_is_followed() {
+        let (mut i, now) = instance();
+        i.set_pah_region(0, 0, 1);
+        let mut img = vec![0u8; 0x220];
+        img[0x15C..0x160].copy_from_slice(&0x811C_9DC5u32.to_le_bytes());
+        img[0x1F8] = 2;
+        assert!(!i.follow_slice_target(&img, now), "no restart: that is no target");
+        let restart = crate::script_bridge::WorldRestart { epoch: 1, step: 0, tick: 0, area: Some((0, 0x811C_9DC5)), request: 0 };
+        i.restart_sent = Some(restart);
+        assert!(!i.follow_slice_target(&img, now), "nor before the client was sent there");
+        i.restart_sent = Some(crate::script_bridge::WorldRestart { step: 1, request: 2, ..restart });
+        assert!(i.follow_slice_target(&img, now) && i.pah_region() == Some((0, 0, 2)));
+        i.restart_sent = Some(crate::script_bridge::WorldRestart { step: 1, area: Some((8, 0x811C_9DC5)), ..restart });
+        img[0x1F8] = 3;
+        assert!(!i.follow_slice_target(&img, now), "nor for another area");
     }
 
     #[test]
