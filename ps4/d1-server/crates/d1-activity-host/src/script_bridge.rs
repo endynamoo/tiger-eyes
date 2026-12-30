@@ -5573,8 +5573,30 @@ impl ScriptBridge {
     /// The scoreboard is kept up to date all the way through (the wipe screen lists every Guardian's numbers from
     /// it) only in an activity `D1_AH_SCRIPTS_ROWS_ACTIVITIES` names; elsewhere it goes out at the completion.
     fn board_live(&self, activity: u16) -> bool {
+        self.scoreboard && self.is_raid(activity)
+    }
+
+    /// `D1_AH_SCRIPTS_ROWS_ACTIVITIES` names it.
+    fn is_raid(&self, activity: u16) -> bool {
         // An empty list holds for every activity, this one included, but names none.
-        self.scoreboard && self.encoders.rows_here(u32::from(activity)) && !self.encoders.rows_here(u32::MAX)
+        self.encoders.rows_here(u32::from(activity)) && !self.encoders.rows_here(u32::MAX)
+    }
+
+    /// A raid under its own rules runs (`D1_AH_OWN_RULES`): whoever dies in its darkness stays down until revived, and after a
+    /// wipe the client stands its player up only with the restart's last step.
+    pub fn raid_rules(&self) -> bool {
+        self.own_rules && self.run.as_ref().is_some_and(|r| self.is_raid(r.activity.index))
+    }
+
+    /// The seconds the wipe's screen stays after the restart began, by the rules that are in force ([`RESTART_UI_SECONDS`]). The
+    /// client counts a raid's from the wipe's countdown on (56578: it was ready for state 4 16.4 s after it).
+    fn restart_ui(&self) -> f64 {
+        if self.raid_rules() { RAID_UI_SECONDS - f64::from(WIPE_STEPS[0]) / 10.0 } else { RESTART_UI_SECONDS }
+    }
+
+    /// How long after the wipe's lifetime 3 a respawn is waited for, in deciseconds: the longer screen comes on top.
+    fn respawn_deadline(&self) -> u32 {
+        WIPE_RESPAWN_DEADLINE + ((self.restart_ui() - RESTART_UI_SECONDS) * 10.0) as u32
     }
 
     /// The live board, looked at twice a second, so that a burst of kills is one row for everybody; an unchanged
@@ -6265,9 +6287,9 @@ impl ScriptBridge {
 
     /// Move the restart to the step that is due (see [`RESTART_STEPS`]).
     fn restart_due(&mut self, tick: u32) {
-        let area = self.restart_area();
+        let (area, ui) = (self.restart_area(), self.restart_ui());
         let Some(r) = self.restart.as_mut() else { return };
-        let mut due = RESTART_STEPS.iter().rposition(|(after, _)| tick >= r.tick + after).unwrap_or(0);
+        let mut due = restart_step(tick.saturating_sub(r.tick), ui);
         if self.wipe.is_some_and(|w| w.step <= WIPE_REPEAT) {
             due = due.min(1); // state 3 comes with the repeat, never before it
         }
@@ -6304,7 +6326,7 @@ impl ScriptBridge {
 
     /// The latest a countdown can start and its try still end inside [`WIPE_WINDOW`].
     fn wipe_latest_start(&self) -> u32 {
-        self.wipe_first + WIPE_WINDOW - WIPE_STEPS[WIPE_STEPS.len() - 1] - WIPE_RESPAWN_DEADLINE
+        self.wipe_first + WIPE_WINDOW - WIPE_STEPS[WIPE_STEPS.len() - 1] - self.respawn_deadline()
     }
 
     /// Run the wipe's steps that are due at `now` (see [`WIPE_STEPS`]).
@@ -6419,12 +6441,13 @@ impl ScriptBridge {
         // LAB: no respawn 15 s after the lifetime 3 (17 good wipes on servers and lab: 5.0-6.8 s; a hung one never
         // reports): nobody came back, or the wipe would be over. It is run again while a whole try still fits the window, so the client isn't left in its black
         // screen until it goes to Orbit; then it is given up, so it doesn't hold the lifetime and later wipes forever.
-        if w.step >= WIPE_STEPS.len() && tick >= w.start + WIPE_STEPS[WIPE_STEPS.len() - 1] + WIPE_RESPAWN_DEADLINE {
+        let deadline = self.respawn_deadline();
+        if w.step >= WIPE_STEPS.len() && tick >= w.start + WIPE_STEPS[WIPE_STEPS.len() - 1] + deadline {
             let start = tick + WIPE_ROW_DELAY;
             let live = self.run.as_ref().is_some_and(|r| r.started && !r.ended && !r.complete && r.halted.is_none());
             if self.wipe_tries < WIPE_TRIES && !self.wipe_back && !self.wipe_joined && live && start <= self.wipe_latest_start() {
                 self.wipe_tries += 1;
-                tracing::warn!("⭐ script bridge: no respawn {WIPE_RESPAWN_DEADLINE} deciseconds after the wipe's lifetime 3: the hard wipe is run again from tick {start}, try {} of {WIPE_TRIES} (D1_AH_HARD_WIPE, LAB)", self.wipe_tries);
+                tracing::warn!("⭐ script bridge: no respawn {deadline} deciseconds after the wipe's lifetime 3: the hard wipe is run again from tick {start}, try {} of {WIPE_TRIES} (D1_AH_HARD_WIPE, LAB)", self.wipe_tries);
                 self.wipe = Some(Wipe { start, step: 0, held: 0 });
                 return;
             }
@@ -6432,7 +6455,7 @@ impl ScriptBridge {
                 self.wipe_end("somebody came back during the retry");
                 return;
             }
-            tracing::warn!("script bridge: no respawn {WIPE_RESPAWN_DEADLINE} deciseconds after the wipe's lifetime 3; ending the hard wipe (D1_AH_HARD_WIPE, LAB)");
+            tracing::warn!("script bridge: no respawn {deadline} deciseconds after the wipe's lifetime 3; ending the hard wipe (D1_AH_HARD_WIPE, LAB)");
             self.wipe_end("the respawn deadline passed");
             if self.encoders.squad_generation() {
                 self.wipe_light_on(Some("nobody came back after the wipe"), now);
@@ -7742,13 +7765,33 @@ const WIPE_HOLD: u32 = 50;
 /// The reset list's repeat in [`WIPE_STEPS`]: goes out when everybody arrived, or after this many deciseconds more
 /// (ours; the 56578 client gives a wipe 120 s).
 const WIPE_REPEAT: usize = 2;
-const WIPE_ARRIVAL_DEADLINE: u32 = 600;
+pub const WIPE_ARRIVAL_DEADLINE: u32 = 600;
 /// Deciseconds between the last player's release from the black screen and the repeat (ours). Of 34 wipes on the servers
 /// nobody who had been let out 0.45 s or more before the list stayed behind; of those who got both at once, many did.
-const WIPE_LIST_GAP: u32 = 5;
+pub const WIPE_LIST_GAP: u32 = 5;
 /// `(deciseconds after the restart's tick, state)`. Six recorded raid wipes: state 1 with the wipe's incidents, 2 with
 /// the reset list, 3 with that list's repeat (1.8-3.2 s after the reset), 4 at 6.4-6.7 s, 0 at 7.0-7.5 s.
 pub const RESTART_STEPS: [(u32, u8); 5] = [(0, 1), (2, 2), (20, 3), (67, 4), (73, 0)];
+/// `hard_wipe_ui_seconds` (`0x1965982F`) of the rules those wipes ran under. The client takes up state 4 only that long and a
+/// second after the restart began (56578 `0x3D97E0`), so the last two steps come later where the mode's own value is higher:
+/// a round of Elimination has 14, a raid's own rules 15.
+pub const RESTART_UI_SECONDS: f64 = 5.0;
+/// The same in the raids' own rules.
+pub const RAID_UI_SECONDS: f64 = 15.0;
+
+/// Which of [`RESTART_STEPS`] is due `elapsed` deciseconds after the restart began, for a mode with `ui` seconds of its screen.
+pub fn restart_step(elapsed: u32, ui: f64) -> usize {
+    let later = ((ui - RESTART_UI_SECONDS).max(0.0) * 10.0) as u32;
+    RESTART_STEPS.iter().rposition(|(after, state)| elapsed >= after + if matches!(state, 4 | 0) { later } else { 0 }).unwrap_or(0)
+}
+
+/// How far a client's own game is with a restart, from its udt 21 ([`crate::messages::ReplicateMembership::CLIENT_RESTART`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientRestart {
+    /// 0: not in one, or done with it. 4: waits for the host's state 4.
+    pub state: u8,
+    pub epoch: u8,
+}
 
 /// The slice set a player heads for and the spawn point its game names there (udt 21 `+0x158`), if it names one.
 fn target_of(image: &[u8]) -> Option<(u32, u32)> {
@@ -7782,7 +7825,10 @@ impl WorldRestart {
     /// The request is a handshake with that member's client, which reports the request it took up (`taken`) and its own
     /// teleport state (`busy`, 0 = none). It waits for the 3 in its black loading screen, and stays in it until the
     /// request is gone again (56578 `0x41CA80`: both states 0). King's Fall recorded: 2, 3 after 1.1 s, 0 after 2 s.
-    pub fn next_after(self, sent: Option<WorldRestart>, taken: u8, busy: u8) -> WorldRestart {
+    ///
+    /// The last step waits for that client too: it stands its player up when it takes up state 4, and one that has not yet
+    /// (`own`) would stay in its black screen for good once the 4 is gone.
+    pub fn next_after(self, sent: Option<WorldRestart>, taken: u8, busy: u8, own: ClientRestart) -> WorldRestart {
         let Some(s) = sent.filter(|s| s.epoch == self.epoch) else { return WorldRestart { step: 0, request: 0, ..self } };
         let request = match s.request {
             _ if s.step == 0 => if self.area.is_some() && self.step > 0 { 2 } else { 0 },
@@ -7790,7 +7836,8 @@ impl WorldRestart {
             3 if busy == 0 => 0,
             same => same,
         };
-        WorldRestart { step: self.step.min(s.step + 1).max(s.step), request, ..self }
+        let waits = s.state() == 4 && own.epoch == self.epoch && own.state != 0;
+        WorldRestart { step: if waits { s.step } else { self.step.min(s.step + 1).max(s.step) }, request, ..self }
     }
 }
 
@@ -13629,12 +13676,20 @@ pub(crate) mod tests {
         let mut sent = Some(WorldRestart { epoch: r.epoch - 1, ..done });
         let mut told = Vec::new();
         for (taken, busy) in [(0, 0), (0, 0), (0, 0), (r.epoch, 1), (r.epoch, 3), (r.epoch, 0), (r.epoch, 0)] {
-            sent = Some(done.next_after(sent, taken, busy));
+            sent = Some(done.next_after(sent, taken, busy, ClientRestart::default()));
             told.push(sent.map(|t| (t.state(), t.request)).unwrap());
         }
         assert_eq!(told, [(1, 0), (2, 2), (3, 2), (4, 3), (0, 3), (0, 0), (0, 0)]);
         // Somebody who joined after it is asked nothing.
-        assert_eq!(done.next_after(Some(done), 0, 0), done);
+        assert_eq!(done.next_after(Some(done), 0, 0, ClientRestart::default()), done);
+        // State 4 stays until this member's game has taken it: without it, its player lies there and its screen is black.
+        let four = WorldRestart { step: 3, ..done };
+        let own = |state, epoch| ClientRestart { state, epoch };
+        let next = |own| done.next_after(Some(four), 0, 0, own).state();
+        assert_eq!((next(own(3, r.epoch)), next(own(4, r.epoch)), next(own(0, r.epoch)), next(own(3, gen0))), (4, 4, 0, 0));
+        // A mode whose screen stays longer gets the 4 later: as recorded with 5 s, and with Elimination's 14.
+        assert_eq!([66, 67, 72, 73].map(|t| restart_step(t, 5.0)), [2, 3, 3, 4]);
+        assert_eq!([73, 156, 157, 162, 163].map(|t| restart_step(t, 14.0)), [2, 2, 3, 3, 4]);
 
         // The incidents: 3026 then 3732 in one tick at start + 70, 370 at start + 96; one counter, +1 each.
         let inc = rig.incidents();
@@ -14331,6 +14386,35 @@ pub(crate) mod tests {
         assert_eq!((row(&rig.b), &rig.b.phase_placed), (placed, &enemies), "nothing taken away or forgotten");
         assert!(!shared.lock().unwrap().sent.contains(&HostMsg::HardWipe), "the scripts are not started again");
         assert_eq!(held_image(&rig.b, 34)[..2], [1, 1], "armed, its countdown stopped");
+    }
+
+    /// #1784: by a raid's own rules the wipe's screen stays 15 s from the countdown on, not 5, and only then does the client take up the restart's
+    /// state 4, the one that stands its player up. Sent and taken away again before that, everybody stayed down for good.
+    #[test]
+    fn a_raid_under_its_own_rules_is_stood_up_when_its_screen_is_over() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        for (own, four) in [(false, 67), (true, 97)] {
+            let mut rig = WipeRig::new(&shared, true);
+            rig.b.own_rules = own;
+            rig.b.encoders.set_rows_activities(vec![165]);
+            assert_eq!(rig.b.raid_rules(), own);
+            rig.b.on_client_message(&incident(2079, None), 165, HOST, rig.t);
+            rig.step(0.1 * (WIPE_ROW_DELAY + WIPE_STEPS[0] + four - 2) as f32, &shared);
+            let r = rig.b.world_restart().expect("a restart");
+            assert_eq!(r.state(), 3, "own rules {own}: not yet, {} deciseconds in", rig.tick() - r.tick);
+            rig.step(0.4, &shared);
+            assert_eq!(rig.b.world_restart().map(|r| r.state()), Some(4), "own rules {own}");
+            // A respawn is waited for so much longer too, before the wipe is run again.
+            let last = WIPE_STEPS[WIPE_STEPS.len() - 1] - WIPE_STEPS[0] + WIPE_RESPAWN_DEADLINE + four - 67;
+            while rig.b.wipe.is_some_and(|w| w.step > 0) {
+                rig.step(0.1, &shared);
+            }
+            assert!((rig.tick() - r.tick).abs_diff(last) <= 2, "own rules {own}: {} instead of {last}", rig.tick() - r.tick);
+        }
+        let mut rig = WipeRig::new(&shared, true);
+        rig.b.own_rules = true;
+        rig.b.encoders.set_rows_activities(vec![12]);
+        assert!(!rig.b.raid_rules(), "a mission keeps the recorded times");
     }
 
     #[test]
