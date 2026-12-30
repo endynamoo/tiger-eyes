@@ -859,7 +859,7 @@ mod tests {
         assert!(Path::new(&eboot).is_file());
         let mut c = Content::open_default().unwrap();
         let out = export(&mut c).unwrap();
-        assert_eq!(out.len(), 19);
+        assert_eq!(out.len(), 20);
         for (name, expected) in out {
             let path = Path::new(&repo).join("ps4/fixtures/56578").join(&name);
             assert_eq!(
