@@ -6080,6 +6080,7 @@ mod tests {
             matches_file: None,
             epoch: Instant::now(),
             objects: Default::default(),
+            field: None,
         })
     }
 
