@@ -1481,12 +1481,16 @@ mission_pursuit	77151182	music_cue1	stop	objective_done	phase_baby_dock_main.kil
 mission_pursuit	77151182	music_cue2	mask:1	with_start	music_cue2	0.0	1	-
 mission_pursuit	77151182	music_cue2	start	objective_done	phase_baby_dock_main.kill_tank_generic_objective._player_objective	0.0	1	-
 mission_pursuit	77151182	music_cue2	stop	order	phase_dock_main.fallen_door_object	0.0	1	-
-mission_pursuit	77151182	music_cue3	mask:1	with_start	music_cue3	0.0	1	its start is not written
-mission_pursuit	77151182	music_cue3	mask:3	report	laserweb_pusher_2_object	0.3	1	nothing here starts the piece
-mission_pursuit	77151182	music_cue3	mask:7	fallen	mesa_captain_spear_squad	0.8	1	nothing here starts the piece
-mission_pursuit	77151182	music_cue3	start	report	laserweb_pusher_2_object	0.0	1	loops, and no stop of it that is sure to come can be ordered
-mission_pursuit	77151182	music_cue3	stop	fallen	pit_vandal_major_squads[1]	1.3	1	nothing here starts the piece
-mission_pursuit	77151182	music_outro	start	after	pit_complete_dialog	0.2	1	loops, and no stop of it that is sure to come can be ordered
+# music_cue3 below: its start and its part 3 are both recorded as reports of the web's second pusher. Our script takes that away twice, as Skolas's fight begins and as the web opens after
+# the summit: read as these two, in that order (inferred).
+mission_pursuit	77151182	music_cue3	mask:1	with_start	music_cue3	0.0	1	-
+mission_pursuit	77151182	music_cue3	mask:3	objective_done	phase_dock_main.kill_summit_generic_objective._player_objective	0.3	1	-
+mission_pursuit	77151182	music_cue3	mask:7	fallen	a4930efa:mesa_captain_spear_squad	0.8	1	-
+mission_pursuit	77151182	music_cue3	start	at	mission_pursuit_mission2|main|bundle_53a9d3d7.begin_skolas()	0.0	1	-
+mission_pursuit	77151182	music_cue3	stop	fallen	a4930efa:pit_vandal_major_squads[1]	1.3	1	-
+mission_pursuit	77151182	music_cue3	stop	objective_done	phase_thieves_den_boss.kill_pit_generic_objective._player_objective	0.0	0	-
+# music_outro below: recorded at the end of pit_complete_dialog, the last line. It starts where the other missions' closing music starts: at the results (inferred).
+mission_pursuit	77151182	music_outro	start	lifetime6	lifetime	0.0	1	-
 mission_pursuit	77151182	pit_complete_dialog	start	fallen	a4930efa:pit_vandal_major_squads[1]	1.3	1	-
 mission_pursuit	77151182	skolas_ambush_dialog	start	objective_done	phase_dock_main.kill_summit_generic_objective._player_objective	0.0	1	-
 mission_pursuit	77151182	skolas_ambush_dialog	stop	objective_done	phase_thieves_den_boss.kill_mesa_generic_objective._player_objective	1.7	1	-
