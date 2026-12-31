@@ -1194,10 +1194,11 @@ mars_portal_1_com01	e577a382	seq_temp_persistent	start	slice	slice 00000030	0.2	
 mars_portal_1_com01	e577a382	seq_temp_persistent	stop	report	o_psion_phase_in_device1	0.4	1	nothing here starts the piece
 mars_portal_2	83f52850	cue_intro	start	objective_up	phase00_mesa_garage.pf_obj_mesa_garage._player_objective	0.0	1	-
 mars_portal_2	83f52850	cue1	mask:14	fallen	sq_repair_ultra_reinf_support2	10.1	1	nothing recorded within 3 s before it
-mars_portal_2	83f52850	cue1	mask:2	with_start	cue1	0.0	1	its start is not written
-mars_portal_2	83f52850	cue1	mask:6	placed	sq_repair_ultra_gladiator	0.5	1	nothing here starts the piece
-mars_portal_2	83f52850	cue1	start	objective_up	phase05_tank_commander.pf_obj_kill_commander._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-mars_portal_2	83f52850	cue1	stop	placed	sq_repair_ultra_reinf_support2a	0.4	1	nothing here starts the piece
+mars_portal_2	83f52850	cue1	mask:2	with_start	cue1	0.0	1	-
+mars_portal_2	83f52850	cue1	mask:6	placed	sq_repair_ultra_gladiator	0.5	1	-
+mars_portal_2	83f52850	cue1	start	objective_up	phase05_tank_commander.pf_obj_kill_commander._player_objective	0.0	1	-
+mars_portal_2	83f52850	cue1	stop	placed	sq_repair_ultra_reinf_support2a	0.4	1	follows a later placing of that squad: our cue would take the first, in the middle of the fight
+mars_portal_2	83f52850	cue1	stop	objective_done	phase05_tank_commander.pf_obj_kill_commander._player_objective	0.0	0	-
 mars_portal_2	83f52850	mss02_010_030_trigger._dialog_sequence	start	objective_up	phase00_mesa_garage.pf_obj_mesa_garage._player_objective	1.1	1	-
 mars_portal_2	83f52850	mss02_010_040_trigger._dialog_sequence	start	objective_up	phase01_gatehouse_outer_goto.pf_obj_gatehouse_outer_goto._player_objective	0.2	1	-
 mars_portal_2	83f52850	mss02_020_010_trigger._dialog_sequence	start	monitor	sp_simple_tunnel_front._player_monitor	2.3	1	a report our scripts do not wait for
