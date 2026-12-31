@@ -151,6 +151,13 @@ fn stack_use_knob() -> bool {
 /// using one must not take it.
 const SYNTHESES: [i16; 3] = [714, 716, 718];
 
+/// The cooldown the three share, from their definitions' action: 300 seconds (`+0x00`) on row 0 (`+0x46`) of the content's list,
+/// `consumable_ammo`. Until it ends the client shows the seconds left and doesn't offer the use.
+const SYNTHESIS_ROW: usize = 0;
+const SYNTHESIS_SECONDS: i64 = 300;
+/// The client's clock was given in whole seconds and travelled: ours, so that no use the client allows is refused.
+const CLOCK_SLACK: i64 = 2;
+
 /// Mote of Light (hash 937555249), and the experience one use gives: its definition's action in the 56578 packages pays
 /// 1000 on progression 117, `character_level`. That the equipped gear gets it too is the item's own text; that each piece
 /// gets all of it is Project Golden Age's.
@@ -173,6 +180,20 @@ fn stack_use(item: &ops::ItemSelector, n: i32, on: bool) -> bool {
 fn dismantles(content: u16) -> bool {
     use crate::tables::{tables, ItemAction};
     tables().items.get(&content).is_some_and(|r| r.action == ItemAction::Shard && r.max_stack > 1)
+}
+
+/// Starts the syntheses' cooldown at `now` (`crate::live_clock`); refused while it runs. Without a clock the client can compare it
+/// with there is none.
+fn start_synthesis_cooldown(after: &mut snapshot::Snapshot, now: Option<i64>) -> Result<(), Refusal> {
+    let at = crate::progression::layout::COOLDOWNS + 8 * SYNTHESIS_ROW;
+    let (Some(now), Some(end)) = (now, after.profile.get_mut(at..at + 8)) else { return Ok(()) };
+    let left = i64::from_le_bytes((&*end).try_into().unwrap()).saturating_sub(now);
+    if (CLOCK_SLACK + 1..=SYNTHESIS_SECONDS).contains(&left) {
+        return Err(Refusal::new(Status::NotAvailable, format!("an ammo synthesis was used: {left} s left")));
+    }
+    end.copy_from_slice(&(now + SYNTHESIS_SECONDS).to_le_bytes());
+    after.touch(snapshot::Touch::Profile);
+    Ok(())
 }
 
 /// One of `item`'s content taken from its stack; refused (nothing changes) when the stack is empty.
@@ -247,7 +268,12 @@ fn answer(service: u16, job: Job, version: u32) -> Served {
                 let used = use_one(&mut after, item)?;
                 format!("{used}, {}", bounties::mote_xp(&mut after, store_io::curves().as_ref())?)
             }
-            Job::Consume(item) => use_one(&mut after, item)?,
+            Job::Consume(item) => {
+                if SYNTHESES.contains(&item.index) {
+                    start_synthesis_cooldown(&mut after, crate::live_clock())?;
+                }
+                use_one(&mut after, item)?
+            }
         };
         if after.log.is_empty() && after.attributes == before.attributes {
             return Ok((what, None));
@@ -378,6 +404,60 @@ mod tests {
         let mut spent = seeded.clone();
         spent.take(MOTE as u16, 1).unwrap();
         assert_ne!(after.profile, spent.profile, "more than the Mote's removal: {}", served.what);
+    }
+
+    /// A used synthesis holds back all three for its 300 seconds, in the save and in what the client is sent.
+    #[test]
+    fn a_synthesis_waits_for_the_cooldown_of_the_last() {
+        if test_store().is_none() { return }
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let was = std::env::var("D1_UNLOCK_CLOCK").ok();
+        let before = store_io::load(&[], 0).unwrap();
+        let mut seeded = before.clone();
+        for content in [714, 718] {
+            seeded.give(content, 3, 100).unwrap();
+        }
+        store_io::commit(&before, &seeded, "seed").unwrap();
+        let used = |content: i16| answer(402, Job::Consume(ops::ItemSelector { instanced: false, instance: 0, index: content }), 5);
+        let held = || { let s = store_io::load(&[], 0).unwrap(); (s.quantity(714), s.quantity(718)) };
+        let ends = |profile: &[u8]| i64::from_le_bytes(profile[0x6DC0..0x6DC8].try_into().unwrap());
+
+        std::env::remove_var("D1_UNLOCK_CLOCK");
+        assert!(used(714).push.is_some() && used(714).push.is_some(), "without a clock: as before");
+        assert_eq!((held(), ends(&store_io::load(&[], 0).unwrap().profile)), ((1, 3), 0));
+
+        std::env::set_var("D1_UNLOCK_CLOCK", "now");
+        let start = crate::live_clock().unwrap();
+        let first = used(718);
+        let end = ends(&store_io::load(&[], 0).unwrap().profile);
+        assert!((start + 300..start + 330).contains(&end), "{}", first.what);
+        let sent = first.committed.unwrap().profile.unwrap();
+        assert_eq!(ends(&crate::vendor::decode_object(&crate::vendor::oracle_path(), "0x80801743", &sent, "synthesis-cooldown").unwrap()), end);
+        for content in [714, 718] {
+            let refused = used(content);
+            assert!(refused.push.is_none() && refused.what.contains("s left"), "{}", refused.what);
+        }
+        assert_eq!(held(), (1, 2), "a refused use takes nothing");
+        match was {
+            Some(v) => std::env::set_var("D1_UNLOCK_CLOCK", v),
+            None => std::env::remove_var("D1_UNLOCK_CLOCK"),
+        }
+        crate::player_store::TEST_STORE.with(|t| t.set(None));
+    }
+
+    /// The cooldown by itself: over at its end, and an end the clock can't have meant is no cooldown.
+    #[test]
+    fn a_cooldown_ends() {
+        let mut s = snapshot();
+        assert!(start_synthesis_cooldown(&mut s, None).is_ok() && s.log.is_empty());
+        start_synthesis_cooldown(&mut s, Some(1_000)).unwrap();
+        assert_eq!(s.log, vec![snapshot::Touch::Profile]);
+        let running = s.clone();
+        for (now, allowed) in [(1_000, false), (1_297, false), (1_298, true), (1_300, true), (500, true)] {
+            let mut s = running.clone();
+            assert_eq!(start_synthesis_cooldown(&mut s, Some(now)).is_ok(), allowed, "{now}");
+            assert_eq!(s != running, allowed, "{now}: a refused one changes nothing");
+        }
     }
 
     /// A purchase, a claim or a kill works on a copy of the save and writes it back: a request that arrives meanwhile
