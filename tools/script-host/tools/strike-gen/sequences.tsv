@@ -176,10 +176,11 @@ act_cosmo_m2_dome_c	82945a01	seq_d_o2_s01	start	report	obj_placement_m2_o3a._obj
 act_cosmo_m2_dome_c	82945a01	seq_d_o2_s03	start	objective_done	cosmo_m2_phase03_dome_c.obj_m2_o4a._player_objective	0.9	1	-
 act_cosmo_m2_dome_c	82945a01	seq_d_o2_s034	start	objective_done	cosmo_m2_phase04_dome_c.obj_m2_o4b._player_objective	2.8	1	-
 act_cosmo_m2_dome_c	82945a01	seq_d_o2_s04	start	after	seq_d_o2_s034	2.7	1	-
-act_cosmo_m2_dome_c	82945a01	seq_m_cue2	mask:1	with_start	seq_m_cue2	0.0	1	its start is not written
-act_cosmo_m2_dome_c	82945a01	seq_m_cue2	mask:3	objective_up	cosmo_m2_phase03_dome_c.obj_m2_o4a._player_objective	0.0	1	nothing here starts the piece
-act_cosmo_m2_dome_c	82945a01	seq_m_cue2	start	after	seq_d_o2_s005	0.0	1	loops, and no stop of it that is sure to come can be ordered
+act_cosmo_m2_dome_c	82945a01	seq_m_cue2	mask:1	with_start	seq_m_cue2	0.0	1	-
+act_cosmo_m2_dome_c	82945a01	seq_m_cue2	mask:3	objective_up	cosmo_m2_phase03_dome_c.obj_m2_o4a._player_objective	0.0	1	-
+act_cosmo_m2_dome_c	82945a01	seq_m_cue2	start	after	seq_d_o2_s005	0.0	1	-
 act_cosmo_m2_dome_c	82945a01	seq_m_cue2	stop	fallen	sq_fallen_wave03a	25.9	1	nothing recorded within 3 s before it
+act_cosmo_m2_dome_c	82945a01	seq_m_cue2	stop	objective_done	cosmo_m2_phase03_dome_c.obj_m2_o4a._player_objective	0.0	0	-
 act_cosmo_m2_dome_c	82945a01	seq_m_intro	start	start	lifetime	0.0	1	-
 act_cosmo_m2_dome_c	82945a01	seq_m_outro	start	report	obj_placement_m2_o4b._object	1.5	1	loops, and no stop of it that is sure to come can be ordered
 act_cosmo_m2_dome_c	85639451	seq_fallen_wave_announce	start	after	seq_d_o2_s01	0.7	1	our scripts name it: left to them
