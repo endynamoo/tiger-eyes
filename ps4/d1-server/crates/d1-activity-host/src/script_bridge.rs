@@ -193,6 +193,9 @@ pub enum HostMsg {
         /// Where the scripts' random numbers start; without it every run draws the same ones.
         #[serde(skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// [`crate::playlist_entries::week`]: the week the content's calendar has, for the activity that differs by it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        week: Option<u32>,
     },
     Start,
     Tick { now: u64 },
@@ -5956,6 +5959,10 @@ impl ScriptBridge {
                 Ok(mut link) => {
                     let seed = run_seed();
                     tracing::info!("script bridge: {}: random seed {seed}", run.activity.activity);
+                    let week = crate::playlist_entries::week(run.activity.index, d1_bap::modifier_weeks::now());
+                    if let Some(week) = week {
+                        tracing::info!("script bridge: {}: week {week} of the content's calendar", run.activity.activity);
+                    }
                     let hello = HostMsg::Hello {
                         proto: PROTO,
                         build: "56578".into(),
@@ -5967,6 +5974,7 @@ impl ScriptBridge {
                         tick_hz: TICK_HZ,
                         phase_index: self.start_phase.get(&run.activity.index).copied(),
                         seed: Some(seed),
+                        week,
                     };
                     match link.send(&hello) {
                         Ok(()) => {
@@ -8444,7 +8452,7 @@ pub(crate) mod tests {
         );
         let hello = host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), wrath_cache: None, activity_hash: None, activity: "cine_reveal".into(),
-            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None, seed: None,
+            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None, seed: None, week: None,
         });
         assert_eq!(hello, r#"{"type":"hello","proto":1,"build":"56578","activity":"cine_reveal","incidents_path":"i.tsv","tick_hz":10}"#);
     }
@@ -8465,10 +8473,15 @@ pub(crate) mod tests {
     fn start_phase_hello_json_and_region() {
         let hello = |p| host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), wrath_cache: None, activity_hash: None, activity: "a".into(),
-            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p, seed: None,
+            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p, seed: None, week: None,
         });
         assert_eq!(hello(None), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10}"#);
         assert_eq!(hello(Some(5)), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10,"phase_index":5}"#);
+        let elders = host_line(&HostMsg::Hello {
+            proto: 1, build: "56578".into(), wrath_cache: None, activity_hash: None, activity: "a".into(),
+            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: None, seed: None, week: Some(3),
+        });
+        assert_eq!(elders, r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10,"week":3}"#);
 
         // Through the bridge (activity 165 here): unset and another index send none; 165:1 sends 1.
         for (table, want) in [(vec![], None), (vec![(164u16, 5u32)], None), (vec![(165, 1)], Some(1))] {
