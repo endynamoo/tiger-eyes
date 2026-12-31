@@ -1643,11 +1643,14 @@ moon_portal_2	3e3c20e0	phase02.moon_portal2_ogreroar01	start	order	o_scan_sphere
 moon_portal_2	3e3c20e0	phase02.moon_portal2_ogreroar02	start	objective_done	phase02.pf_tv_lowercitadel_entrance._player_objective	0.0	1	our scripts name it: left to them
 moon_portal_2	3e3c20e0	phase04.moon_portal2_ogreroar03	start	objective_done	phase04.pf_go_ogre._player_objective	2.0	1	our scripts name it: left to them
 moon_portal_2	62b032e4	cue_intro	start	objective_up	phase00.pf_tv_uppercitadel_entrance._player_objective	0.0	1	-
-moon_portal_2	62b032e4	cue1	mask:14	report	o_gate_lock02	1.4	1	nothing here starts the piece
-moon_portal_2	62b032e4	cue1	mask:2	objective_done	phase01.po_kill_reinforcements	0.0	1	nothing here starts the piece
-moon_portal_2	62b032e4	cue1	mask:6	report	o_gate_lock01	1.7	1	nothing here starts the piece
-moon_portal_2	62b032e4	cue1	start	objective_done	phase00.pf_tv_objective_entrance._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-moon_portal_2	62b032e4	cue1	stop	report	o_gate_lock03	0.9	1	nothing here starts the piece
+# cue1 below: parts 6 and 14 and the stop are recorded 1.7, 1.4 and 0.9 s after reports of the three gate locks. Read as each lock's opening (inferred), which our script has 1 s before the line
+# named here. Part 2 is recorded with po_kill_reinforcements, before the first lock: read as that objective coming up, for ours is done after the third (inferred).
+moon_portal_2	62b032e4	cue1	mask:14	at	enc_uppercitadel_portal2|sc_scan|open_lock(o_gate_lock02)	0.4	1	-
+moon_portal_2	62b032e4	cue1	mask:2	at	moon_portal_2_mission2|main|po_kill_reinforcements.set_active()	0.0	1	-
+moon_portal_2	62b032e4	cue1	mask:6	at	enc_uppercitadel_portal2|sc_scan|open_lock(o_gate_lock01)	0.7	1	-
+moon_portal_2	62b032e4	cue1	start	objective_done	phase00.pf_tv_objective_entrance._player_objective	0.0	1	-
+moon_portal_2	62b032e4	cue1	stop	at	enc_uppercitadel_portal2|sc_scan|open_lock(o_gate_lock03)	0.0	1	-
+moon_portal_2	62b032e4	cue1	stop	at	moon_portal_2_mission2|main|po_kill_reinforcements.set_complete()	0.0	0	-
 moon_portal_2	62b032e4	cue2	mask:14	objective_done	phase04.pf_go_ogre._player_objective	0.7	1	-
 moon_portal_2	62b032e4	cue2	mask:2	report	o_door_dummy	3.6	1	nothing recorded within 3 s before it
 moon_portal_2	62b032e4	cue2	mask:6	fallen	sq_bossbattle_reinf01_4th	0.0	1	plays for different reasons (a pool)
