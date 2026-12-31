@@ -851,7 +851,9 @@ act_venus_m05_vault	a7fdba00	seq_act_venus_m5_cue2_music	mask:7	fallen	sq_wave4_
 act_venus_m05_vault	a7fdba00	seq_act_venus_m5_cue2_music	start	report	phase_vault_objective02.pf_ia_vault_repair1._object	0.8	2	-
 act_venus_m05_vault	a7fdba00	seq_act_venus_m5_cue2_music	stop	report	phase_vault_objective02.pf_ia_vault_terminal._object	2.1	2	-
 act_venus_m05_vault	a7fdba00	seq_act_venus_m5_intro_music	start	start	lifetime	0.0	2	-
-act_venus_m05_vault	a7fdba00	seq_act_venus_m5_outro_music	start	objective_done	phase_vault_objective02.pf_po_vault_terminal._player_objective	0.0	2	loops, and no stop of it that is sure to come can be ordered
+# seq_act_venus_m5_outro_music below: recorded as the terminal's objective is done, once seq_act_venus_m5_cue2_music has stopped, 2.1 s after the terminal's use. Ours is done
+# at the use, so this start waits the same 2.1 s (ours; recorded: 0.0).
+act_venus_m05_vault	a7fdba00	seq_act_venus_m5_outro_music	start	objective_done	phase_vault_objective02.pf_po_vault_terminal._player_objective	2.1	2	-
 act_venus_m05_vault	a7fdba00	seq_power_failure	start	order	light_seq_event1	0.0	2	loops, and no stop of it that is sure to come can be ordered
 act_venus_m05_vault	a7fdba00	seq_power_on	start	after	seq_vn05_020_s010	0.0	2	loops, and no stop of it that is sure to come can be ordered
 act_venus_m05_vault	a7fdba00	seq_power_restore	start	order	light_seq_event1	0.0	2	loops, and no stop of it that is sure to come can be ordered
