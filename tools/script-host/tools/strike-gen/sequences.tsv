@@ -2485,13 +2485,15 @@ venus_portal_2	989f44bc	md_vns02_040_30	start	placed	sq_boss__ultra_captain	0.0	
 venus_portal_2	989f44bc	md_vns02_040_32	start	objective_done	phase_technogod_boss.pf_kill_archon._player_objective	0.0	1	-
 venus_portal_2	989f44bc	md_vns02_040_40	start	after	venus_portal2_music_cue2	0.0	1	follows a piece nothing here plays
 venus_portal_2	989f44bc	venus_portal2_intro_music	start	start	lifetime	0.0	1	-
-venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:1	objective_up	phase_technogod_boss.pf_summon_boss._player_objective	0.0	1	nothing here starts the piece
-venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:15	objective_done	phase_technogod_boss.pf_kill_archon._player_objective	0.0	1	nothing here starts the piece
-venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:3	placed	sq_boss__ultra_captain	0.0	1	nothing here starts the piece
+venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:1	objective_up	phase_technogod_boss.pf_summon_boss._player_objective	0.0	1	-
+venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:15	objective_done	phase_technogod_boss.pf_kill_archon._player_objective	0.0	1	-
+venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:3	placed	sq_boss__ultra_captain	0.0	1	-
 venus_portal_2	989f44bc	venus_portal2_music_cue2	mask:7	fallen	sq_boss_shanks_btm01	26.4	1	nothing recorded within 3 s before it
-venus_portal_2	989f44bc	venus_portal2_music_cue2	start	objective_done	phase_technogod_objective02.pf_kill_fallen._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-venus_portal_2	989f44bc	venus_portal2_music_cue2	stop	after	md_vns02_040_32	1.2	1	nothing here starts the piece
-venus_portal_2	989f44bc	venus_portal2_outro_music	start	after	venus_portal2_music_cue2	0.0	1	loops, and no stop of it that is sure to come can be ordered
+venus_portal_2	989f44bc	venus_portal2_music_cue2	start	objective_done	phase_technogod_objective02.pf_kill_fallen._player_objective	0.0	1	-
+venus_portal_2	989f44bc	venus_portal2_music_cue2	stop	after	md_vns02_040_32	1.2	1	-
+venus_portal_2	989f44bc	venus_portal2_music_cue2	stop	lifetime6	lifetime	0.0	0	-
+# venus_portal2_outro_music below: recorded as venus_portal2_music_cue2 ends. It starts at the results, where ours stops that one at the latest (inferred).
+venus_portal_2	989f44bc	venus_portal2_outro_music	start	lifetime6	lifetime	0.0	1	-
 venus_portal_2	f800f659	taken_invasion_party[0].taken_invasion_spawn[2]._sequence	start	monitor	simple_tank_inf._player_monitor	0.0	1	loops, and no stop of it that is sure to come can be ordered
 venus_portal_2	f800f659	taken_invasion_party[0].taken_invasion_spawn[2]._sequence	stop	after	taken_invasion_party[2].taken_invasion_spawn[0]._sequence	0.0	1	nothing here starts the piece
 venus_portal_2	f800f659	taken_invasion_party[0].taken_invasion_spawn[3]._sequence	start	report	taken_invasion_party[0].taken_area_fx_object	0.4	1	plays for different reasons (a pool)
