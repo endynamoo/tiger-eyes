@@ -2839,6 +2839,8 @@ pub struct ScriptBridge {
     frame_member: Option<u64>,
     /// Authority tables owed to members of a shared instance, each in a frame of its own.
     grants_wanted: VecDeque<(u64, d1_oracle::sensor::SensorAuthority)>,
+    /// The rows of squads that fell go out before the next grant ([`Self::area_passes`]).
+    fallen_first: bool,
     /// Full lists sent to every member.
     shared_lists: u64,
     codec_retry: Option<Instant>,
@@ -3364,6 +3366,7 @@ impl ScriptBridge {
             copy_in_flight: None,
             frame_member: None,
             grants_wanted: VecDeque::new(),
+            fallen_first: false,
             shared_lists: 0,
             codec_retry: None,
             run: None,
@@ -4863,14 +4866,23 @@ impl ScriptBridge {
     }
 
     /// An area's list goes out: the squads that fell are asked for no more, or they would all stand there again (Our servers, 30 Dec:
-    /// up to 31 squads of a strike, each time somebody walked back into its last area).
-    fn keep_the_fallen_down(&mut self) {
+    /// up to 31 squads of a strike, each time somebody walked back into its last area). Whether a row changed.
+    fn keep_the_fallen_down(&mut self) -> bool {
+        let mut changed = false;
         for key in self.encoders.squads_down() {
             let Some(row) = self.rows.get(&key).cloned() else { continue };
             if let Some(row) = self.encoders.fallen(&key, &row) {
-                self.rows.set(key, row);
+                changed |= self.rows.set(key, row);
             }
         }
+        changed
+    }
+
+    /// Another member's game gets an area, maybe with its player in it already, so with no list to come. Only the last owner's
+    /// game counted who fell there: the next one fills every squad by its row as it is granted the area (56578 `0x2A1440`,
+    /// `0x102C10`), so the rows of those that fell go out first (#1306).
+    pub fn area_passes(&mut self) {
+        self.fallen_first |= self.keep_the_fallen_down();
     }
 
     /// The squads and named members whose row, as it stands, the client last reported with nobody left.
@@ -7687,7 +7699,10 @@ impl ScriptBridge {
         }
         let backing_off = self.codec_retry.is_some_and(|t| now < t);
         if self.in_flight.is_none() && !backing_off {
-            let grant = self.grants_wanted.pop_front().and_then(|(member, table)| {
+            let fallen = if self.fallen_first { self.rows.plan() } else { None };
+            self.fallen_first = fallen.is_some();
+            let grant = fallen.or_else(|| {
+                let (member, table) = self.grants_wanted.pop_front()?;
                 let plan = self.rows.plan_grant(table)?;
                 self.copy_in_flight = Some(member);
                 Some(plan)
@@ -10653,6 +10668,68 @@ pub(crate) mod tests {
             b.apply(SidecarMsg::Rows { changes: vec![squad(9, placed([2, 1], 1))] }, t);
             assert_eq!((row(&b, &down).1, row(&b, &down).2), (2, 1));
         }
+    }
+
+    /// #1306: two players, one goes ahead, clears the next area and walks back when the other is there as well. The other's game
+    /// gets the area then. It counted none of the dead, and no list goes out, as its player is in the area already.
+    #[test]
+    fn who_fell_stays_down_when_the_area_passes_to_the_other_player() {
+        use crate::shared_scripts::SharedScripts;
+        let list = format!("{LIST}0x2fe7dbe6 0x1 9 1 0\n0x2fe7dbe6 0x1 11 1 0\n");
+        let activity = ScriptedActivity::parse_with(GAMEPLAY_LINE, &base(), &|_| Ok(list.clone()), None).unwrap();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let reg = SharedScripts::new();
+        let a = reg.join(HOST, || {
+            // Its own scripts stay out of it.
+            let mut b = bridge_delayed(&shared, false, false, activity, Duration::from_secs(3600));
+            b.encoders.set_squad_generation(true);
+            b
+        });
+        let b = reg.join(HOST, || unreachable!("the instance has its bridge"));
+        let mut t = Instant::now();
+        // The frames made in the two seconds after these reports.
+        let mut step = |reports: &[(&crate::shared_scripts::ScriptHandle, u32)]| {
+            let before = shared.lock().unwrap().frames.len();
+            for (h, set) in reports {
+                h.on_client_message(&slice(*set), 165, HOST, t);
+            }
+            for _ in 0..8 {
+                t += Duration::from_millis(250);
+                [&a, &b].iter().for_each(|h| drop(h.sensor_due(t)));
+            }
+            shared.lock().unwrap().frames[before..].to_vec()
+        };
+        a.on_client_message(&join(7), 165, HOST, Instant::now());
+        b.on_client_message(&join(8), 165, HOST, Instant::now());
+        step(&[(&a, 56), (&b, 56)]);
+        // B goes on to slice set 48 (area 6) alone: its game runs that area.
+        assert!(step(&[(&b, 48)]).iter().any(|p| p.authority.is_some()), "the area is B's");
+        let place = |index| change("squad", index, 1, serde_json::json!({"wave": 0, "bodies": 3, "roster": [2, 1], "placedAt": 10}));
+        let keys = a.bridge(|x| {
+            x.apply(SidecarMsg::Rows { changes: vec![place(9), place(11)] }, Instant::now());
+            [9, 11].map(|i| *x.rows.rows().find(|(k, _)| k.kind == 1 && k.index == i).unwrap().0)
+        });
+        let [down, hurt] = keys;
+        let placed = step(&[]);
+        assert!(keys.iter().all(|k| placed.iter().any(|p| p.entries.iter().any(|(e, _)| e == k))), "both groups go out");
+        for (k, lost) in [(down, vec![2, 1]), (hurt, vec![2, 0])] {
+            b.on_squad_tallies(&[crate::sense::SquadTally { group: k.group, index: k.index, generation: 1, at_area: 0, engaged: false, lost, drop: (0, false) }]);
+        }
+        let row_of = |p: &FramePlan, k: &RowKey| {
+            let (_, r) = p.entries.iter().find(|(e, _)| e == k)?;
+            let image = &r.a.as_ref()?.1;
+            Some((le(image, 0x44), image[0x30], image[0x32]))
+        };
+        let quiet = step(&[(&a, 48)]);
+        assert!(quiet.iter().all(|p| row_of(p, &down).is_none()), "B is in it still, and its game counted them");
+        // B walks back to 56 (area 7), and A is alone in area 6.
+        let frames = step(&[(&b, 56)]);
+        let at = |wanted: &dyn Fn(&FramePlan) -> bool| frames.iter().position(wanted);
+        let told = at(&|p| row_of(p, &down).is_some()).expect("the row of the squad that fell goes out");
+        let granted = at(&|p| p.authority.is_some()).expect("the area is A's");
+        assert!(told < granted, "before the area: {told}, {granted}");
+        assert_eq!(row_of(&frames[told], &down), Some((2, 0, 0)), "nobody is asked for any more");
+        assert!(frames.iter().all(|p| row_of(p, &hurt).is_none()), "one still stands: the row stays as it is");
     }
 
     /// `D1_AH_SCRIPTS_RELIST_PUBLIC_SLICES` (offline): the row counts (lifetime included) and the trigger
