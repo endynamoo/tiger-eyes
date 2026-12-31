@@ -38,6 +38,7 @@ pub mod item_lock;
 pub mod kill_xp;
 pub mod packages;
 pub mod record_books;
+pub mod runes;
 pub mod sleeper;
 pub mod snapshot;
 pub mod starter_quest;
