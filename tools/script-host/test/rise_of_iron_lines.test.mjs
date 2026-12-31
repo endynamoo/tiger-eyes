@@ -60,6 +60,19 @@ const MISSIONS = [
       pitbull_atrium_open_door_phase: [[25, 0]],
     },
   },
+  {
+    world: "mission_mutt", voice: "bundle_ebf366f3", count: 23, slow: 100,
+    walk: {
+      mission_mutt_tanker_goto_phase: [[0, 40], [60, "ebf366f3:cdm_mut_040_010_start_trigger"]],
+      mission_mutt_tanker_interact_phase: [
+        [0, 136], [120, "5ea85051:engines_fallen_spawn_trigger"],
+        [150, "5ea85051:carry1_object", { type: "object_held", held: true }], [155, "5ea85051:terminal1_interact_object", { type: "interaction", names: [] }],
+      ],
+      mission_mutt_fortress_goto_phase: [[0, 48], [30, "87934d52:tower_explosion_fx_start_trigger"], [60, 64]],
+      mission_mutt_tomb_find_elevator_phase: [[0, 152]],
+      mission_mutt_tomb_enter_chamber_phase: [[50, "eff29b22:seraph_giant_door2_trigger"]],
+    },
+  },
 ];
 
 const read = (file) => readFileSync(file, "utf8").replace(/\r/g, "");

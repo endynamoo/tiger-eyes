@@ -403,6 +403,13 @@ const TOMB = {
   spec: "mutt.mjs",
   extraClass: "none beyond the objective classes",
   encLayout: ENC("mission_mutt", "six"),
+  voice: {
+    bundle: "bundle_ebf366f3",
+    rows: 53,
+    said: "23 of the 33 lines are said",
+    ours: "The tower's four explosions play with the line that asks about them (`tower_explosion_fx_start_trigger`): paired by their names. The bundle has a volume for many lines (`cdm_mut_<number>_filter_volume`), which nothing reports; they agree with the places of our steps.",
+    left: "`cdm_mut_040_016` and `_040_019` (in neither transcript: other ways to say what `_040_014` says, and a warning), `_040_020` and `_040_021` (no subtitle, in neither transcript), `_070_020`, `_070_100`, `_070_110` and `_070_120` (no speech in the content), `_070_050` and `_070_140` (no speech and no length)",
+  },
   provenance: `${NOCAP("each phase's name says where it is and what it asks (the tanker, the fortress, then the tomb: find the elevator, enter the elevator, enter the chamber, the boss, the escape, the end), the squads' names say the same (coast, exterior, halls, engines, outside, thunderdome, pit, hvac, elevator, chamber, tomb, escape), and the mission's own bundles are served in one slice set each")}
 
 **The start slice is inferred:** slice set 40 (the coast, no region name found: \`0x93f6c89d\`). The pit (64) and the thunderdome interior (144) have no phase of their own: their squads are placed by the fortress phase (ours). The bundles served in several worlds are not mission content.`,
@@ -435,9 +442,9 @@ const TOMB = {
   openValues: "- 180 s: how long the party has to pick up an axe before the script goes on. 300 s: the longest wait for the scans of the monitor and the replicator. Open values, placeholders of ours.\n- 180 s: how long the destruct console's use is waited on before the script goes on (ours).\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which phase and objective each squad belongs to, that the pit and thunderdome squads belong to the fortress phase and the grouping and the steps are ours.\n",
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction and button objectives; the conditions of every trigger; the bundles' own triggers; the region names of two slice sets.",
   notWritten: [
-    "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them.",
+    "The music (`0xebf366f3`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).",
     "The phases' monitors and volumes (the tanker destroy volume, the escape's door-close monitor).",
-    "The ship's doors and the cable object; the fortress's cable object and three triggers; the tomb's doors, flare, urns, Siva objects, lights, console screen, escape audio, seven triggers and six objectives; the pit's alert trigger; the thunderdome's two spawn triggers.",
+    "The ship's doors and the cable object; the fortress's cable object, door explosion and music triggers; the tomb's doors, flare, urns, Siva objects, lights, console screen, escape audio, six of its triggers and its six objectives; the pit's alert trigger; the thunderdome's two spawn triggers.",
     "What the fortress's waiting ship brings, and what sets the ships off: they fly as the fortress squads are placed (ours, `strike-gen/ships.mjs`). From the content: the ways and their markers; the ships are the same skiff as in Sepiks Perfected. Inferred: which way is whose, from the names, and that the three fleeing ships start on their way's one marker and only leave (each has one way, and all three have the same spawn). Ours: the 12 s wait of the waiting ship and at most 40 s for a flight.",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
