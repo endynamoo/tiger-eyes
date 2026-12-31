@@ -167,9 +167,19 @@ static void code_samples(u64 addr, u32 n, u32* out, int k) {
     const u32* c = (const u32*)addr;
     for (int i = 0; i < k; i++) out[i] = n ? c[(u64)i * (n - 1) / (k - 1)] : 0;
 }
-static int code_same(const ShaderEnt* e) {
+// D1_CODE_RECHECK=1: at every draw, to compare.
+static int code_recheck(void) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("D1_CODE_RECHECK"); on = e && !strcmp(e, "1"); }
+    return on;
+}
+// The game puts other code where a shader was only once it knows that the draws with it are done. So within one epoch
+// (draw.c keeps its copies of command buffer memory as long) a look at the code holds for all draws.
+static int code_same(ShaderEnt* e) {
     u32 s[16], f[4];
     if (!e->dwords) return 1;
+    u64 now = code_recheck() ? 0 : d1_draw_epoch();
+    if (now && e->looked == now) return 1;
     if (!d1_mem_valid(e->addr, e->dwords * 4ull) || (e->fetch && e->fdwords && !d1_mem_valid(e->fetch, e->fdwords * 4ull))) return 0;
     code_samples(e->addr, e->dwords, s, 16);
     if (memcmp(s, e->chk, sizeof s)) return 0;
@@ -177,6 +187,7 @@ static int code_same(const ShaderEnt* e) {
         code_samples(e->fetch, e->fdwords, f, 4);
         if (memcmp(f, e->fchk, sizeof f)) return 0;
     }
+    e->looked = now;
     return 1;
 }
 // A pixel shader's translation depends on how the vertex shader's outputs feed it
@@ -267,6 +278,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
                 memcpy(e, c0, offsetof(ShaderEnt, module));
                 e->addr = addr; e->fetch = fetch;
                 e->dead = 0;
+                e->looked = 0;  // that was the other address
                 e->canon = c0->canon ? c0->canon : c0;
                 code_samples(addr, n, e->chk, 16);
                 if (fn) code_samples(fetch, fn, e->fchk, 4);
@@ -372,7 +384,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
 // and the code still the same (checked at every draw), lookup() would find the same entries again.
 // dual and vs_out are inputs of the link that StageKey doesn't hold: compared next to it.
 static struct { StageKey k; ShaderEnt *base, *var; u64 sig; int same_refs, dual; u32 vs_out; } g_prev[2];
-static int reusable(const ShaderEnt* e) { return e && !e->dead && code_same(e); }
+static int reusable(ShaderEnt* e) { return e && !e->dead && code_same(e); }
 static void mark_used(ShaderEnt* e) { if (e->used != g_frame) e->used = g_frame; }
 
 // Every load puts the game's shaders at new addresses, so in a few hours of play the table by address filled up and

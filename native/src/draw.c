@@ -2315,6 +2315,7 @@ void d1_draw_region(u32 r) {  // the recorder: no draw after this reads region r
     atomic_store(&g_region.free_at[r], D.tl_val);
     D.sh_from = D.sh_to = (r + 1) % NSLOT * SLOT_SHADOW;
 }
+u64 d1_draw_epoch(void) { return d1_split ? P.batch : 0; }
 // By the time a command buffer's memory comes back with new contents the game has been told it was free, so the
 // count has moved, and copies of the old contents are no longer used.
 static void split_epoch(void) {

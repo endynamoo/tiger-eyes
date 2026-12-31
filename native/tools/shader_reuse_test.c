@@ -20,6 +20,8 @@ int d1_vk_enabled(void) { return 0; }
 int d1vk_min_lod(void) { return 1; }
 int d1vk_vs_features(void) { return vs_features; }
 void d1_draw_dma_read(u64 a, void* out, u64 n) { (void)a; (void)out; (void)n; abort(); }
+static u64 epoch;
+u64 d1_draw_epoch(void) { return epoch; }
 
 static ShaderEnt* get(size_t index) {
     const u32 user[16] = {0}, cntl[32] = {0};

@@ -39,6 +39,7 @@ typedef struct ShaderEnt {
     u64 link;  // PS: hash of its input setup
     u64 hash;  // the compiler's own, from the "OrbShdr" block after the code; 0: none
     struct ShaderEnt* canon;  // the same code translated before at another address: its module is shared
+    u64 looked;  // d1_draw_epoch() when chk and fchk were last compared with the code
     void* module;  // VkShaderModule (CS: its VkPipeline), made on first draw (on canon, when there is one). Last: only the recording thread touches it
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
@@ -121,6 +122,7 @@ void d1_draw_region(u32 r);
 void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di, const DrawImages* img);
 int d1_draw_ce_dump(u64 addr, const void* src, u64 len);
 void d1_draw_note_stream(u64 addr, u64 bytes);
+u64 d1_draw_epoch(void);  // the same number: the game was not told meanwhile that memory of its draws is free. 0: not known
 int d1_draw_cp_write(u64 addr, const void* src, u64 len, int label);
 int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val);
 void d1_draw_dma_read(u64 a, void* out, u64 len);
