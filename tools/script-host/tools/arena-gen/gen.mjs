@@ -4,8 +4,8 @@
 // Regenerates the script folder of Prison of Elders (world arena_champion): the levels of levels.mjs, then the README.
 //   D1_BUNDLES_DIR=<export> node tools/arena-gen/gen.mjs     (or the export folder as the first argument)
 // Reads arena_champion.json from the content export; only row names go into the output. A hand edit to a generated file is lost on
-// the next run: change the spec instead. Level 41 runs level 28's rounds; the Taken world is not built, and
-// neither are the skulls (see the README). The Challenge of the Elders: elders.mjs.
+// the next run: change the spec instead. Level 41 runs level 28's rounds; the skulls are not built (see the README).
+// The Challenge of the Elders: elders.mjs. The Taken world: taken.mjs.
 import { LEVELS } from "./levels.mjs";
 import { buildLevel } from "./build.mjs";
 import { writeReadme } from "./readme.mjs";

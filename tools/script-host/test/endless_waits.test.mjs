@@ -29,6 +29,8 @@ const OWN_WAITS = {
   "enc_tank_portal2:boss_gone": "a boss: the ultra gladiator",
   "arena_champion_defend:_disarm": "an object (a mine), not a squad; the twist has a limit of its own",
   "arena_champion_destroy:_one": "an object, not a squad; the twist has a limit of its own",
+  "arena_goldfish_defend:_disarm": "an object (a mine), not a squad; the twist has a limit of its own",
+  "arena_goldfish_destroy:_one": "an object, not a squad; the twist has a limit of its own",
   "quest_paper_mission5:group_dead": "in the last fight of this world, before its end",
   "quest_paper_mission5:arrays_dead": "in the last fight of this world, before its end",
   // the raids: bosses, gate keepers, sword bearers and whatever a mechanic counts
