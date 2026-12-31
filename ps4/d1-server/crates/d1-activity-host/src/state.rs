@@ -4556,6 +4556,7 @@ impl ActivityInstance {
         if link.peers().len() > 1 || patrol {
             link.set_hands_over(patrol || self.shares_a_fight());
         }
+        link.set_social(crate::open_world::SocialSpace::from_world_name(&self.activity_name).is_some());
         link.tick(now);
         let orders = link.take_slot_orders();
         orders
@@ -6664,6 +6665,56 @@ mod tests {
         assert!(steps(b.on_client_message(&says(32, 13), now)).is_empty() && a.slot_orders(now).is_empty());
         in_area(&mut b, 7);
         assert_eq!(steps(a.slot_orders(now)), [(23, 5, 3)]);
+    }
+
+    /// #1347: whoever leaves the Tower is gone for the others too. Their games keep all that the leaver's ran, the
+    /// Guardian included, until the host says that nothing is left in those slots.
+    #[test]
+    fn a_player_who_leaves_a_social_space_does_not_stay_there_as_a_model() {
+        let now = Instant::now();
+        let groups = crate::group::InstanceGroups::shared();
+        let host = 0xD1A0_0000_0000_1347u64;
+        let member = |conn: u64, world: &str| {
+            let mut i = ActivityInstance::new(host + conn, world, now);
+            i.set_group(crate::group::GroupLink::new(groups.clone(), conn));
+            i.on_connect(now);
+            i.activity_name = world.into();
+            let mut img = vec![0u8; 0x100];
+            img[8..16].copy_from_slice(&host.to_le_bytes());
+            img[0x20..0x28].copy_from_slice(&(0xA + conn).to_le_bytes());
+            let out = i.on_client_message(&ClientMessage::JoinRequest { struct_image: img }, now);
+            let start = out.iter().find_map(|p| match &p.message { AhMessage::JoinResult(r) => Some(r.replication_epoch), _ => None });
+            let slots = out.iter().find_map(|p| match &p.message { AhMessage::EntitySlotsAllocated(m) => Some(m.clone()), _ => None });
+            assert!(i.slot_orders(now).is_empty(), "nothing to do for one who comes");
+            (i, start.unwrap(), slots.unwrap())
+        };
+        // (udt, epoch, the slots named) of what a connection sends.
+        let told = |i: &mut ActivityInstance| -> Vec<(u32, u8, crate::entity::EntitySlotMask)> {
+            let of = |p: AhPush| match p.message {
+                AhMessage::Opaque { user_defined_type: udt @ (23 | 24), bytes } => (udt, bytes[udt as usize - 23], crate::slot_handover::slots_of(&bytes).unwrap()),
+                other => panic!("{other:?}"),
+            };
+            i.slot_orders(now).into_iter().map(of).collect()
+        };
+        let (mut a, _, a_ran) = member(0, "city_tower_d1");
+        let (b, epoch, b_ran) = member(1, "city_tower_d1");
+        let (mut c, ..) = member(2, "city_tower_d1");
+        assert_eq!((epoch, b_ran.count()), (0, 500));
+        drop(b);
+        assert_eq!(told(&mut a), [(24, 1, b_ran.clone())], "all that B ran, and nothing of anybody else's");
+        assert_eq!(told(&mut c), [(24, 1, b_ran.clone())], "every member, in step");
+        assert!(told(&mut a).is_empty() && told(&mut c).is_empty(), "once");
+        let (mut b, epoch, again) = member(3, "city_tower_d1");
+        assert_eq!((epoch, again), (1, b_ran), "the place is free for the next one, who starts where the others are");
+        // The first member, who ran the Tower's own people as well: they come anew with the next one's grant.
+        drop(a);
+        assert_eq!((told(&mut b), told(&mut c)), (vec![(24, 2, a_ran.clone())], vec![(24, 2, a_ran)]));
+        drop((b, c));
+        // Where a fight is shared it is handed on instead, and the other's game says what it cannot take over.
+        let (a, ..) = member(4, "strike_devils_lair");
+        let (mut b, ..) = member(5, "strike_devils_lair");
+        drop(a);
+        assert!(matches!(told(&mut b)[..], [(23, 1, _)]));
     }
 
     /// ⭐ A changed membership carries the next update number, or the client never re-reads the

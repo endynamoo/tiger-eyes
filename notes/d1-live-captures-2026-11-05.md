@@ -235,7 +235,8 @@ Earlier attempts did not reach 165:
 - every list of a 32 is answered with a 23: for whoever gets the area, else for the leaver itself, also a lone player's on patrol. All others get an empty one, and a 24 goes to everybody;
 - an area passes in this order: it is taken away from the one game, that one sends its 32 (also with nothing in it), the other one gets the claim and then the grant. It waits a second at most;
 - a list that comes too late, after the other game made its own, is purged;
-- what a member who leaves the instance had in an area goes to the one who has that area now, and all his other slots to one who stays, so nobody is given a slot that a game still has something in.
+- what a member who leaves the instance had in an area goes to the one who has that area now, and all his other slots to one who stays, so nobody is given a slot that a game still has something in;
+- in a social space nobody carries on with what a leaver's game ran: all its slots are purged (24), so the Guardian does not stay there as a model (#1347). The game frees what is in a purged slot whoever ran it, and passes over empty ones (`0xB534E0`, `0xB539F0`; read, not seen in the game yet).
 
 **What was wrong before** (28 December to 31 December): with nobody left in an area the list waited for the next one to come, and was forgotten when that was the leaver. A fireteam that walks through a door together and comes back found its enemies standing still, and so did a lone player. A test in `group.rs` walks one to three players in and out at random by the rules above: most walks ended like that before, none does now. Seen in the game with one player (31 December, in and out of the Steppes many times: nobody stood still), not with two yet.
 
