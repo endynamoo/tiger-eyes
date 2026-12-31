@@ -259,7 +259,7 @@ one unnamed cinematic (233). They play a video or launch another activity.
 |---|---|---|---|---|---|---|
 | Buying (901) | yes | verified (sales, costs, required levels); capture confirms nine prices (#328) | lab-base; `D1_SOCIAL=1` | earlier, #309, #327 | baseline native (an emblem from Eva, [30 Oct](../notes/ps4-56578-vendor-purchase-2026-10-30.md)); social path unit | Three live prices differ (Outfitter sale 71, the Speaker's 106, Gunsmith 374). |
 | Stock and resets | partial | verified (reset schedules, quantities); placeholder (which sales a refresh picks) | `D1_SOCIAL_STOCK=0` (off) | #307, #309 | unit | Not enforced: the client lists the whole catalogue and asks for no stock (#328). |
-| Xûr | partial | verified (Friday reset); placeholder (the 48-hour stay) | `D1_SOCIAL=1` | #309 | baseline native (placed in Tower North; on his weekend only since 24 December, not seen yet) | His weekly stock history is not public. |
+| Xûr | partial | verified (Friday reset); placeholder (the 48-hour stay) | `D1_SOCIAL=1` | #309 | baseline native (placed in Tower North); since then on his weekend only, each time at another of his seven places, not seen yet | His weekly stock history is not public. |
 | Eververse refunds (905, 15 minutes) | partial | verified (67 of 123 sales; per sale since #327) | `D1_REFUND_POLICIES` | #307, #309, #327 | unit | 905 is decoded, not applied. The 901 stamp's unit (seconds) is assumed. No screen has sent one. |
 | Silver purchases (Eververse) | no | – | – | – | none | Real-money currency; no store. |
 | Selling (903) | yes (D1 refused it) | verified (`Unsellable`) | `D1_SOCIAL=1` | #309 | unit | Never seen on the wire. |
@@ -615,7 +615,7 @@ emulator build.
 | Grimoire card triggers, Record Book points | `rewards` | A capture of an account with Grimoire and Record Book progress, or the eboot's readers |
 | A Guardian Rises' 900 XP and the other stand-in completion rows | `progression/activity-rewards.tsv` | A capture of each mission's completion push (XP is in the profile's later fields, which need a 51539 executable's descriptors to read) |
 | The 901 stamp's unit | `player_store.rs` | #328 shows it rising about one a second: a run that buys twice, timed |
-| Which sales a stock refresh picks; one Armsday order a week; Xûr's 48 hours | `vendors/rotation.rs` | A history of vendor stock (community archives); the "Max Orders Placed" number from content |
+| Which sales a stock refresh picks; one Armsday order a week; Xûr's 48 hours, and which of his places a weekend has | `vendors/rotation.rs`, `d1-activity-host/src/xur.rs` | A history of vendor stock (community archives); the "Max Orders Placed" number from content |
 | 902 as "take back" | `social_hooks.rs` | Nothing sends it in 56578: drop it unless a sender is found |
 | Lost Items bucket (0x10 or 0x14), the Postmaster claim path | `inventory_ops.rs` | A capture or native run of a Postmaster claim |
 | The unequip replacement; the transfer direction | `inventory_ops.rs` | A native run of each from the character screen |
