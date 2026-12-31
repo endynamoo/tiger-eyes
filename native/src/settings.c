@@ -678,7 +678,7 @@ enum { UP_BEST = D1_UP_METALFX };
 #else
 enum { UP_BEST = D1_UP_FSR4 };
 #endif
-static const char* const k_up[D1_UP_KINDS] = {"off", "fsr1", "fsr3", "fsr4", "metalfx"};
+static const char* const k_up[D1_UP_KINDS] = {"off", "fsr1", "fsr3", "fsr4", "metalfx", "xess"};
 const char* d1_up_name(int kind) { return kind >= 0 && kind < D1_UP_KINDS ? k_up[kind] : "?"; }
 int d1_up_kind(const char* name) {
     for (int i = 0; name && i < D1_UP_KINDS; i++) if (!strcasecmp(name, k_up[i])) return i;
@@ -761,6 +761,7 @@ void d1_settings_load(void) {
             else if (!strcmp(k, "display")) g_set.display = atoi(v);
             else if (!strcmp(k, "fsr")) g_set.fsr = atoi(v);
             else if (!strcmp(k, "upscale")) { int u = d1_up_kind(v); if (u >= 0) g_set.upscale = u; }
+            else if (!strcmp(k, "full_aa")) g_set.full_aa = atoi(v) == 1;
             else if (!strcmp(k, "fsr_sharpness")) g_set.fsr_sharp = (float)atof(v);
             else if (!strcmp(k, "fov")) g_set.fov = (float)atof(v);
             else if (!strcmp(k, "mouse")) g_set.mouse = atoi(v);
@@ -937,7 +938,7 @@ static void write_ini(void) {
     fprintf(f, "mouse = %d\nlook_sensitivity = %.3f\nads_multiplier = %.3f\ncursor_speed = %.3f\ninvert_y = %d\n", g_set.mouse,
             g_set.look_sens, g_set.ads_mult, g_set.cursor_sens, g_set.invert_y);
     fprintf(f, "volume = %d\nstats = %d\nprompts = %d\n", g_set.volume, g_set.stats, g_set.prompts);
-    fprintf(f, "bots = %d\n", g_set.bots);
+    fprintf(f, "bots = %d\nfull_aa = %d\n", g_set.bots, g_set.full_aa);
     if (g_keys_newer) fprintf(f, "keys_newer = 1\n");
     // Keep writing key.N lines to settings.ini as a fallback/mirror (protects against read-only
     // or damaged cvars.xml and lets older builds read bindings back).
