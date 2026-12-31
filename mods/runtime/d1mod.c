@@ -74,9 +74,9 @@ static struct {
     float w, h, scale;
     char where[16], activity[128], player[64], element[8];
     int in_menu, net_up;
+    Mod* picture; /* who chose the scene's size */
     Mod* icons; /* who chose the button icons */
     Mod* camera; /* who has the player's view */
-    Mod* picture; /* who chose the scene's size */
     Mod* damage; /* who says how hard hits are */
     Mod* capture;
     Mod* abilities; /* whose colour the ability boxes have */
@@ -612,6 +612,10 @@ static void rejection(JSContext* c, JSValueConst promise, JSValueConst reason, b
 static void unload(Mod* m) {
     if (!m->rt) return;
     release(m);
+    if (G.picture == m) {
+        G.picture = NULL;
+        G.host.picture(G.host.user, D1MOD_PICTURE_DRAW, 0);
+    }
     if (G.icons == m) button_icons(NULL, NULL);
     if (G.abilities == m) ability_colour(NULL, -1);
     set_sprint_cooldown(m, 1);
@@ -619,10 +623,6 @@ static void unload(Mod* m) {
     if (G.camera == m) {
         G.camera = NULL;
         G.host.camera(G.host.user, D1MOD_CAMERA_FREE, 0, 0, 0);
-    }
-    if (G.picture == m) {
-        G.picture = NULL;
-        G.host.picture(G.host.user, D1MOD_PICTURE_DRAW, 0);
     }
     if (m->ctx) {
         JS_FreeValue(m->ctx, m->emit);
