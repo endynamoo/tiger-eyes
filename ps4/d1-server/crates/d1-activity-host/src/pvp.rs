@@ -879,6 +879,13 @@ impl CrucibleMatch {
         self.players.get(&p).and_then(|s| s.team)
     }
 
+    /// The one teammate alive, in play, of a player who is down.
+    pub fn only_living_mate(&self, p: CharacterId) -> Option<CharacterId> {
+        let down = self.players.get(&p).filter(|s| !s.alive && self.playing().is_some())?;
+        let mut mates = self.players.iter().filter(|(id, s)| **id != p && s.alive && s.team == down.team);
+        mates.next().map(|(id, _)| *id).filter(|_| mates.next().is_none())
+    }
+
     pub fn round_wins(&self, team: i32) -> u32 {
         self.round_wins.get(&team).copied().unwrap_or(0)
     }
@@ -931,7 +938,7 @@ impl CrucibleMatch {
         }
     }
 
-    fn playing(&self) -> Option<u32> {
+    pub(crate) fn playing(&self) -> Option<u32> {
         match self.phase {
             MatchPhase::Playing { round, .. } | MatchPhase::SuddenDeath { round } => Some(round),
             _ => None,
@@ -951,7 +958,7 @@ impl CrucibleMatch {
                     return fx;
                 }
                 // A player joining mid-round in a round mode waits for the next round.
-                let alive = self.mode.rounds.is_none() || !matches!(self.phase, MatchPhase::Playing { .. });
+                let alive = self.mode.rounds.is_none() || !matches!(self.phase, MatchPhase::Playing { .. } | MatchPhase::SuddenDeath { .. });
                 self.players.insert(player, Slot { team, alive });
                 self.scoreboard.set_team(player, team);
                 self.count_down(&mut fx);

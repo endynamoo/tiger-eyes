@@ -120,6 +120,9 @@ int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
 void d1_error_box(const char* text);   // input.c: an error box on both systems (SDL's on Linux)
 void d1_gpu_gone(const char* what, int vk_result) __attribute__((noreturn));   // vk.c: says so in a box and ends the game
 void d1_guards_install(void);       // d1guard.c
+void d1_shot_square(void);          // vk.c: like the F12 screenshot, the square in the middle only, without what is drawn over the game
+int d1_shot_busy(void);
+void d1_damage_install(void);       // d1damage.c: how hard the player hits enemies and they hit back, for the mods
 void d1_ammo_install(void);         // d1ammo.c: using an Ammo Synthesis fills that ammunition
 int d1_local_entity(u32* entity);   // d1tele.c: the local Guardian's entity handle
 int d1_local_unit(u64* player, u64* unit);  // d1tele.c: where the local player's record and Guardian lie
@@ -173,6 +176,7 @@ enum {
 };
 int d1_mouse_vehicle_ctx(void);
 int d1_mouse_in_vehicle(void);
+int d1_mouse_director(void);               // the Director has the cursor
 int d1_mouse_in_sword(void);
 void d1_mouse_focus_lost(void);
 void d1_flip_submitted(u64 dcb_array, u64 gnm_ns);  // for late extraction

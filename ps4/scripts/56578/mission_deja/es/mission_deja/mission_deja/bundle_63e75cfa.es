@@ -15,6 +15,7 @@
 @activity_bundle(0x63e75cfa)
 bool first_done = false
 bool doors_armed = false
+bool second_done = false
 bool ambient_done = false
 bool ambush_done = false
 device first_door_device
@@ -38,6 +39,7 @@ static_array<squad, 1> ambush_c_wizard_squads
 static_array<squad, 1> ambush_c_turret_squads
 static_array<mission_deja_lock, 1> first_door_locks
 static_array<mission_deja_lock, 2> second_door_locks
+encounter_handle bundle_28edd4dd  # recorded sequences
 
 def arm_squad(sq):
     pass
@@ -113,6 +115,8 @@ def arm_doors():
         doors_armed = true
         sc_first_door.wake()
         sc_second_door.wake()
+        sc_turret_a.wake()
+        sc_turret_b.wake()
 
 script sc_first_door():
     first_door_locks[0].arm()
@@ -130,3 +134,40 @@ script sc_second_door():
     sleep_until(second_door_locks[0].opened() and second_door_locks[1].opened())
     sleep(4)
     second_door_device.set_device_position(1)
+    second_done = true
+
+# one recording: a turret squad comes back after 10 s empty, up to 2 bodies for A's and 5 for B's; not once the second door is open (ours)
+script sc_turret_a():
+    left = 1
+    empty = 0
+    while left > 0 and not second_done:
+        sleep(1)
+        if ambush_a_turret_squads[0].was_reported_alive() and ambush_a_turret_squads[0].alive_count() == 0:
+            empty = empty + 1
+        else:
+            empty = 0
+        if empty >= 10:
+            ambush_a_turret_squads[0].respawn()
+            left = left - 1
+            empty = 0
+
+script sc_turret_b():
+    left = 4
+    empty = 0
+    while left > 0 and not second_done:
+        sleep(1)
+        if ambush_b_turret_squads[0].was_reported_alive() and ambush_b_turret_squads[0].alive_count() == 0:
+            empty = empty + 1
+        else:
+            empty = 0
+        if empty >= 10:
+            ambush_b_turret_squads[0].respawn()
+            left = left - 1
+            empty = 0
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(first_door_device.get_device_position() == 1)
+    bundle_28edd4dd.dialog_115_sequence.cue_start()
+# end of recorded sequences

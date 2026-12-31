@@ -31,6 +31,7 @@ import json, math, os, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.dirname(HERE)
+sys.path.insert(0, HERE)                    # (the release's Python does not look beside the script by itself)
 sys.path.insert(0, os.path.join(MOD, 'lab'))
 sys.path.insert(0, os.path.join(MOD, 'director'))
 import lab  # noqa: E402
@@ -696,7 +697,8 @@ def main():
                 if os.environ.get('CB_SHARED_BOTS') == '1':   # bots every player sees: players of the fireteam's session
                     import together
                     try:
-                        together.play_along(game, lab.run_folder()[1], n_, say, at=spots_)
+                        control = None if os.environ.get('CB_SERVER_FILL') == '1' else lab.run_folder()[1]
+                        together.play_along(game, control, n_, say, at=spots_)
                     except OSError as exc:
                         say(f'bots: {exc}')
                     say('bots: ' + phantom.line(phantom.players(game)))

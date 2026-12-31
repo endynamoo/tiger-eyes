@@ -22,7 +22,8 @@ import struct
 import sys
 import time
 
-import phantom
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import phantom  # noqa: E402
 
 MAKE = 0xB82FB0                                              # (the list, the list + 8, what the other has, the message)
 SITES = (0xB71E29, 0xB71E6A)                                 # the two calls of it (0xB71C70 sends the message)
@@ -154,6 +155,8 @@ def tell_host(control, seats, wait=60.0):
     """Has the server list them: `seats` in the fireteam in all, people and bots (0: no bots), so that a player who joins
     takes a bot's place. It takes the file when it gets to it (that can be many seconds), and a game puts nobody in its
     world whom the server does not list."""
+    if control is None:  # the server already assigned these seats through the session status
+        return
     import session
     session.order(control, f'fireteam-bots {seats}\n')
     end = time.time() + wait
@@ -216,7 +219,7 @@ def main():
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lab'))
     import lab
     what = sys.argv[1] if len(sys.argv) > 1 else 'look'
-    if what not in ('look', 'join', 'people') and not (what.isdigit() and int(what) <= MANY):
+    if what not in ('look', 'join', 'people', 'release') and not (what.isdigit() and int(what) <= MANY):
         sys.exit(__doc__)
     try:
         game = lab.Game()
@@ -225,6 +228,8 @@ def main():
             print(WHY.get(got['why'], got['why']), got)
         elif what == 'people':
             print('people %d held %d' % people(game))
+        elif what == 'release':
+            play_along(game, None, 0)
         elif what == 'join':
             let_in(game)
             print('this game lets the bots in')

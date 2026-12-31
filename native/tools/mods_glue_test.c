@@ -49,6 +49,8 @@ void d1_ui_mod_clip(float x, float y, float w, float h) { (void)x; (void)y; (voi
 float d1_ui_mod_text_width(float size, const char *s) { return size / 2 * (float)strlen(s); }
 int d1_ui_invite_key(int key, int down) { (void)key; (void)down; return 0; }
 void d1_ui_invite_poll(void) {}
+void d1_bots_poll(void) {}
+int d1_ui_bots_click(float nx, float ny) { (void)nx; (void)ny; return 0; }
 void d1_ui_teleport_status(const char *s) { (void)s; }
 float d1_ui_teleport_distance(void) { return 0; }
 void d1_teleport(float m, char *status, int n) { (void)m; (void)status; (void)n; }
@@ -63,6 +65,15 @@ void d1_capture_request(void) {}
 static int cooldown = 1;  // of the sprint (tools/sprint_test.c)
 void d1_sprint_cooldown(int on) { cooldown = on; }
 void d1_sprint_frame(void) {}
+int d1_camera_is_free(void) { return 0; }
+void d1_camera_turn(float dx, float dy) { (void)dx; (void)dy; }
+void d1_camera_free(int on) { (void)on; }
+void d1_camera_fly(float a, float r, float u) { (void)a; (void)r; (void)u; }
+int d1_camera_panorama(void) { return 0; }
+void d1_camera_frame(u64 mgr) { (void)mgr; }
+int d1_camera_away(void) { return 0; }
+void d1_camera_apply(u64 camera, u8* stack, float* fov) { (void)camera, (void)stack, (void)fov; }
+void d1_damage(int dealt, int taken) { (void)dealt; (void)taken; }
 void d1_shot_request(void) {}
 
 static void key(u32 type, u32 sc, int repeat) {

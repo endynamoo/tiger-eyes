@@ -141,6 +141,8 @@ unset _v
 [[ -n "${D1_EMU_BIN:-}" && -z "${D1_EMU:-}" ]] && { D1_EMU="$D1_DATA/emulator"; mkdir -p "$D1_EMU"; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS="$HERE/../macos"      # the Python helpers and mission1.env are shared with the macOS runner, by path
+# shellcheck source=macos/voices.sh
+source "$MACOS/voices.sh"
 ELF="$D1_DATA/eboot-56578.elf"
 MANIFEST="$D1_DATA/manifest-56578.bin"
 PATCH="$D1_DATA/d1-lab-orbit-0133.xml"
@@ -629,6 +631,11 @@ start_emulator() {
       apply_emu_env "$envfile"
       # d1native-emu.sh looks for the update itself (<game>-UPDATE) unless it is told: this script may have found <game>-patch.
       if is_native_emu; then export D1_UPDATE; fi
+      # The native game offers bots on This PC alone (cmd_run), and starts them itself (native/src/d1bots.c)
+      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT
+      if is_native_emu && [[ "${THIS_PC:-}" == 1 ]]; then
+          export D1_BOTS_PYTHON=python3 D1_BOTS_SCRIPT="$D1_SRC/lab/crucible-bots/bodylab/matchbots.py"
+      fi
       # Its button prompts have a setting of their own (F10), so the launcher's switch being off must be said: nothing set means that one decides.
       # The render size goes to it by its own name (the emulator's is in config.json); one the tester set by hand wins.
       [[ -z "${native_start:-}" ]] || export D1_KBM_PROMPTS="${D1_KBM_PROMPTS:-0}" D1_RESOLUTION="${D1_RESOLUTION:-${D1_WIDTH:-1920}x${D1_HEIGHT:-1080}}"
@@ -896,6 +903,7 @@ cmd_run() {
     local bin; bin="$(bin_dir)"
     resolve_emu
     for f in "$ELF" "$MANIFEST" "$PATCH"; do [[ -f "$f" ]] || die "missing $f: run d1-linux.sh prepare"; done
+    voice_manifest
     for s in shadnet-server d1-responder d1-activity-host; do [[ -x "$bin/$s" ]] || die "missing $bin/$s: cd $D1_SRC/ps4/d1-server && cargo build --release"; done
     [[ -x "$EMU_EXE" ]] || die "no emulator at $EMU_EXE: build the emulator (linux/README.md)"
     has_cmd openssl || die "openssl is needed (a short-lived certificate for the sign-on names)"
@@ -978,7 +986,7 @@ EOF
     # that session gets the same store knobs as the Orbit session (ps4/profiles/full-game.env). Its tutorial files seed the store's
     # first sign-on, then the created look and the class's starting kit are applied over them.
     if [[ "$want" == mission1 ]]; then
-        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_BOUNTY_COUNTS=1 D1_STORY_FRONTIER=1 D1_PROFILE_UNLOCKS=1
+        export D1_STORE=1 D1_REWARDS=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_BOUNTY_COUNTS=1 D1_STORY_FRONTIER=1 D1_PROFILE_UNLOCKS=1
         [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
     fi
     # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit or Mission 1 session, as the
@@ -1035,6 +1043,7 @@ EOF
     # The game gets the CPU first when the activity host or the responders are busy at the same time.
     for p in "${pids[@]}"; do renice -n 10 -p "$p" >/dev/null 2>&1 || true; done
     say "servers up (shadNet, responders, activity host for ${ACTIVITY:-its default}; network: $NET). Starting the game; press X at the title."
+    local THIS_PC=1
     start_emulator "$out" "$out/profile/emulator.env"
     if [[ "$NET" == contained ]]; then confirm_contained "$out"; fi
     watch_progress "$out/emulator.log"

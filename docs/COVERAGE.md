@@ -268,7 +268,7 @@ one unnamed cinematic (233). They play a video or launch another activity.
 | Bounties (pick-up, turn-in) | partial | verified (objectives, rewards); capture: turn-in is 402 action 1 with 10 item XP updates (#328) | `D1_SOCIAL=1`, `D1_STORE=1` | #309, #328, stream P | unit | The turn-in is served in the live order (the bounty deleted, each equipped grid item's XP, the profile; reply 0). Completion is checked only when the store keeps the bounty's progress. |
 | Faction and rank-up packages | partial | capture: 904 at the vendor, contents into the inventory (#328); placeholder: the gear pick, 500 Glimmer, 4 Motes for a faction | `D1_SOCIAL=1`, `D1_STORE=1` | #309, stream P | unit | 904 claims one package a rank, straight into the inventory (no longer Lost Items). The capture's fourth item ("material slot 6") is unnamed. A badge (allegiance) is a 904 with a price, sent after holding ✕ for 5 seconds: read in the client, not seen in game yet. |
 | Reputation and ranks | partial | verified (curves and runtime indices) | `D1_STORE=1` | #307, #326 | unit | Whether the client shows the rank from the progress field alone. Daily and weekly fields are never reset. |
-| Gunsmith (Armsday orders, weapon tests) | partial | verified (5 of 25 orders, 2,500 Glimmer); placeholder (one order a week) | `D1_SOCIAL=1` | #309, stream P | unit | The weapon-test turn-in (904) gives its sale's item; which test weapon it consumes is open. |
+| Gunsmith (Armsday orders, weapon tests) | partial | verified (5 of 25 orders, 2,500 Glimmer); placeholder (one order a week) | `D1_SOCIAL=1` | #309, stream P | unit | A Field Test weapon counts its kills while it is worn and pays 250 reputation when full (from a community page); not seen in the game. |
 | Speaker's exchange, faction donations, Shipwright, Outfitter, kiosks | partial | verified (sale costs match the capture); capture (kiosks are free 901 sales) | `D1_SOCIAL=1` | #309 | unit | The Shipwright's freebie is a 904 with sale -1: refused until its item is known. |
 | Postmaster | partial | verified (vendor rows 20 and 36); placeholder (Lost Items is bucket 0x10) | `D1_SOCIAL=1` | #309 | unit | The claim path (601 or 405) is unknown. |
 
@@ -491,27 +491,27 @@ Every index is grouped by kind and state. Per-index evidence, next step and arch
 | patrol / partial | 6 | 93-97, 424 |
 | patrol / offline only | 3 | 9-11 |
 | patrol / stub | 1 | 8 |
-| quest / works in game | 8 | 222, 225, 244, 247, 249, 258, 261, 265 |
-| quest / partial | 6 | 213, 226, 250, 457, 459-460 |
-| quest / offline only | 5 | 248, 251-252, 264, 458 |
-| quest / stub | 19 | 227-228, 237, 243, 245-246, 253, 256-257, 262-263, 266-267, 339, 535, 539, 541, 543-544 |
-| raid / works in game | 3 | 12, 15, 624 |
+| quest / works in game | 20 | 222, 225-227, 237, 244, 246-249, 252, 256, 258, 261, 263-266, 339, 459 |
+| quest / partial | 4 | 213, 250, 457, 460 |
+| quest / offline only | 2 | 251, 458 |
+| quest / stub | 12 | 228, 243, 245, 253, 257, 262, 267, 535, 539, 541, 543-544 |
+| raid / works in game | 6 | 12-13, 15-16, 620, 624 |
 | raid / partial | 2 | 160, 380 |
-| raid / offline only | 12 | 13-14, 16, 161, 381, 619-623, 625-626 |
+| raid / offline only | 9 | 14, 161, 381, 619, 621-623, 625-626 |
 | social / partial | 4 | 0-1, 39, 162 |
 | social / offline only | 16 | 2-7, 40, 383, 397-399, 550-554 |
-| story / works in game | 52 | 166, 168-170, 172-176, 178-180, 182-185, 187, 189-191, 193, 196, 198, 200, 202, 204, 207-212, 214-216, 218, 220, 223, 235, 240-241, 254, 259-260, 270, 273, 275, 277, 387, 593, 599-600 |
-| story / partial | 7 | 164, 268, 389, 391, 393, 395, 606 |
-| story / offline only | 94 | 171, 177, 181, 188, 192, 194, 197, 199, 201, 203, 205, 217, 219, 221, 224, 236, 238-239, 242, 255, 269, 271-272, 274, 276, 278-279, 388, 390, 392, 394, 396, 520-534, 536-538, 540, 542, 545-549, 578-592, 594-598, 601-605, 607-618 |
+| story / works in game | 58 | 166, 168-170, 172-176, 178-180, 182-185, 187, 189-191, 193, 196, 198, 200, 202, 204, 207-212, 214-216, 218, 220, 223, 235, 238-241, 254, 259-260, 268, 270, 273-275, 277, 387, 389, 391, 593, 599-600 |
+| story / partial | 4 | 164, 393, 395, 606 |
+| story / offline only | 91 | 171, 177, 181, 188, 192, 194, 197, 199, 201, 203, 205, 217, 219, 221, 224, 236, 242, 255, 269, 271-272, 276, 278-279, 388, 390, 392, 394, 396, 520-534, 536-538, 540, 542, 545-549, 578-592, 594-598, 601-605, 607-618 |
 | story / stub | 5 | 573-577 |
-| strike / works in game | 8 | 302-303, 305-307, 309-310, 473 |
-| strike / partial | 21 | 21, 72, 74, 78-86, 90-92, 288, 291, 294, 297, 555, 561 |
-| strike / offline only | 180 | 17-20, 22-26, 41-70, 73, 75-77, 87-89, 289-290, 292-293, 295-296, 300, 304, 308, 340-341, 426-456, 462-472, 474-482, 484-504, 506-519, 556-560, 562-569, 628-651 |
+| strike / works in game | 11 | 294, 302-307, 309-310, 473, 476 |
+| strike / partial | 20 | 21, 72, 74, 78-86, 90-92, 288, 291, 297, 555, 561 |
+| strike / offline only | 178 | 17-20, 22-26, 41-70, 73, 75-77, 87-89, 289-290, 292-293, 295-296, 300, 308, 340-341, 426-456, 462-472, 474-475, 477-482, 484-504, 506-519, 556-560, 562-569, 628-651 |
 | strike / stub | 6 | 71, 425, 461, 483, 505, 627 |
 | strike-playlist / works in game | 2 | 314, 318 |
 | strike-playlist / offline only | 31 | 280-287, 298-299, 301, 311-313, 315-317, 319-331, 342 |
 
-Activity counts: works in game 78, partial 48, offline only 393, stub 134, missing 0. Total 653.
+Activity counts: works in game 102, partial 42, offline only 382, stub 127, missing 0. Total 653.
 
 
 ## Summary counts

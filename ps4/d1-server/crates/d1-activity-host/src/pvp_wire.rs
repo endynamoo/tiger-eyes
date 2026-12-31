@@ -414,6 +414,17 @@ impl CrucibleConn {
         data.playlist(playlist_hash).and_then(|p| data.rules(p, launched)).is_some_and(|m| m.rounds.is_some_and(|r| !r.respawn))
     }
 
+    pub fn automatic_seats(&self, leader: bool) -> Option<(usize, d1_status::PvpFill)> {
+        let registry = self.config.registry.lock().ok()?;
+        let game = registry.get(self.host?)?;
+        let seats = game.automatic_seats()?;
+        let count = game.members().filter(|m| m.present && m.character.identity.starts_with(crate::pvp_driver::BOT)).count();
+        Some((seats, d1_status::PvpFill {
+            mode: game.mode().id.clone(), leader, round_id: game.serial(),
+            count: if seats == 0 { 0 } else { count.min(11) as u8 },
+        }))
+    }
+
     /// Whether `playlist_hash` plays a free-for-all mode.
     pub fn launched_is_ffa(&self, playlist_hash: u32) -> bool {
         let Ok(r) = self.config.registry.lock() else { return false };
@@ -539,9 +550,9 @@ impl CrucibleConn {
                     match killer {
                         Some(killer) => {
                             tracing::info!("crucible: {me:#x} was killed by {killer:#x}");
-                            r.death(host, me, killer, ms);
+                            r.death(host, me, killer, &crate::state::kill_facts(struct_image), ms);
                         }
-                        None => r.report(host, me, &names, ms),
+                        None => r.report(host, me, &names, &crate::state::kill_facts(struct_image), ms),
                     }
                 }
             }
@@ -1184,7 +1195,7 @@ impl CrucibleConn {
         let names: Vec<u32> = incidents.iter().filter_map(|t| self.config.catalog.name_hash(*t)).collect();
         let ms = self.config.ms(now);
         if let Ok(mut r) = self.config.registry.lock() {
-            r.report(host, character, &names, ms);
+            r.report(host, character, &names, &[], ms);
         }
         tracing::info!("crucible: bot {character:#x} reports {incidents:?}");
     }
