@@ -9,6 +9,8 @@
 # line with 0 recordings follows: it is ours, at the end of that part of the mission. Whichever of the two comes first stops the piece.
 # A piece that starts with the mission's last objective or with the results needs none: it plays over the results and ends with the activity.
 # A strike nobody recorded has 0 recordings on every line: a note above its lines says which recorded one they follow.
+# A row of several remarks has no length either, but the game says one of them (inferred, see tools/voice-lines.mjs). Its stop with 0
+# recordings is ours too: on the event of its start, one second after the longest remark could end.
 world	bundle	row	op	event	event_row	delay	recordings	left_out
 ?	13dfffbf	13dfffbf/5/65	start	order	bridge_phase03.om_relic_container	0.0	1	row not named by the export
 ?	13dfffbf	13dfffbf/5/65	stop	order	bridge_phase03.om_relic_container	0.3	1	row not named by the export
@@ -2515,10 +2517,12 @@ quest_sightline	dc9b54a6	taken_invasion_party[3].taken_invasion_spawn[3]._sequen
 quest_sightline	dc9b54a6	taken_invasion_party[3].taken_invasion_spawn[3]._sequence	stop	after	taken_invasion_party[0].taken_invasion_spawn[3]._sequence	0.0	2	the area's Taken invasion, which no script of ours runs
 raid_epiphany	f8df2296	seq_roar	start	placed	sq_glyph_guardian[0]	0.0	1	our scripts name it: left to them
 raid_epiphany	f8df2296	seq_roar	stop	placed	sq_wave_trash[7]	0.9	1	our scripts name it: left to them
-strike_kingpin	0234f6c3	mix_kng_030_010_30	start	report	d_reactor_door	0.3	1	loops, and no stop of it that is sure to come can be ordered
-strike_kingpin	0234f6c3	mix_kng_030_040_60	start	objective_done	goto_reactor_phase.pf_obj_goto_reactor._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-strike_kingpin	0234f6c3	mix_kng_030_080_100	start	objective_done	boss_reactor_phase.pf_kill_boss._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-strike_kingpin	0234f6c3	mns_kng_020_010_seq	start	report	d_door_lock[3]	0.0	1	loops, and no stop of it that is sure to come can be ordered
+strike_kingpin	0234f6c3	mix_kng_030_010_30	start	report	d_reactor_door	0.3	1	a report our scripts do not wait for
+strike_kingpin	0234f6c3	mix_kng_030_040_60	start	objective_done	goto_reactor_phase.pf_obj_goto_reactor._player_objective	0.0	1	-
+strike_kingpin	0234f6c3	mix_kng_030_040_60	stop	objective_done	goto_reactor_phase.pf_obj_goto_reactor._player_objective	26.7	0	-
+strike_kingpin	0234f6c3	mix_kng_030_080_100	start	objective_done	boss_reactor_phase.pf_kill_boss._player_objective	0.0	1	-
+strike_kingpin	0234f6c3	mix_kng_030_080_100	stop	objective_done	boss_reactor_phase.pf_kill_boss._player_objective	26.2	0	-
+strike_kingpin	0234f6c3	mns_kng_020_010_seq	start	report	d_door_lock[3]	0.0	1	a report our scripts do not wait for
 strike_kingpin	0234f6c3	mns_kng_030_070_seq	start	objective_done	outer_reactor_phase.pf_obj_goto_boss._player_objective	0.0	1	-
 strike_kingpin	41a5545b	seq_wave_announce	start	placed	sq_kingpin_boss__knight	0.2	1	plays for different reasons (a pool)
 # strike_kingpin's score: Blighted Chalice. blights_spawn, boss_battle_begins and boss_defeated follow the last phase's two objectives (inferred). Left out: door_opens (no door of ours is sure to be the one) and one whose name is not found.
@@ -2541,13 +2545,14 @@ strike_oath	128a5b29	oath_music	mask:2935	objective_done	phase_boss.pobj_killbos
 strike_overlord	d1edbe7a	seq_hss_ovr_010_20	start	objective_done	overlord_hold_goto_phase.pf_enter_hold._player_objective	12.8	1	a nudge after a long wait
 strike_overlord	d1edbe7a	seq_hss_ovr_020_40	start	report	wall_door_device	0.0	1	a report our scripts do not wait for
 strike_overlord	d1edbe7a	seq_hss_ovr_020_50	start	report	hanger1_door_device	6.5	1	nothing recorded within 3 s before it
-strike_overlord	d1edbe7a	seq_hss_ovr_020_60	start	report	deck_door_device	1.3	1	loops, and no stop of it that is sure to come can be ordered
+strike_overlord	d1edbe7a	seq_hss_ovr_020_60	start	report	deck_door_device	1.3	1	a report our scripts do not wait for
 strike_overlord	d1edbe7a	seq_hss_ovr_020_65	start	placed	sq_anchor	0.0	1	-
 strike_overlord	d1edbe7a	seq_hss_ovr_020_70	start	order	crux_door_device	0.0	1	-
 strike_overlord	d1edbe7a	seq_hss_ovr_030_10	start	objective_done	overlord_crux_boss_phase.pf_disable_turrets._player_objective	8.4	1	nothing recorded within 3 s before it
 strike_overlord	d1edbe7a	seq_hss_ovr_040_10	start	after	seq_hss_ovr_030_10	9.7	1	nothing recorded within 3 s before it
 strike_overlord	d1edbe7a	seq_hss_ovr_040_20	start	report	arena1_door_device	2.8	1	a report our scripts do not wait for
-strike_overlord	d1edbe7a	seq_hss_ovr_040_30	start	objective_done	overlord_crux_boss_phase.pf_kill_bosses._player_objective	0.3	1	loops, and no stop of it that is sure to come can be ordered
+strike_overlord	d1edbe7a	seq_hss_ovr_040_30	start	objective_done	overlord_crux_boss_phase.pf_kill_bosses._player_objective	0.3	1	-
+strike_overlord	d1edbe7a	seq_hss_ovr_040_30	stop	objective_done	overlord_crux_boss_phase.pf_kill_bosses._player_objective	16.4	0	-
 strike_overlord	d1edbe7a	seq_hss_ovr_wave_spawn_cabal	start	report	o_device_control_1	0.0	1	plays for different reasons (a pool)
 strike_overlord	d1edbe7a	seq_hss_ovr_wave_spawn_cabal	stop	report	ho_slippery	2.1	1	plays for different reasons (a pool)
 # strike_oyster has no recording. It is the later version of strike_vampire, with the same music rows, the same objectives and the same boss fight: its music
@@ -2573,7 +2578,8 @@ strike_pandora	822c64ec	seq_hss_pan_020_40	start	report	pandora_tower_arena_door
 strike_pandora	822c64ec	seq_hss_pan_030_10	start	report	cell_left_door_device	0.4	1	a report our scripts do not wait for
 strike_pandora	822c64ec	seq_hss_pan_030_20	start	placed	sq_bridge01	0.0	1	loops, and no stop of it that is sure to come can be ordered
 strike_pandora	822c64ec	seq_hss_pan_040_10	start	objective_done	pandora_cell_intro_phase.pf_generic_cell_intro._player_objective	0.0	1	-
-strike_pandora	822c64ec	seq_hss_pan_040_20	start	objective_done	pandora_cell_boss_phase.pf_generic_kill_watcher._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+strike_pandora	822c64ec	seq_hss_pan_040_20	start	objective_done	pandora_cell_boss_phase.pf_generic_kill_watcher._player_objective	0.0	1	-
+strike_pandora	822c64ec	seq_hss_pan_040_20	stop	objective_done	pandora_cell_boss_phase.pf_generic_kill_watcher._player_objective	3.4	0	-
 strike_pandora	822c64ec	seq_hss_pan_040_25	start	order	ms_pandora	0.0	1	the event's row is not in our scripts
 strike_pandora	822c64ec	seq_hss_pan_040_30	start	order	ms_pandora	6.0	1	nothing recorded within 3 s before it
 strike_pandora	c6b5b997	seq_wave_announce	start	after	seq_wave_announce	0.6	1	plays for different reasons (a pool)
