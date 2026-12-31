@@ -52,6 +52,14 @@ const MISSIONS = [
       ],
     },
   },
+  {
+    world: "mission_pitbull", voice: "bundle_3c1908b9", count: 12, slow: 80,
+    walk: {
+      pitbull_penthouse_goto_phase: [[0, 40], [55, "af720cf5:pitbull_penthouse_goto_phase.dialog_030_010_start_trigger"]],
+      pitbull_penthouse_interact_phase: [[0, 136]],
+      pitbull_atrium_open_door_phase: [[25, 0]],
+    },
+  },
 ];
 
 const read = (file) => readFileSync(file, "utf8").replace(/\r/g, "");

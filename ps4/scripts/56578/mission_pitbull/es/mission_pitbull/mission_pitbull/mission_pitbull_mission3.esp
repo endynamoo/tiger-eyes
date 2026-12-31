@@ -15,12 +15,19 @@ mission_pitbull_objective_nav pitbull_atrium_open_door_objective
 mission_pitbull_goto_nav pitbull_atrium_drop_down_objective
 bool dropped = false
 encounter_handle bundle_e45dbdc3
+encounter_handle bundle_3c1908b9
 
 script init(): pass
 
 script complete(): pass
 
+script sc_moments():
+    sleep_until(bundle_e45dbdc3.surprise_squad.area_entered())
+    bundle_3c1908b9.reach(6)
+
 script main():
+    bundle_3c1908b9.reach(5)
+    sc_moments.wake()
     pitbull_atrium_open_door_objective.announce()
     bundle_e45dbdc3.begin_door()
     bundle_e45dbdc3.arm_console()
@@ -30,4 +37,5 @@ script main():
     dropped = pitbull_atrium_drop_down_objective.reached()  # announce() arms the trigger again
     pitbull_atrium_drop_down_objective.announce()
     sleep_until(dropped or pitbull_atrium_drop_down_objective.reached())
+    bundle_3c1908b9.reach(7)
     pitbull_atrium_drop_down_objective.finish()

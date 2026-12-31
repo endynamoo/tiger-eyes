@@ -355,10 +355,17 @@ const COMPLETE = {
   spec: "pitbull.mjs",
   extraClass: "the placement class",
   encLayout: ENC("mission_pitbull", "three"),
+  voice: {
+    bundle: "bundle_3c1908b9",
+    rows: 23,
+    said: "12 of the 13 lines are said",
+    ours: "The bundle has a volume for most lines (`dialog_<number>_filter_volume`), which nothing reports; they agree with the places of our steps.",
+    left: "`msm_pit_040_011` (two remarks and no length: whether it ends by itself is not known)",
+  },
   provenance: `${NOCAP("each phase's name says where it is and what it asks (the penthouse: go there, interact; the atrium: open the door, get the data, defend it; then the end), the phase bundle's objectives carry the same names, and the mission's own bundles are served in one slice set each (the courtyard 40, the penthouse 136, the atrium 0)")}
 
 **The start slice is inferred:** slice set 40 (the courtyard, no region name found: \`0x1fe2db2a\`), because the first phase's objective walks to the penthouse and the courtyard bundle is the mission's only other bundle before it. **The phase bundle's name was not found** (the world's name is not its group id): the root names it by its group id, \`0xaf720cf5\`.`,
-  names: "The phase bundle's name was not found (its group id is `0xaf720cf5`; the root names it by id); no name was found for the three encounter bundles either, so each is a file named for its group id. The dialogue and music bundle (`0x3c1908b9`) and the other slice bundles are not written.",
+  names: "The phase bundle's name was not found (its group id is `0xaf720cf5`; the root names it by id); no name was found for the three encounter bundles either, so each is a file named for its group id. The other slice bundles are not written.",
   bundles: [
     ["(no name found)", "`0xaf720cf5`", "the phase rows (type 60), their objectives and objects (65 rows)"],
     ["`bundle_b3107af0`", "`0xb3107af0`", "slice 40: the courtyard's eight squads (40 rows)"],
@@ -381,7 +388,7 @@ const COMPLETE = {
   openValues: "- 10 s: what completes the interaction. 300 s: the longest wait for the scan of the archive. Open values, placeholders of ours.\n- 180 s (twice): how long the terminal's and the door console's use is waited on before the script goes on (ours).\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which phase and objective each squad belongs to, that the penthouse monitor is the first objective's end and that the waves are in steps are ours.\n",
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction and data objectives; the conditions of every trigger; the region names of two slice sets.",
   notWritten: [
-    "The dialogue and music sequences (`0x3c1908b9`), the objectives' own incoming and completion lines beyond waiting on them.",
+    "The music (`0x3c1908b9`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).",
     "The clear volumes and the nav points of the phases.",
     "The courtyard's dummy door and control-panel objects, the penthouse's door objects and fallback volumes, the atrium's elevator and engineering door devices (in the lab the shaft and the way to the archive stand open without them), screens and fallback volumes, and the bundles' objectives.",
     "The squad groups (the rows list no children).",
