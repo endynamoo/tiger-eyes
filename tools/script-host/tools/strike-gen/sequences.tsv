@@ -1063,7 +1063,7 @@ cosmo_portal_1	fe8501fa	seq_soulfx_g	start	slice	slice 000000a8	1.5	1	cued by en
 cosmo_portal_1	fe8501fa	seq_soulfx_g	stop	after	cue2	0.0	1	nothing here starts the piece
 cosmo_portal_1	fe8501fa	seq_soulfx_h	start	slice	slice 000000a8	1.5	1	cued by entering an area: our host has no question for a slice
 cosmo_portal_1	fe8501fa	seq_soulfx_h	stop	after	cue2	0.0	1	nothing here starts the piece
-cosmo_portal_2	63a7c9c8	ascent	start	objective_done	phase06.obj_r1_s2_strike2_phase05_m2._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+cosmo_portal_2	63a7c9c8	ascent	start	objective_done	phase06.obj_r1_s2_strike2_phase05_m2._player_objective	0.0	1	-
 cosmo_portal_2	63a7c9c8	md_010_20	start	objective_done	phase00.obj_r1_s2_strike2_phase00_m1._player_objective	1.3	1	-
 cosmo_portal_2	63a7c9c8	md_010_40	start	created	pf_strike_ghost01._object	23.8	1	a nudge after a long wait
 cosmo_portal_2	63a7c9c8	md_010_40	stop	fallen	sq_hive_trash04	0.3	1	ends by itself
@@ -1075,16 +1075,18 @@ cosmo_portal_2	63a7c9c8	md_020_100	start	objective_done	phase06.obj_r1_s2_strike
 cosmo_portal_2	63a7c9c8	md_020_20	start	monitor	amb_smpl_fallen_domec01._player_monitor	2.4	1	a report our scripts do not wait for
 cosmo_portal_2	63a7c9c8	md_020_40	start	report	pf_strike_ghost02._object	1.0	1	-
 cosmo_portal_2	63a7c9c8	md_020_70	start	report	o_dome_hive_gate01	21.9	1	a nudge after a long wait
-cosmo_portal_2	63a7c9c8	music_cue1	mask:1	with_start	music_cue1	0.0	1	its start is not written
-cosmo_portal_2	63a7c9c8	music_cue1	mask:3	report	o_fallen_blockinggrid01	0.2	1	nothing here starts the piece
-cosmo_portal_2	63a7c9c8	music_cue1	start	objective_done	phase01.obj_r1_s2_strike2_phase01_m1._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-cosmo_portal_2	63a7c9c8	music_cue1	stop	fallen	sq_objective_major00	1.5	1	nothing here starts the piece
-cosmo_portal_2	63a7c9c8	music_cue2	mask:1	with_start	music_cue2	0.0	1	its start is not written
+cosmo_portal_2	63a7c9c8	music_cue1	mask:1	with_start	music_cue1	0.0	1	-
+cosmo_portal_2	63a7c9c8	music_cue1	mask:3	report	o_fallen_blockinggrid01	0.2	1	our grid falls before the piece starts
+cosmo_portal_2	63a7c9c8	music_cue1	start	objective_done	phase01.obj_r1_s2_strike2_phase01_m1._player_objective	0.0	1	-
+cosmo_portal_2	63a7c9c8	music_cue1	stop	fallen	sq_objective_major00	1.5	1	-
+cosmo_portal_2	63a7c9c8	music_cue1	stop	objective_done	phase02.obj_r1_s2_strike2_phase02_m1._player_objective	0.0	0	-
+cosmo_portal_2	63a7c9c8	music_cue2	mask:1	with_start	music_cue2	0.0	1	-
 cosmo_portal_2	63a7c9c8	music_cue2	mask:15	fallen	sq_bossbattle_boomer6	28.0	1	nothing recorded within 3 s before it
 cosmo_portal_2	63a7c9c8	music_cue2	mask:3	report	o_dome_hive_gate01	19.8	1	nothing recorded within 3 s before it
-cosmo_portal_2	63a7c9c8	music_cue2	mask:7	objective_done	phase06.obj_r1_s2_strike2_phase05_m2._player_objective	1.8	1	nothing here starts the piece
-cosmo_portal_2	63a7c9c8	music_cue2	start	objective_done	phase05.obj_r1_s2_strike2_phase05_m1._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+cosmo_portal_2	63a7c9c8	music_cue2	mask:7	objective_done	phase06.obj_r1_s2_strike2_phase05_m2._player_objective	1.8	1	recorded at the end of the last objective, where `ascent` starts: which moment is meant is not known
+cosmo_portal_2	63a7c9c8	music_cue2	start	objective_done	phase05.obj_r1_s2_strike2_phase05_m1._player_objective	0.0	1	-
 cosmo_portal_2	63a7c9c8	music_cue2	stop	fallen	sq_bossbattle_boomer6	54.4	1	nothing recorded within 3 s before it
+cosmo_portal_2	63a7c9c8	music_cue2	stop	objective_done	phase06.obj_r1_s2_strike2_phase05_m2._player_objective	0.0	0	-
 cosmo_portal_2	63a7c9c8	music_cue3	mask:1	with_start	music_cue3	0.0	1	nothing recorded within 3 s before it
 cosmo_portal_2	63a7c9c8	music_cue3	mask:15	fallen	sq_hive_trash04	0.6	1	nothing here starts the piece
 cosmo_portal_2	63a7c9c8	music_cue3	mask:3	after	md_010_40	3.6	1	nothing recorded within 3 s before it
