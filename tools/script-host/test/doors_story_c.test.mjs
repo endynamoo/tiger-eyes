@@ -25,8 +25,8 @@ const DOORS = {
     phase_topknot_goto_tower: ["entrance_lure_device=1"],
     phase_topknot_assault_tower: ["encounter_lure_device=1", "tower_arena_door_device=1"],
     phase_topknot_henchmen_tower: ["tower_arena_door_device=1", "tower_gateway.gateway_device=0", "tower_gateway.gateway_device=1", "tower_gateway.gateway_device=0", "tower_gateway.gateway_device=1"],
-    phase_topknot_goto_shroud: ["tower_gateway.gateway_device=0", "orb_outter_door_device=1"],
-    phase_topknot_goto_orb: ["orb_flame_door_device=0.1", "orb_inner_door_device=1", "orb_outter_door_device=1"],
+    phase_topknot_goto_shroud: ["tower_gateway.gateway_device=0"],
+    phase_topknot_goto_orb: ["orb_flame_door_device=0.1", "orb_outter_door_device=1", "orb_inner_door_device=1"],
     phase_topknot_deadking_opening_orb: ["orb_inner_door_device=1"],
   },
   mission_toaster: {
