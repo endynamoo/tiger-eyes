@@ -553,6 +553,7 @@ fn apply(st: &mut State, vendor: u8, sale_index: u16) -> anyhow::Result<(String,
             let mut item = st.template.clone();
             item[0..8].copy_from_slice(&soid.to_le_bytes());
             item[0x24..0x26].copy_from_slice(&sale.item.to_le_bytes());
+            crate::investment::trials::blank(sale.item, &mut item);
             sidecar = Some((soid, encode(&st.oracle, "0x80801732", &item, "item")?.0));
         }
         profile[e..e + 2].copy_from_slice(&sale.item.to_le_bytes());
@@ -860,7 +861,7 @@ pub fn on_buy(req: Vec<u8>) {
         return;
     }
     spawn_as_player(move || {
-        let _own = between_ops();
+        let own = between_ops();
         let mut guard = match state().lock() {
             Ok(g) => g,
             Err(_) => return,
@@ -894,12 +895,18 @@ pub fn on_buy(req: Vec<u8>) {
             publish(st, sidecar, &format!("purchase: {what}"), None)?;
             Ok(format!("{what}; {note}"))
         })();
-        if result.is_ok() {
+        let bought = result.is_ok();
+        if bought {
             hand_out_mission_items(crate::players::current());
         }
         match result {
             Ok(what) => tracing::warn!("      ⭐⭐ VENDOR PURCHASE APPLIED: {what}; pushes written"),
             Err(e) => tracing::warn!("      ⛔ vendor purchase NOT applied: {e}"),
+        }
+        drop(guard);
+        drop(own);
+        if bought {
+            crate::investment::starter_quest::on_bought();
         }
     });
 }
@@ -1256,7 +1263,7 @@ pub fn on_item_action(req: Vec<u8>) {
         return;
     }
     spawn_as_player(move || {
-        let _own = between_ops();
+        let own = between_ops();
         let Ok(mut guard) = state().lock() else { return };
         let Some(st) = guard.as_mut() else { return };
         if let Err(e) = sync_from_store(st) {
@@ -1270,7 +1277,13 @@ pub fn on_item_action(req: Vec<u8>) {
         })();
         match result {
             Ok(what) => tracing::warn!("      ⭐⭐ DISMANTLE APPLIED: {what}; pushes written"),
-            Err(e) => tracing::warn!("      ⛔ dismantle NOT applied: {e}"),
+            Err(e) => return tracing::warn!("      ⛔ dismantle NOT applied: {e}"),
+        }
+        drop(guard);
+        drop(own);
+        let module = decode_item_action(&req).ok().and_then(|(_, _, content, _)| crate::investment::sleeper::on_dismantled(content));
+        if let Some(what) = module {
+            tracing::warn!("      ⭐ {what}");
         }
     });
 }
@@ -1428,6 +1441,7 @@ pub(crate) fn item_sidecar_lit(template: &[u8], soid: u64, content: u16, light: 
     anyhow::ensure!(item.len() >= 0x26, "the item template is {} bytes", item.len());
     item[0..8].copy_from_slice(&soid.to_le_bytes());
     item[0x24..0x26].copy_from_slice(&content.to_le_bytes());
+    crate::investment::trials::blank(content, &mut item);
     if drop_light {
         if let Some(level) = crate::content::level_for_drop_light(light) {
             item[0x18..0x1C].copy_from_slice(&level.to_le_bytes());
@@ -1931,6 +1945,11 @@ pub(crate) fn give_mission_items_now() -> anyhow::Result<bool> {
     })
 }
 
+/// Whether the current player's record has `activity` completed.
+fn completed(activity: u16) -> bool {
+    crate::player_store::view(|s| s.chr().completions.contains_key(&activity)).unwrap_or(false)
+}
+
 /// Give what is due from `st`, and publish it with its marks. A push carries one item element: whether another item with one
 /// waits for the next.
 fn give_mission_items(st: &mut State) -> anyhow::Result<bool> {
@@ -1939,7 +1958,7 @@ fn give_mission_items(st: &mut State) -> anyhow::Result<bool> {
     // Read again under the lock: another run may have given them meanwhile.
     let due = mission_items_due();
     let before = Snapshot::of(st);
-    let (mut marked, mut new, mut element, mut waits) = (Vec::new(), 0, None, false);
+    let (mut marked, mut new, mut element, mut waits, mut worn) = (Vec::new(), 0, None, false, None);
     for token in due {
         if let Some((content, class)) = crate::content::item_index(token).and_then(|c| Some((c, crate::player_store::subclass_class(c)?))) {
             if crate::player_store::guardian_class(Some(&st.profile)) != Some(class) {
@@ -1952,6 +1971,11 @@ fn give_mission_items(st: &mut State) -> anyhow::Result<bool> {
                 Ok(added) => {
                     marked.push(token);
                     new += usize::from(added.is_some());
+                    // Its mission is still on: the last fight is played with it. One owed from before stays in the bag.
+                    if let Some(i) = added.as_ref().map(|a| a.0).filter(|_| !crate::rewards::mission_items::midway_due(completed, &[]).contains(&token)) {
+                        apply_equip(&mut st.profile, i)?;
+                        worn = Some(i);
+                    }
                     element = added.or(element);
                 }
                 Err(e) => tracing::warn!("      subclass {token} waits: {e:#}"),
@@ -1995,6 +2019,9 @@ fn give_mission_items(st: &mut State) -> anyhow::Result<bool> {
             return Err(e);
         }
         tracing::warn!("      ⭐⭐ mission items given: {new} ({marked:?})");
+        if let Some(item) = worn.and_then(|i| worn_entry(&st.profile, i)) {
+            follow(vec![item]);
+        }
     } else {
         let store = crate::player_store::current_store().ok_or_else(|| anyhow::anyhow!("the player store went away"))?;
         let mut s = store.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
