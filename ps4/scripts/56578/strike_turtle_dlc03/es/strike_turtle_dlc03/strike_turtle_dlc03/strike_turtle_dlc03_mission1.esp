@@ -22,6 +22,7 @@ trigger_volume tv_spawn_gate_guards
 player_trigger pt_spawn_gate_guards bind(tv_spawn_gate_guards)
 trigger_volume tv_objective_door
 player_trigger pt_objective_door bind(tv_objective_door)
+encounter_handle bundle_8fe8b05f  # recorded sequences
 
 script init(): pass
 
@@ -47,3 +48,10 @@ script main():
     sleep_until_timeout(enc_turtle_uppercitadel_dlc03.console_used() or enc_turtle_lowercitadel_dlc03.passed(), 180)  # stand-in, ours: at most this long when no prompt shows
     enc_turtle_uppercitadel_dlc03.disarm_console()
     pf_i_door.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_tv_uppercitadel_entrance.seq_is_up())
+    bundle_8fe8b05f.cue_intro.cue_start()
+# end of recorded sequences

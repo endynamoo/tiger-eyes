@@ -2400,6 +2400,10 @@ strike_tracker	ebdaafc6	pf_intro_skiff[5].seq_dropship_skiff	start	fallen	sq_vex
 strike_tracker	ebdaafc6	pf_intro_skiff[5].seq_dropship_skiff	stop	after	pf_intro_skiff[2].seq_dropship_skiff	0.0	2	plays for different reasons (a pool)
 strike_tracker	ebdaafc6	pf_intro_skiff[6].seq_dropship_skiff	start	fallen	sq_vex_hill[0]	9.3	2	nothing recorded within 3 s before it
 strike_tracker	ebdaafc6	pf_intro_skiff[6].seq_dropship_skiff	stop	after	pf_intro_skiff[4].seq_dropship_skiff	0.0	2	plays for different reasons (a pool)
+# strike_turtle_dlc03 has no recording, and these are the only two pieces its content has. Inferred: both have the names of moon_portal_2's, the strike that
+# begins with the same objective, and start at the moments of its recording.
+strike_turtle_dlc03	8fe8b05f	cue_intro	start	objective_up	phase00.pf_tv_uppercitadel_entrance._player_objective	0.0	0	-
+strike_turtle_dlc03	8fe8b05f	seq_music_ascent	start	lifetime6	lifetime	0.0	0	-
 strike_vampire	9f24395b	seq_boss_taunt	start	fallen	sq_eye_snipers	0.4	1	loops, and no stop of it that is sure to come can be ordered
 strike_vampire	b4046ff3	seq_boss_taunt	start	order	o_teleporter_illum	1.0	1	loops, and no stop of it that is sure to come can be ordered
 strike_vampire	c33d6bb8	mns02_100_100	start	fallen	sq_exit_dregs	28.0	1	a nudge after a long wait

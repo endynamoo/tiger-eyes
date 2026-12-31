@@ -77,7 +77,7 @@ describe("recorded sequences in the scripts", () => {
   });
 
   // strikes no recording exists of, and the recorded one each takes its music's moments from
-  const LIKE = { strike_oyster: "strike_vampire", strike_starfish: "cosmo_portal_1" };
+  const LIKE = { strike_oyster: "strike_vampire", strike_starfish: "cosmo_portal_1", strike_turtle_dlc03: "moon_portal_2" };
 
   it("a strike with no recording has its music at the moments of the strike it is like", () => {
     const moment = (l) => [l.row, l.op, l.event, l.event_row.replace(/^[0-9a-f]{8}:/, "")].join(" ");
@@ -499,7 +499,7 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
     });
   }
 
-  for (const [world, intro] of [["strike_starfish", "music_intro01"]]) {
+  for (const [world, intro] of [["strike_starfish", "music_intro01"], ["strike_turtle_dlc03", "cue_intro"]]) {
     it(`replay: ${world} begins with its opening piece, and its end piece waits for the results`, async () => {
       const { seen, plays, completeAt } = await replay(world, { seconds: 900 });
       assert.ok(completeAt, "the strike completes");
