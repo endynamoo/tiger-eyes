@@ -53,10 +53,12 @@ number nothing gives us.
 | The Foundry's rules: four deliveries fill a foundry, the first one brings Vosik down, three full ones make the charges, a 40 s window without his shield, he leaves after the third window (or after six fillings) | Project Golden Age's notes on the encounter: their lab runs and the public guides, no recording of the original |
 | Three rounds of add waves in the Den (five of the fifteen monitors each) and the `_p2` squads at half health | ours from the counts and names; the half is community, unverified |
 | The first stage of the war rig stepped through the seven progress triggers | ours: the trigger order is the rows' index order |
-| Aksis: three rounds, one pillar after each, the fourth pillar at about five percent health | ours; the 5 percent is community, uncited |
+| Aksis: three rounds, one pillar after each, the fourth pillar at about five percent health; any pillar not used before counts | ours; the 5 percent is community, uncited |
+| The raid's lines in the feed ("Vosik retreats", "SIVA density critical") | the texts are the build's; which moment each belongs to is Project Golden Age's catalogue |
+| The war rig drives (`d_war_rig` to 1 as the first stage starts) | Project Golden Age's reading of the row; not seen yet |
 | Safe-house force fields stand until the monitors light | inferred from the names |
-| Hard wipe armed in the boss phases (foundry, nest boss, horizon, guard boss) | ours: retail's flag is unknown |
-| `end_game(30)` | restored: follows the #506 scripts' usage, unverified |
+| Hard wipe armed in nest boss, horizon, guard and guard boss, not in the Foundry | row: the phases' own flags (`darkness-zones.tsv`) |
+| `end_game(300)` | open value: the time to stay that the other raids give |
 | the 15 s limit on each objective line (`raid_promise_objective.esu`) | open value: a placeholder of ours |
 
 ## Phase to encounter mapping
@@ -105,8 +107,7 @@ all of it assist waits (a player would be the real wait).
 - What the war rig's repair and record timers (`at_war_rig_repair_time`, `at_record_time`), the
   carry-object monitors do: no length or rule in the rows, and the object
   monitors have no script type here.
-- In the Foundry: which foundry a delivery was made at (its monitors need a filter by effect, which the scripts lack; the
-  foundries fill one after the other), the Voltage Eaters' drain, and the kill of a carrier whose time runs out.
+- In the Foundry: the Voltage Eaters' drain, and the kill of a carrier whose time runs out.
 - The war rig's seven progress triggers are declared without their volumes (the rows pair them by
   index; an array member cannot be bound), as are the Server Farm's four puzzle monitors.
 - The Guard bundle's slice set 72 name and where the party actually is during the Guard phases: both

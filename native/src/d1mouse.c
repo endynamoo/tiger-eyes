@@ -59,6 +59,7 @@
 
 #include "d1.h"
 #include "d1abilities.h"
+#include "d1camera.h"
 #include "d1sprint.h"
 #include "d1travel.h"
 #include "settings.h"
@@ -135,6 +136,7 @@ static atomic_int g_cui_ui_mode;          // D1MouseUiMode published on Game:Mai
 static atomic_int g_active_input_dev;     // explicit active input device (D1InputDevice)
 static atomic_int g_on_controller_layout; // 1 while Settings -> Button Layout screen is active
 static atomic_int g_vehicle_ctx;          // build 56578 0x746830 context mask (bx: 0x02..0x20 seated vehicle, 0x80 sword/relic)
+static atomic_int g_hammer;               // the sword context is a Sunbreaker's hammer: it is thrown with Fire (R2), not Light attack (R1)
 static _Atomic u64 g_vehicle_ctx_ms;      // timestamp of last 0x746A81 observation
 static u64 g_last_look_ms;    // last time player 0's look pass ran outside menus
 static int g_installed;
@@ -223,7 +225,7 @@ int d1_mouse_in_vehicle(void) {
 
 int d1_mouse_in_sword(void) {
     int ctx = d1_mouse_vehicle_ctx();
-    return (ctx & D1_VEH_CTX_MASK) == 0 && (ctx & D1_SWORD_CTX_MASK) != 0;
+    return (ctx & D1_VEH_CTX_MASK) == 0 && (ctx & D1_SWORD_CTX_MASK) != 0 && !atomic_load_explicit(&g_hammer, memory_order_relaxed);
 }
 
 static int kbm_active(void) {
@@ -1236,6 +1238,7 @@ static void on_cui_update(u64* r, float* x) {
     if (mode == D1_UI_MODE_MODAL || mode == D1_UI_MODE_PROMPT)
         clear_motion();
     d1_abilities_frame(mgr);
+    d1_camera_frame(mgr);
     d1_sprint_frame();
     d1_travel_frame();
 }
@@ -1425,6 +1428,16 @@ static void on_kbm_gameplay_update(u64* r, float* x) {
     }
 }
 
+// A Super's own weapon is the fourth of the Guardian's weapon holder (0 to 2: primary, special, heavy, so a sword is the third):
+// 12 bytes each from +0x1F4, the handle and then 1 while it is in hand. The hook's function has the holder's data at [rbp-0x148].
+static int super_weapon_in_hand(u64 rbp) {
+    u64 data = 0;
+    u32 slot[2] = {0xFFFFFFFFu, 0};
+    if (rbp) memcpy(&data, (const void*)(rbp - 0x148), 8);
+    if (data && d1_mem_valid(data + 0x218, sizeof slot)) memcpy(slot, (const void*)(data + 0x218), sizeof slot);
+    return slot[0] != 0xFFFFFFFFu && slot[1] == 1;
+}
+
 // 0x746A81: return value packer of 0x746830 (live gameplay action-binding table selector).
 // Captures the live 16-bit context mask (bx: 0x01 on-foot, 0x02..0x20 seated vehicle, 0x80 sword/relic)
 // so KBM vehicle/Sparrow and sword/relic controls follow Destiny 1's own live mode cleanly. Forces
@@ -1436,6 +1449,8 @@ static void on_gameplay_layout_flags(u64* r, float* x) {
     int ctx = (int)(r[12] & 0xFFFFu);
     int prev = atomic_exchange_explicit(&g_vehicle_ctx, ctx, memory_order_relaxed);
     atomic_store_explicit(&g_vehicle_ctx_ms, now_ms(), memory_order_relaxed);
+    int hammer = (ctx & D1_SWORD_CTX_MASK) && d1_abilities_sunbreaker() && super_weapon_in_hand(r[11]);
+    if (atomic_exchange_explicit(&g_hammer, hammer, memory_order_relaxed) != hammer && hammer) d1_log("[input] the hammer is out: Fire throws it");
     // Log transitions of gameplay control context (masking out 0x0040 social and 0x0100 UI bits).
     int prev_mode = prev & ~0x0140;
     int cur_mode = ctx & ~0x0140;
@@ -1749,8 +1764,7 @@ static void on_cameras(u64* r, float* x) {
     if (g_jne_nopped) *(float*)(EB + 0x18DCA70) = -1;
 }
 
-static void on_fov(u64* r, float* x) {
-    (void)x;
+static void on_fov_own(u64* r) {
     float custom = g_set.fov;
     float* slot = (float*)(EB + 0x18DCA70);
     u64 r13 = r[3], view;
@@ -1803,6 +1817,23 @@ static void on_fov(u64* r, float* x) {
     *slot = custom * ratio;
 }
 
+// 0x814BA0(view, ...) sets the frame's views up: view + 0x100 is 0 with the weapon in the player's hands, 2 behind its sights.
+static void on_view(u64* r, float* x) {
+    (void)x;
+    if (d1_camera_away()) *(u32*)(uintptr_t)(r[9] + 0x100) = 1;
+}
+
+static void on_fov(u64* r, float* x) {
+    (void)x;
+    float fov = 0;
+    on_fov_own(r);
+    d1_camera_apply(r[3], (u8*)(r + 16) + 128, &fov);  // the game's stack: trampoline.h
+    if (!(fov > 0)) return;
+    fov_jne(1);
+    *(float*)(EB + 0x18DCA70) = fov;
+    g_last_written = fov * 0.017453292f;  // so that the next frame doesn't take it for the game's
+}
+
 void d1_mouse_install(void) {
     static const u8 s_cui[11]     = {0x41, 0xC7, 0x87, 0xEC, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     static const u8 s_kbm_sv[7]   = {0x31, 0xDB, 0x88, 0xC1, 0x4C, 0x89, 0xE0};
@@ -1833,6 +1864,8 @@ void d1_mouse_install(void) {
                    memcmp((const void*)(EB + 0x98D150ull), s_set_vis, sizeof s_set_vis) == 0;
     g_cui_set_visible_fn = g_cui_vis_ok ? cui_set_visible_eboot : NULL;
     g_kbm_gp_ok = kg && gpl;
+    static const u8 s_view[13] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53};
+    d1_detour(0x814BA0, s_view, sizeof s_view, on_view);
     g_fov_ok = !memcmp((void*)(EB + 0x8F0308), k_jne, 2) && d1_detour(0x8E3290, s_cameras, 11, on_cameras) &&
                d1_detour(0x8F0300, s_fov, 8, on_fov);
 #ifdef __APPLE__

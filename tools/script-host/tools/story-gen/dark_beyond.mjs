@@ -87,8 +87,7 @@ sleep_until(pf_cine_109_mnr.done())`,
       instances: [[`${W}_interact`, "pf_placement_button_a"]],
       encs: [ACC],
       body: `${ACC}.begin_accel()
-sleep_until(${ACC}.objective_volume_reached())
-sleep(2)
+sleep(1.7)  # one recording: the card comes 1.7 s after the party is in
 pf_gen_obj_explore.announce()
 sleep_until(${ACC}.accelerator_entered())
 sleep(1)
@@ -443,7 +442,7 @@ def place_knight():
     arm_squad(sq_court_high_b)
     sq_court_high_b.set_task("0x5DC1A5B7")
     sq_court_high_b.place()
-    sq_court_high_b_major_spawn_performance.start_performance("0x567ACCC7")
+    sq_court_high_b_major_spawn_performance.start_performance("0x567ACCC7", "complete")
 
 # The fight behind the gate ends with the Knight: the tubes beyond stay empty in Project Golden Age's recording.
 def begin_court():

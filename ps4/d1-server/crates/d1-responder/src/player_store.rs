@@ -2950,6 +2950,53 @@ pub fn push_profile(what: &str) -> anyhow::Result<()> {
     write_push(&encoded)
 }
 
+/// Push the profile though nothing in it changed (what waits in it goes along): the client works its unlock flags out anew
+/// when it takes one. Waits for the push before it, so not on a connection's own thread.
+fn push_profile_anew(what: &str) -> anyhow::Result<()> {
+    let m = current_store().ok_or_else(|| anyhow::anyhow!("the store is off"))?;
+    let encoded = {
+        let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        match prepare_profile_push(&mut s, what)? {
+            Some(encoded) => Some(encoded),
+            None => s.chr().profile.clone(),
+        }
+    };
+    encoded.map_or(Ok(()), |e| write_push(&e))
+}
+
+/// The unlock object (`0x80801941`) each account was last served.
+static UNLOCKS_SERVED: Mutex<BTreeMap<u64, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// Whether `account` is served another unlock object than last time; the first is no change.
+fn unlocks_changed(served: &mut BTreeMap<u64, Vec<u8>>, account: u64, tail: &[u8]) -> bool {
+    served.insert(account, tail.to_vec()).is_some_and(|before| before != tail)
+}
+
+/// The current player was served the unlock object `tail`, at the sign-in (503) or on arrival in orbit (205, `later`). One that
+/// changed in between is followed by a profile push. Without one the game went on with the old flags: a flawless Passage's
+/// 3914 went out twice, and neither the Lighthouse nor the game's own word of it (its rule: nine wins and 3914) came up, in a
+/// native run (31 December 2026) where no push followed. By the client's code a family-4 push has it work them out anew
+/// (`ps4/design/grants-and-unlocks.md` 2.7).
+pub fn unlocks_served(tail: &[u8], later: bool) {
+    // Only where the weekends change them: elsewhere the push stays as it was.
+    if !crate::investment::trials::weekends_on() {
+        return;
+    }
+    let account = crate::players::current().unwrap_or_else(crate::players::primary).account;
+    let changed = UNLOCKS_SERVED.lock().is_ok_and(|mut s| unlocks_changed(&mut s, account, tail));
+    if !(changed && later) || profile_push_file().is_none() {
+        return;
+    }
+    crate::vendor::spawn_as_player(|| {
+        // The reply goes out first.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        match push_profile_anew("the unlock flags changed") {
+            Ok(()) => tracing::info!("      ⭐ the unlock flags changed since they were last served: the profile goes out again"),
+            Err(e) => tracing::warn!("      ⛔ the unlock flags changed, but the profile did not go out again ({e:#})"),
+        }
+    });
+}
+
 /// Created looks being saved and sent, in any connection of this process.
 static LOOKS_SENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -3644,6 +3691,19 @@ pub fn write_weapon_table(table: &mut [u8], stats: &[(u8, u32)]) {
     }
 }
 
+/// A weapon's table as the client makes its own: the definition's stats and what its active nodes add, by key, none at zero or
+/// below. Its Attack stays `attack`, which follows the item's level.
+fn with_node_stats(base: &[(u8, u32)], nodes: &std::collections::BTreeMap<u8, i32>, attack: Option<u32>) -> Vec<(u8, u32)> {
+    let mut all = nodes.clone();
+    for (key, value) in base {
+        *all.entry(*key).or_insert(0) += *value as i32;
+    }
+    if let Some(a) = attack {
+        all.insert(ATTACK_KEY, a as i32);
+    }
+    all.into_iter().filter(|(k, v)| *v > 0 || *k == ATTACK_KEY).map(|(k, v)| (k, v as u32)).collect()
+}
+
 /// The Attack stat's key, in the weapon tables and `stat-curves.json`.
 const ATTACK_KEY: u8 = 11;
 
@@ -4109,6 +4169,28 @@ fn try_follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::char
     let mut table_note = String::new();
     let mut rebuild_later = false;
     let mut fresh_perks = false;
+    // The definition's stats first: the rebuild below adds what the weapon's nodes change.
+    for &(_, content, index, ref element, ..) in &ready {
+        let Some(slot) = index.checked_sub(6).filter(|s| *s < 3) else { continue };
+        match weapon_stats(&oracle, &peer_obj, slot, content) {
+            Ok(mut stats) => {
+                if weapon_attack_enabled() {
+                    let attack = decoded(&oracle, "0x80801732", element).ok().and_then(|e| element_attack(&e));
+                    if let (Some(a), Some(row)) = (attack, stats.iter_mut().find(|(k, _)| *k == ATTACK_KEY)) {
+                        row.1 = a;
+                    }
+                }
+                let t = PEER_WEAPON_TABLES[slot];
+                let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+                if peer_obj.len() >= t + WEAPON_TABLE_BYTES && char_obj.len() >= t + shift + WEAPON_TABLE_BYTES {
+                    write_weapon_table(&mut peer_obj[t..t + WEAPON_TABLE_BYTES], &stats);
+                    write_weapon_table(&mut char_obj[t + shift..t + shift + WEAPON_TABLE_BYTES], &stats);
+                    table_note.push_str(&format!(", its stat table ({} stats)", stats.len()));
+                }
+            }
+            Err(e) => tracing::warn!("      ⛔ equip: weapon stat table not filled ({e:#}); the old one stays"),
+        }
+    }
     // Rebuild subclass ability rows (+0x40..+0x194), all 4 sandbox perk tables (+0x798..+0x838),
     // and derived armor stats (+0x838..+0x8B8) natively in Rust when opted in via `D1_LIVE_PERK_REBUILD=1`.
     if live_perk_rebuild_enabled() && ready.iter().any(|r| matches!(r.2, 0..=8 | 11 | 16) || (r.2 == VEHICLE_ENTRY && crate::custom_items::in_use())) {
@@ -4154,27 +4236,6 @@ fn try_follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::char
                 table_note = ", its abilities".into();
             }
             Err(e) => tracing::warn!("      ⛔ equip: subclass abilities not rebuilt ({e:#})"),
-        }
-    }
-    for &(_, content, index, ref element, ..) in &ready {
-        let Some(slot) = index.checked_sub(6).filter(|s| *s < 3) else { continue };
-        match weapon_stats(&oracle, &peer_obj, slot, content) {
-            Ok(mut stats) => {
-                if weapon_attack_enabled() {
-                    let attack = decoded(&oracle, "0x80801732", element).ok().and_then(|e| element_attack(&e));
-                    if let (Some(a), Some(row)) = (attack, stats.iter_mut().find(|(k, _)| *k == ATTACK_KEY)) {
-                        row.1 = a;
-                    }
-                }
-                let t = PEER_WEAPON_TABLES[slot];
-                let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
-                if peer_obj.len() >= t + WEAPON_TABLE_BYTES && char_obj.len() >= t + shift + WEAPON_TABLE_BYTES {
-                    write_weapon_table(&mut peer_obj[t..t + WEAPON_TABLE_BYTES], &stats);
-                    write_weapon_table(&mut char_obj[t + shift..t + shift + WEAPON_TABLE_BYTES], &stats);
-                    table_note.push_str(&format!(", its stat table ({} stats)", stats.len()));
-                }
-            }
-            Err(e) => tracing::warn!("      ⛔ equip: weapon stat table not filled ({e:#}); the old one stays"),
         }
     }
     notes.extend(customize(&mut peer_obj, &mut char_obj, fresh_perks));
@@ -4332,7 +4393,7 @@ fn apply_derived_perks(
     derived: &crate::perks::DerivedPerks,
     specs: &crate::perks::NativePerkSpecs,
     peer_obj: &mut [u8],
-    char_obj: Option<&mut [u8]>,
+    mut char_obj: Option<&mut [u8]>,
 ) -> anyhow::Result<usize> {
     use crate::perks::SlotInput;
     let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
@@ -4389,6 +4450,20 @@ fn apply_derived_perks(
                 put_table(&mut peer, offset, 16, &[]);
             }
             (SlotInput::Failed, _) => tracing::warn!("      ⛔ perks: the {name} weapon did not decode; its perk table stays as it was"),
+        }
+    }
+
+    // The game picks a held weapon's sight and barrel, and all its handling, by these tables (56578: 0x54f840), not from the item.
+    for (w, nodes) in derived.weapon_stats.iter().enumerate() {
+        let (at, entry) = (PEER_WEAPON_TABLES[w], PEER_EQUIPMENT_AT + 64 * (6 + w));
+        let (Some(nodes), Some(table)) = (nodes, peer.get(at..at + WEAPON_TABLE_BYTES)) else { continue };
+        let attack = table.chunks_exact(8).find(|r| r[0] == ATTACK_KEY).map(|r| u32::from_le_bytes([r[4], r[5], r[6], r[7]]));
+        let content = u16::from_le_bytes([peer[entry + 8], peer[entry + 9]]);
+        let Some(base) = fixture_weapon_stats(content).filter(|s| !s.is_empty()) else { continue };
+        let stats = with_node_stats(&base, nodes, attack);
+        write_weapon_table(&mut peer[at..at + WEAPON_TABLE_BYTES], &stats);
+        if let Some(table) = char_obj.as_deref_mut().and_then(|c| c.get_mut(at + shift..at + shift + WEAPON_TABLE_BYTES)) {
+            write_weapon_table(table, &stats);
         }
     }
 
@@ -5278,7 +5353,8 @@ pub fn unlock_flag_spec() -> Option<String> {
             Some(level) => with_subclass_flag(list, level),
             None => list,
         };
-        Some(crate::frontier::serve_flags(s, list))
+        let named = std::env::var("D1_UNLOCK_FLAGS").ok().and_then(|v| parse_unlock_flags(&v)).unwrap_or_default();
+        Some(crate::frontier::serve_flags(s, crate::investment::trials::with_weekend(list, &named)))
     };
     match view(served) {
         Some(list) => list.map(|l| l.iter().map(u16::to_string).collect::<Vec<_>>().join(",")).filter(|s| !s.is_empty()),
@@ -7467,6 +7543,13 @@ pub fn pickup_already_had() -> bool {
     created_fixtures().is_some() && view(|s| s.chr().completions.contains_key(&164)).unwrap_or(false)
 }
 
+/// An echo retry or a second visit must not replace an equipped primary.
+pub fn already_armed() -> bool {
+    view(|s| s.chr().profile_object.as_deref().is_some_and(|obj| {
+        crate::vendor::equipped_index(2).is_some_and(|slot| equipped_at(obj, slot) != 0)
+    })).unwrap_or(false)
+}
+
 /// The tutorial rifle's element at `D1_STARTER_ITEM_LEVEL`, for a Guardian below level 40: its grant
 /// file holds level 40 (#1432). Off, or an element the codec cannot read: as given.
 pub fn pickup_at_starter_level(wire: Vec<u8>) -> Vec<u8> {
@@ -7673,6 +7756,10 @@ pub enum Command {
     ClearActivity,
     /// The activity's completion subs back to 0 (`progression::uncomplete`).
     Uncomplete(u16),
+    /// `discovered SUB`: a gold chest the character opened, by its byte in the profile's field [11]; it stays away.
+    Discovered(u16),
+    /// A strike medal or an Orb of Light, by the activity host's name for it.
+    Medal(String),
     /// `uncompleted CHARACTER ACTIVITY_HASH`: the activity no longer completed on the character
     /// (its completion subs cleared, its completion record dropped); XP stays. The patrol launch
     /// uses it so the sign-in launches A Guardian Rises (served as the patrol) instead of orbit.
@@ -7722,6 +7809,7 @@ pub enum Command {
     /// `subclass CHARACTER ACTIVITY_HASH`: the quest mission is past the film that gives the class's third subclass
     /// ([`crate::rewards::mission_items`]).
     Subclass(crate::rewards::remote::GrantTarget, u32),
+    WrathCache(crate::rewards::remote::GrantTarget, u32),
     /// `start-over`: every character leaves the record and creation is offered again (`D1_CREATE_IF_NEW`).
     StartOver,
     /// D1 `talent SOID NODE`: choose a talent node (a weapon's sight, scope or perk; a subclass's
@@ -7784,15 +7872,20 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
         }
         Some("kill") => {
             let (of, f) = kill_facts(&f, line)?;
+            let mut playlist = 0;
             let (who, count) = match f {
                 [_, who] => (who, 1),
+                [_, who, p] if p.starts_with("in=0x") => {
+                    playlist = u32::from_str_radix(&p[5..], 16).map_err(|e| anyhow::anyhow!("{line:?}: {p}: {e}"))?;
+                    (who, 1)
+                }
                 [_, who, c] => {
                     let n = c.strip_prefix("count=").and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=100).contains(n));
                     (who, n.ok_or_else(|| anyhow::anyhow!("{line:?}: count is 1 to 100"))?)
                 }
-                _ => anyhow::bail!("{line:?}: kill takes CHARACTER [count=N] [of=N,N]"),
+                _ => anyhow::bail!("{line:?}: kill takes CHARACTER [count=N | in=PLAYLIST] [of=N,N]"),
             };
-            Command::Kill(crate::rewards::remote::parse_target(who).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?, vec![crate::investment::husk::Kills { count, of }])
+            Command::Kill(crate::rewards::remote::parse_target(who).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?, vec![crate::investment::husk::Kills { count, of, playlist }])
         }
         Some("drop") => {
             let (of, f) = kill_facts(&f, line)?;
@@ -7803,7 +7896,7 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
         }
         Some("grant") => Command::Grant(crate::rewards::remote::parse(&f[1..]).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?),
         Some("handoff") => Command::HandOff(crate::rewards::remote::parse_handoff(&f[1..]).map_err(|e| anyhow::anyhow!("{line:?}: {e:#}"))?),
-        Some(word @ ("completed" | "started" | "ended" | "uncompleted" | "recompleted" | "subclass")) => {
+        Some(word @ ("completed" | "started" | "ended" | "uncompleted" | "recompleted" | "subclass" | "wrath-cache")) => {
             let (who, hash, aside) = match (word, f.as_slice()) {
                 (_, [_, who, hash]) => (who, hash, false),
                 ("completed", [_, who, hash, "aside"]) => (who, hash, true),
@@ -7816,11 +7909,21 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
                 "completed" => Command::Completed(target, hash, aside),
                 "started" => Command::Started(target, hash),
                 "subclass" => Command::Subclass(target, hash),
+                "wrath-cache" => Command::WrathCache(target, hash),
                 "uncompleted" => Command::Uncompleted(target, hash),
                 "recompleted" => Command::Recompleted(target, hash),
                 _ => Command::Ended(target, hash),
             }
         }
+        Some("discovered") => {
+            let sub = num(1)?;
+            anyhow::ensure!((276..=295).contains(&sub), "{line:?}: the gold chests' bytes are 276 to 295");
+            Command::Discovered(sub as u16)
+        }
+        Some("medal") => match f.as_slice() {
+            [_, name] => Command::Medal(name.to_string()),
+            _ => anyhow::bail!("{line:?}: medal takes NAME"),
+        },
         Some("reputation") => Command::Reputation(f.get(1).ok_or_else(|| anyhow::anyhow!("{line:?}: no progression"))?.to_string(), num(2)?),
         Some("give") => {
             anyhow::ensure!((2..=3).contains(&f.len()), "{line:?}: give takes HASH [QTY]");
@@ -7904,6 +8007,10 @@ pub fn edit_profile(obj: &mut [u8], cmd: &Command, store: &Store) -> anyhow::Res
         }
         Command::CompleteAside(a) => progression::complete_aside(obj, &store.curves, *a, store.rewards.0.get(a), store_gear_light(store).unwrap_or(0)).map(|r| r.0),
         Command::ClearActivity => progression::clear_activity(obj),
+        Command::Discovered(sub) => {
+            obj[progression::layout::COMPLETIONS + usize::from(*sub)] = 2;
+            Ok(format!("gold chest {sub} opened for good"))
+        }
         Command::Uncomplete(a) => progression::uncomplete(obj, *a, store.rewards.0.get(a)),
         Command::Recomplete(a) => {
             let no_xp = match store.rewards.0.get(a) {
@@ -7930,6 +8037,7 @@ fn played_store(cmd: &Command) -> Option<&'static Mutex<Store>> {
         Command::HandOff(h) => target_store(&h.target).ok().map(|(m, _)| m),
         Command::Kill(t, _) | Command::Drop(t, ..) => target_store(t).ok().map(|(m, _)| m),
         Command::Completed(t, ..) | Command::Started(t, ..) | Command::Ended(t, ..) | Command::Subclass(t, ..) => target_store(t).ok().map(|(m, _)| m),
+        Command::WrathCache(t, ..) => target_store_with(t, true).ok().map(|(m, _)| m),
         Command::As(..) => None, // the command inside marks its own store
         _ => current_store(),
     }
@@ -7969,6 +8077,10 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
         Command::As(target, inner) => {
             let (_, who) = target_store_with(target, true)?;
             return crate::players::run_as(who, || run_command((**inner).clone()));
+        }
+        Command::Medal(name) => {
+            let counted = crate::investment::starter_quest::on_counted(crate::investment::counts::Event::Medal(name), 0);
+            return Ok(format!("medal {name}") + &counted.unwrap_or_default());
         }
         Command::StartOver => {
             anyhow::ensure!(create_if_new(), "start-over refused: D1_CREATE_IF_NEW is off, nothing changed");
@@ -8031,6 +8143,17 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
                     return Ok(format!("activity {index} ({hash:#010x}): the profile already shows it started"));
                 }
                 run_command(Command::Activity(index)).map(|w| format!("activity {index} ({hash:#010x}) served at the join: {w}"))
+            });
+        }
+        Command::WrathCache(target, hash) => {
+            // Unlike a lab completion, an individual cache use must never
+            // fall back to another account, even before MP is initialized.
+            let (target_store, who) = target_store_with(target, true)?;
+            let index = activity_index_of(*hash).ok_or_else(|| anyhow::anyhow!("unknown activity {hash:#010x}"))?;
+            return crate::players::run_as(who, || {
+                let _ops = crate::vendor::between_ops();
+                ensure_profile_object(target_store)?;
+                crate::investment::starter_quest::on_wrath_cache(index)
             });
         }
         Command::Subclass(target, hash) => {
@@ -8122,6 +8245,12 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
     // completion of an activity (`Complete`, `CompleteAside`, `Recomplete`) passes here.
     if let Some(a) = completed_activity(&cmd) {
         let _ops = crate::vendor::between_ops();
+        // After a profile replacement the wire bytes can be ready before
+        // the background decode. Advancing the ship quest needs its slots
+        // before the completion is recorded and duplicate reports are ignored.
+        if a == crate::investment::starter_quest::A_GUARDIAN_RISES && crate::investment::starter_quest::enabled() {
+            ensure_profile_object(m)?;
+        }
         if let Some(w) = crate::investment::starter_quest::on_completed(a) {
             tracing::warn!("      ⭐ {w}");
         }
@@ -8455,7 +8584,7 @@ fn apply_kill_xp(s: &mut Store, elements: &mut Vec<(u64, Vec<u8>)>, total: u32, 
 }
 
 /// The nine subclasses' talent grids (tools/ps4_setup/d1-talent-grid.py).
-const SUBCLASS_GRIDS: [std::ops::RangeInclusive<u16>; 2] = [130..=135, 888..=890];
+pub(crate) const SUBCLASS_GRIDS: [std::ops::RangeInclusive<u16>; 2] = [130..=135, 888..=890];
 
 /// A `kill` from the activity host: what it is worth (`kill_xp::pay`) to the character and its equipped items
 /// (the subclass included when it has a grid), then the profile and the items pushed.
@@ -8537,6 +8666,9 @@ fn run_drop(m: &Mutex<Store>, serial: u32, id: u64, of: &[u32]) -> anyhow::Resul
     let level = store_level(&*m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?).unwrap_or(40);
     let mut rng = crate::rewards::Rng::new(crate::rewards::seed_from_env(unix_now()) ^ (u64::from(serial) << 32) ^ id);
     let place = crate::players::activity_now().and_then(|i| crate::tables::tables().activities.get(&i)).map_or("", |a| a.name.as_ref());
+    if let Some(relic) = crate::investment::sleeper::on_kill(&mut crate::rewards::Rng::new(rng.next_u64())) {
+        return Ok(relic);
+    }
     let husk = crate::investment::husk::drop(&mut rng, of, place, level, gear_light_now);
     let rolled = if husk.is_some() { husk } else if all { enemy_drops::engram(&mut rng, d1_loadout::model::Tier::Rare) } else { enemy_drops::roll(&mut rng, level) };
     let Some(item) = rolled else { return Ok("no drop".into()) };
@@ -8807,6 +8939,20 @@ fn grant_for_player(g: &crate::rewards::remote::GrantCommand) -> anyhow::Result<
     })
 }
 
+/// What a completed Trials match pays beside its own rewards, as a grant of its own (`D1_TRIALS_*`; all unset: nothing).
+fn pay_trials_bonus(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand, nine: bool) {
+    use crate::rewards::remote::{self, NamedItem};
+    let class = u32::from(m.lock().ok().and_then(|s| guardian_class(s.chr().profile_object.as_deref())).unwrap_or(0));
+    let items = remote::trials_bonus(&crate::investment::trials::Bonus::from_env(nine), class, |_| false, &mut crate::rewards::Rng::new(g.seed.unwrap_or_else(remote::clock_seed)));
+    if items.is_empty() {
+        return;
+    }
+    let cmd = remote::GrantCommand { activity_hash: 0, item: Some(NamedItem::List(items)), source: Some(crate::investment::trials::BONUS.into()), engrams: false, xp: 0, reputation: Vec::new(), page: None, ..g.clone() };
+    if let Err(e) = run_grant(m, &cmd) {
+        tracing::warn!("      ⛔ the Trials match's bonus was not paid: {e:#}");
+    }
+}
+
 fn run_grant(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand) -> anyhow::Result<String> {
     use crate::rewards::remote;
     anyhow::ensure!(crate::rewards::enabled(), "D1_REWARDS is off: the grant is not applied");
@@ -8889,15 +9035,26 @@ fn run_grant(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand) -> anyh
             let event = match source.as_str() {
                 "script" => Some(Event::Finished),
                 "patrol" => Some(Event::Patrol),
+                "public-event" => Some(Event::Public),
                 s if s.starts_with("encounter:") => Some(Event::Encounter(&s["encounter:".len()..])),
                 s => s.starts_with("crucible:").then_some(Event::Match(s)),
             };
             let card = crate::investment::trials::on_match(source).unwrap_or_default();
-            event.and_then(|e| crate::investment::starter_quest::on_counted(e, g.activity_hash)).unwrap_or_default() + &card
+            if let Some(nine) = card.bonus {
+                pay_trials_bonus(m, g, nine);
+            }
+            // A bounty asks for a finished Passage: only the store knows of it.
+            let finished = card.finished.then(|| format!("{source}:passage"));
+            let event = finished.as_deref().map(Event::Match).or(event);
+            let destination = crate::tables::tables().activities.values().find(|a| a.hash == g.activity_hash).map(|a| a.destination);
+            let module = destination.filter(|_| matches!(event, Some(Event::Public))).and_then(crate::investment::sleeper::on_public_event);
+            event.and_then(|e| crate::investment::starter_quest::on_counted(e, g.activity_hash)).unwrap_or_default() + &card.note
+                + &module.map_or(String::new(), |m| format!("; {m}"))
         }
         _ => String::new(),
     };
-    let paid = match summary.xp {
+    let played = g.outcome == remote::GrantOutcome::Completed && !summary.retargeted && g.source.as_ref().is_some_and(|s| s.starts_with("crucible:"));
+    let paid = match summary.xp + if played { crate::investment::kill_xp::MATCH } else { 0 } {
         0 => String::new(),
         xp => match pay_xp(m, xp, xp, &[], "XP") {
             Ok(w) => format!("; {w}"),
@@ -9381,6 +9538,15 @@ mod hex64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_profile_follows_only_an_unlock_object_that_changed() {
+        let mut served = BTreeMap::new();
+        let mut tells = |account, tail: &[u8]| unlocks_changed(&mut served, account, tail);
+        assert!(!tells(1, &[1]), "the sign-in's");
+        assert!(!tells(1, &[1]) && !tells(2, &[2]), "the same, and somebody else's first");
+        assert!(tells(1, &[1, 2]) && !tells(1, &[1, 2]), "once for each change");
+    }
+
     #[test]
     fn a_record_with_another_players_account_payload_is_repaired_when_it_opens() {
         let d = tempdir("reowned-account");
@@ -11041,9 +11207,13 @@ mod tests {
     #[test]
     fn a_kill_line_parses_with_a_count_of_1_to_100() {
         use crate::rewards::remote::GrantTarget;
-        assert_eq!(parse_command("kill 0xd100000000000101").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 1, of: vec![] }]));
-        assert_eq!(parse_command("kill 0xd100000000000101 count=2 of=3056,2414").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 2, of: vec![3056, 2414] }]));
-        assert_eq!(parse_command("kill 0xd100000000000101 count=100").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 100, of: vec![] }]));
+        assert_eq!(parse_command("kill 0xd100000000000101").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 1, of: vec![], playlist: 0 }]));
+        assert_eq!(parse_command("kill 0xd100000000000101 count=2 of=3056,2414").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 2, of: vec![3056, 2414], playlist: 0 }]));
+        assert_eq!(parse_command("kill 0xd100000000000101 in=0x3e5612af of=653").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 1, of: vec![653], playlist: 0x3E56_12AF }]));
+        assert!(matches!(parse_command("as 0xd100000000000101 medal orb").unwrap(), Command::As(_, c) if *c == Command::Medal("orb".into())));
+        assert!(matches!(parse_command("as 0xd100000000000101 discovered 276").unwrap(), Command::As(_, c) if *c == Command::Discovered(276)));
+        assert!(parse_command("discovered 296").is_err());
+        assert_eq!(parse_command("kill 0xd100000000000101 count=100").unwrap(), Command::Kill(GrantTarget::Key(0xD100_0000_0000_0101), vec![crate::investment::husk::Kills { count: 100, of: vec![], playlist: 0 }]));
         for bad in ["kill", "kill 0xd100000000000101 count=0", "kill 0xd100000000000101 count=101", "kill 0xd100000000000101 3", "kill 0xd100000000000101 count=1 x", "kill 0xd100000000000101 of=x"] {
             assert!(parse_command(bad).is_err(), "{bad}");
         }
@@ -12861,6 +13031,129 @@ mod tests {
         assert_eq!(r.chr().profile_object.as_ref(), Some(&w.profile));
     }
 
+    #[test]
+    fn wrath_cache_survives_store_reload() {
+        if std::env::var_os("D1_EBOOT").is_none() {
+            eprintln!("wrath_cache_survives_store_reload skipped: needs D1_EBOOT for the 56578 codec");
+            return;
+        }
+        // The responder caches its primary store for the life of a process.
+        // A new process must see the same quest instance without a second grant.
+        let dir = tempdir("wrath-cache");
+        let test = "player_store::tests::wrath_cache_store_child";
+        let mut instance = String::new();
+        for pass in ["first", "reload"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            for (k, _) in std::env::vars_os() {
+                if k.to_string_lossy().starts_with("D1_") && k != "D1_EBOOT" && k != "D1_ORACLE" {
+                    child.env_remove(k);
+                }
+            }
+            let result = child.args(["--exact", test, "--ignored", "--nocapture"])
+                .env("D1_WRATH_TEST_PASS", pass)
+                .env("D1_STORE_CONTROL", dir.0.join("claims.txt"))
+                .env("D1_MP", "1")
+                .env("D1_STORE_DIR", &dir.0)
+                .env("D1_STORE", "1")
+                .env("D1_QUEST_STARTER", "1")
+                .env("D1_QUEST_VALUES", "1")
+                .env("D1_RSAT_NATIVE", "1")
+                .env("D1_PROFILE_FILE", lab_sources().profile_file.unwrap())
+                .env("D1_ACCOUNT_FILE", lab_sources().account_file.unwrap())
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success(), "{pass}: {stdout}\n{}",String::from_utf8_lossy(&result.stderr));
+            let key = stdout.lines().find_map(|s|s.strip_prefix("saved-quest=")).expect("child ran");
+            if pass == "first" { instance = key.to_owned(); }
+            else { assert_eq!(key, instance); }
+        }
+    }
+
+    #[test]
+    #[ignore = "child of wrath_cache_survives_store_reload, uses only its temporary store"]
+    fn wrath_cache_store_child() {
+        let pass = std::env::var("D1_WRATH_TEST_PASS").unwrap();
+        let dir = Config::from_env().unwrap().dir;
+        assert_eq!(dir.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(dir.file_name().unwrap().to_string_lossy().contains("-wrath-cache-"));
+        let claim = |hash| run_command(parse_command(&format!("wrath-cache 0xd100000000000101 {hash:#010x}")).unwrap());
+        let m = current_store().unwrap();
+        use crate::investment::{starter_quest as q, store_io};
+        use d1_mp::identity::{AccountSoid, CharacterSoid, MemberIdentity};
+        let full = identity_for(&dir, "full-quests", Identity::allocated(2)).unwrap();
+        let recipient = crate::rewards::remote::GrantTarget::Identity(MemberIdentity {
+            machine: [4; 8], player: [5; 8], account: AccountSoid(full.account),
+            character: CharacterSoid(full.profile), fireteam: 1,
+        }.to_bytes().to_vec());
+        let (store, who) = target_store_with(&recipient, true).unwrap();
+        crate::players::run_as(who, || {
+            ensure_profile_object(store).unwrap();
+            q::check_deferred_cache(pass == "first", || {
+                run_command(parse_command(&format!("wrath-cache {} 0x19a3bc56",recipient.word())).unwrap()).unwrap()
+            });
+        });
+        let other = identity_for(&dir, "second", Identity::allocated(1)).unwrap();
+        let target = |account| crate::rewards::remote::GrantTarget::Identity(MemberIdentity {
+            machine: [2; 8], player: [3; 8], account: AccountSoid(account),
+            character: CharacterSoid(other.profile), fireteam: 1,
+        }.to_bytes().to_vec());
+        let other_claim = |account| run_command(parse_command(&format!(
+            "wrath-cache {} 0xc80c4bbf",target(account).word())).unwrap());
+        assert!(other_claim(Identity::allocated(4).account).is_err());
+        let other_store = target_store_with(&target(other.account), true).unwrap().0;
+        if pass == "first" {
+            other_store.lock().unwrap().chr_mut().profile_object = None;
+            assert!(other_claim(other.account).unwrap().contains("step 0"));
+            assert!(held_instance(&m.lock().unwrap(),8448).unwrap().is_none());
+        }
+        assert!(other_claim(other.account).unwrap().contains("already held"));
+        assert!(held_instance(&other_store.lock().unwrap(),8448).unwrap().is_some());
+        if pass == "first" {
+            let before = store_io::load(&[], 1).unwrap();
+            let mut after = before.clone();
+            q::grant_first(&mut after, &store_io::template(), false).unwrap();
+            assert_eq!(q::held(&after, after.class_type).unwrap().1, 0);
+            store_io::commit(&before, &after, "starter step").unwrap();
+            // Model a profile replacement while its background decode is pending.
+            m.lock().unwrap().chr_mut().profile_object = None;
+            run_command(parse_command("completed 0xd100000000000101 0x6e0dae89").unwrap()).unwrap();
+            let after = store_io::load(&[], 0).unwrap();
+            assert_eq!(q::held(&after, after.class_type).unwrap().1, 1, "ship quest must advance");
+            m.lock().unwrap().chr_mut().profile_object = None;
+            assert!(claim(0x00000000u32).is_err());
+            // The host writes one complete line. Let the same watcher that
+            // runs in a local session parse it and persist the new item.
+            let control = dir.join("claims.txt");
+            let staged = dir.join("claims.pending");
+            std::fs::write(&staged, "wrath-cache 0xd100000000000101 0x0f8af752\n").unwrap();
+            std::fs::rename(staged, control).unwrap();
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                if held_instance(&m.lock().unwrap(), 8448).ok().flatten().is_some() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < limit, "no quest arrived through store control");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        let next_item = m.lock().unwrap().record.account.next_item_soid;
+        for hash in [0x0f8af752,0x52bb19d0,0x19a3bc56,0xc80c4bbf] {
+            let note = claim(hash).unwrap();
+            assert!(note.contains("already held"), "{note}");
+        }
+        let after = store_io::load(&[], 0).unwrap();
+        assert_eq!(q::held(&after, after.class_type).unwrap().1, 1);
+        let s = m.lock().unwrap();
+        assert_eq!(s.record.account.next_item_soid, next_item, "duplicate claim reserved an ID");
+        assert!(s.chr().completions.contains_key(&q::A_GUARDIAN_RISES));
+        let soid = held_instance(&s, 8448).unwrap().unwrap();
+        let item = s.chr().items.iter().find(|i| i.soid == soid).unwrap();
+        let element = crate::vendor::decode_object(&crate::vendor::oracle_path(), "0x80801732",
+            &item.element, &crate::vendor::unique_name("wrath-step")).unwrap();
+        assert_eq!(u64::from_le_bytes(element[..8].try_into().unwrap()),soid);
+        println!("saved-quest={soid}");
+    }
+
     /// It is due from the film on, before the mission ends, once, and is kept for a Guardian who leaves there.
     #[test]
     fn the_third_subclass_is_earned_at_the_film() {
@@ -12881,6 +13174,7 @@ mod tests {
         assert!(m.lock().unwrap().chr().completions.is_empty(), "the mission is not done");
         assert!(open(&d.0, &lab_sources()).character_attribute(crate::rewards::mission_items::ATTR_EARNED).is_some());
         assert!(gives_midway(247) && !gives_midway(164));
+        assert!(matches!(parse_command("wrath-cache 0xd100000000000101 0x0f8af752").unwrap(), Command::WrathCache(_, 0x0f8af752)));
         assert!(matches!(parse_command("subclass 0xd100000000000101 0x6eaf0959").unwrap(), Command::Subclass(_, 0x6EAF_0959)));
     }
 
@@ -13002,6 +13296,19 @@ mod tests {
             let chr = w.character.id;
             crate::inventory_ops::equip(&mut w, crate::tables::tables(), chr, instance).unwrap();
             assert_eq!(crate::vendor::equipped_entry(&w.profile, instance), Some((content, 0)));
+
+            // Earned at the film with its mission still on: worn for the last fight.
+            {
+                let mut s = m.lock().unwrap();
+                s.chr_mut().completions.clear();
+                s.chr_mut().profile_object = Some(before.0.clone());
+                s.set_character_attribute(ATTR_GIVEN, serde_json::json!([]));
+                s.set_character_attribute(crate::rewards::mission_items::ATTR_EARNED, serde_json::json!([mission]));
+            }
+            give();
+            let now = state().0;
+            assert_eq!(el::u16_at(&now, third_slot.start), content);
+            assert_eq!(equipped_at(&now, 0), u64::from_le_bytes(now[third_slot.start + 8..third_slot.start + 16].try_into().unwrap()));
             assert_eq!(equipped_at(&w.profile, 0), instance);
             assert_eq!(equipped_subclass_class(&w.profile), Some(class as u8));
         }
@@ -13161,7 +13468,7 @@ mod tests {
         let bar = take_loadout_push();
         let was = std::env::var_os("D1_KILL_XP");
         std::env::set_var("D1_KILL_XP", "20");
-        let killed = run_kill(m, &[crate::investment::husk::Kills { count: 3, of: vec![] }]);
+        let killed = run_kill(m, &[crate::investment::husk::Kills { count: 3, of: vec![], playlist: 0 }]);
         match was {
             Some(v) => std::env::set_var("D1_KILL_XP", v),
             None => std::env::remove_var("D1_KILL_XP"),
@@ -13932,6 +14239,7 @@ content_index	stats
             heavy: Some(vec![435, 438]),
             stats: vec![(1, 2800), (5, 131), (6, 332), (7, 266)],
             derived: vec![1, 2],
+            weapon_stats: Default::default(),
         }
     }
 
@@ -13974,6 +14282,37 @@ content_index	stats
         for (k, want) in [(0u8, 400u32), (1, 2800), (5, 131), (6, 332), (7, 266)] {
             assert_eq!(stat_of(&peer, 0x838, k), Some(want), "peer stat {k}");
             assert_eq!(stat_of(&char_obj, 0x838 + shift, k), Some(want), "char_obj stat {k}");
+        }
+    }
+
+    /// The client's own sum: the definition's stats and the active nodes', nothing at or below zero, Attack as it was.
+    #[test]
+    fn a_weapons_table_carries_what_its_nodes_add() {
+        let base = [(11u8, 0u32), (0, 0), (28, 15), (18, 38), (20, 5)];
+        let nodes = std::collections::BTreeMap::from([(29u8, 6i32), (28, 3), (18, 9), (20, -5)]);
+        assert_eq!(with_node_stats(&base, &nodes, Some(370)), [(11, 370), (18, 47), (28, 18), (29, 6)]);
+
+        // Written on both cards, and written again without adding up.
+        let Some(weapon) = fixture_weapon_stats(7359).filter(|s| !s.is_empty()) else {
+            eprintln!("skipped: no weapon stat table");
+            return;
+        };
+        let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+        let (mut peer, mut char_obj) = (vec![0u8; 0xA40], vec![0u8; 0xA40 + shift]);
+        let entry = PEER_EQUIPMENT_AT + 64 * 6;
+        peer[entry + 8..entry + 10].copy_from_slice(&7359u16.to_le_bytes());
+        write_weapon_table(&mut peer[0x838..0x8B8], &[]);
+        write_weapon_table(&mut peer[0x8B8..0x938], &[(ATTACK_KEY, 370)]);
+        let mut derived = good_derived();
+        derived.weapon_stats[0] = Some(nodes);
+        for _ in 0..2 {
+            apply_derived_perks(&derived, &all_ready_specs(), &mut peer, Some(&mut char_obj)).unwrap();
+        }
+        let optics = weapon.iter().find(|(k, _)| *k == 28).unwrap().1;
+        for (card, at) in [(&peer, 0x8B8), (&char_obj, 0x8B8 + shift)] {
+            assert_eq!(stat_of(card, at, 29), Some(6), "the sight's own stat");
+            assert_eq!(stat_of(card, at, 28), Some(optics + 3));
+            assert_eq!(stat_of(card, at, ATTACK_KEY), Some(370));
         }
     }
 
@@ -14110,6 +14449,7 @@ content_index	stats
             heavy: None,
             stats: vec![(1, 400), (5, 95)],
             derived: vec![1],
+            weapon_stats: Default::default(),
         };
         let count = apply_derived_perks(&derived, &specs, &mut peer, Some(&mut char_obj)).unwrap();
         assert_eq!(count, 3, "2 char perks + 1 primary perk");

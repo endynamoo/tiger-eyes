@@ -112,8 +112,8 @@ const STARTS: [(u32, After); 5] = [
 /// The year 3 Husk's quest, whose first step ends when the Husk becomes Eidolon Ally ([`upgraded`]).
 const HUSK_LINE: u32 = 0xe1db_58b6;
 
-/// The most items [`settle`] can give at once: each line above, a class line's start and its level step, and [`PASSED_REWARD`].
-pub(super) const STARTS_MAX: usize = STARTS.len() + 4;
+/// The most items [`settle`] can give at once: each line above, a class line's start and its level step, [`PASSED_REWARD`] and [`BUYS`].
+pub(super) const STARTS_MAX: usize = STARTS.len() + 4 + BUYS.len();
 
 /// Each class's own quest, `(class, the line to 30, the line to 40)`: the first follows the starter quest,
 /// the second the first.
@@ -121,6 +121,10 @@ const LEGENDS: [(u32, u32, u32); 3] = [(0, 0x0e19_2786, 0xa746_8999), (1, 0x3e94
 /// The levels their even steps ask for ("Reach Level 4."); each odd step is the talk after it.
 const LEGEND_LEVELS: [u32; 5] = [4, 10, 15, 20, 30];
 const LEGEND_LAST: u32 = 40;
+
+/// The steps that ask for an item a vendor sells, `(line, step, item)`: "Acquire an Elders' Sigil from Variks" (Return to the
+/// Prison) and "Purchase a "generous donation" for Tex Mechanica" (the line of The First Curse). Held, it ends them.
+const BUYS: [(u32, u32, u32); 2] = [(0x14f7_f490, 2, 3595264322), (0x33c9_1451, 2, 2016212094)];
 
 /// shortcut: steps of those lines nothing here sees the end of (a talk no vendor has an interaction for,
 /// two visits to the Reef, the return to the Tower) are passed over, until arrivals are handled.
@@ -134,6 +138,7 @@ const PASSED_PAID: &str = "investment.strangers_rifle";
 
 const LINES: &str = include_str!("../../../../../fixtures/56578/vendor/quest-lines.tsv");
 const TURN_INS: &str = include_str!("../../../../../fixtures/56578/vendor/quest-turnins.tsv");
+const STEP_XP: &str = include_str!("../../../../../fixtures/56578/vendor/quest-xp.tsv");
 const MISSIONS: &str = include_str!("../../../../../fixtures/56578/vendor/quest-missions.tsv");
 
 /// The generated tables, 56578.
@@ -149,6 +154,8 @@ struct Quests {
     ahead: HashMap<u32, BTreeMap<u32, u32>>,
     /// `(questline hash, step)` -> the activities whose completion ends it (any one).
     missions: HashMap<(u32, u32), Vec<u16>>,
+    /// The step item's hash -> the experience and the `(progression, reputation)` it pays when it ends.
+    pays: HashMap<u32, (u32, Vec<(u32, u32)>)>,
 }
 
 fn quests() -> &'static Quests {
@@ -167,6 +174,10 @@ fn quests() -> &'static Quests {
             ahead.entry(line).or_default().insert(step, 100 * by_value.saturating_sub(step));
         }
         Quests {
+            pays: rows(STEP_XP).filter_map(|f| {
+                let pair = |p: &str| p.split_once(':').and_then(|(h, n)| Some((h.parse().ok()?, n.parse().ok()?)));
+                Some((hash(f.first()?)?, (f.get(1)?.parse().ok()?, f.get(3)?.split(',').filter_map(pair).collect())))
+            }).collect(),
             values,
             slots: rows(LINES).filter_map(|f| Some((hash(f.first()?)?, f.get(2)?.parse::<usize>().ok()?))).collect(),
             turn_ins,
@@ -368,6 +379,45 @@ fn start_lines(s: &mut Snapshot, template: &[u8]) -> Vec<String> {
     notes
 }
 
+/// The held steps that ask for an item the character holds end ([`BUYS`]).
+fn end_bought_steps(s: &mut Snapshot, template: &[u8]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (line, step, item) in BUYS {
+        let Some((instance, _)) = held_line(s, line).filter(|h| h.1 == step) else { continue };
+        let held = crate::content::item_index(item).is_some_and(|c| s.quantity(c) > 0 || !s.instances_of(c).is_empty());
+        if held {
+            notes.push(swap(s, line, instance, step, template).unwrap_or_else(|e| e));
+        }
+    }
+    notes
+}
+
+/// The current player bought something: a step of [`BUYS`] may end, queued as [`on_completed`]'s swap is.
+pub fn on_bought() {
+    if !enabled() || !values_enabled() {
+        return;
+    }
+    let run = || -> anyhow::Result<Option<String>> {
+        let _turn = crate::vendor::between_ops();
+        let _one = LOCK.lock().map_err(|_| anyhow::anyhow!("lock poisoned"))?;
+        let before = store_io::load(&[], STARTS_MAX)?;
+        let mut after = before.clone();
+        let mut notes = end_bought_steps(&mut after, &store_io::template());
+        if notes.is_empty() {
+            return Ok(None);
+        }
+        settle(&mut after, &store_io::template(), &mut notes);
+        let note = notes.join("; ");
+        queue(crate::players::current(), store_io::commit(&before, &after, &note)?);
+        Ok(Some(note))
+    };
+    match run() {
+        Ok(None) => {}
+        Ok(Some(n)) => tracing::warn!("      ⭐ {n}"),
+        Err(e) => tracing::warn!("      ⛔ quest: a purchase was not counted: {e:#}"),
+    }
+}
+
 /// The held steps that ask for a level the character has end.
 /// shortcut: seen at the next quest change, mission end or sign-on, not at the level-up itself.
 fn end_level_steps(s: &mut Snapshot, template: &[u8]) -> Vec<String> {
@@ -389,6 +439,7 @@ pub(super) fn settle(s: &mut Snapshot, template: &[u8], notes: &mut Vec<String>)
     }
     notes.extend(start_lines(s, template));
     notes.extend(end_level_steps(s, template));
+    notes.extend(end_bought_steps(s, template));
     notes.extend(pay_passed(s, template));
     notes.extend(end_done_missions(s, template));
     write_values(s);
@@ -543,6 +594,9 @@ pub fn advance(s: &mut Snapshot, activity: u16, missions: bool, template: &[u8])
             notes.push("no room for the reward: the step stays".into());
         }
     }
+    if missions {
+        super::sleeper::finished(s, activity, template, &mut notes);
+    }
     settle(s, template, &mut notes);
     Ok((!notes.is_empty()).then(|| notes.join("; ")))
 }
@@ -608,6 +662,7 @@ pub fn turn_in(s: &mut Snapshot, vendor: u8, a: i16, gifts: &[(u16, u32, i32)], 
     let content = s.content_of(instance).unwrap_or_default();
     let row = crate::tables::tables().bounties.get(&content);
     let mut after = s.clone();
+    super::sleeper::pay_frame(&mut after, line, step)?;
     let mut notes = Vec::new();
     let mask = visit_mask(line, step);
     let seen = visits(s, line, step) | 1 << objective.min(63);
@@ -650,7 +705,7 @@ pub fn turn_in(s: &mut Snapshot, vendor: u8, a: i16, gifts: &[(u16, u32, i32)], 
 
 /// The held step is deleted and the next one given; after the line's last step there is none and the
 /// line is recorded as finished.
-fn swap(s: &mut Snapshot, line: u32, instance: u64, step: u32, template: &[u8]) -> Result<String, String> {
+pub(super) fn swap(s: &mut Snapshot, line: u32, instance: u64, step: u32, template: &[u8]) -> Result<String, String> {
     let step_after = if values_enabled() { next_open(s, line, step + 1) } else { step + 1 };
     let next = has_next(line, step_after - 1).then(|| line_step(line, step_after)).transpose()
         .map_err(|e| format!("quest {line:#010x}: step {step} is held, step {step_after} is unresolved ({e}); not advanced"))?;
@@ -663,15 +718,23 @@ fn swap(s: &mut Snapshot, line: u32, instance: u64, step: u32, template: &[u8]) 
         }
     };
     super::bounties::live_order(&mut s.log);
-    Ok(format!("quest {line:#010x}: step {step} {instance:#x} deleted, {given}"))
+    let pays = line_step(line, step).ok().and_then(crate::content::item_hash).and_then(|h| quests().pays.get(&h));
+    let paid = pays.map(|(xp, rep)| super::bounties::pay_step(s, *xp, rep, store_io::curves().as_ref())).unwrap_or_default();
+    Ok(format!("quest {line:#010x}: step {step} {instance:#x} deleted, {given}{paid}"))
 }
 
 /// The starter quest's two equip steps, `(step, whether a weapon ends it)`.
 const EQUIP_STEPS: [(u32, bool); 2] = [(3, false), (5, true)];
 
-/// `content` was equipped: the starter quest's step that asks for a new weapon or piece of armour ends.
+/// `content` was equipped: the starter quest's step that asks for a new weapon or piece of armour ends, and a
+/// year 3 Husk's quest starts (a Husk drops in a mission, where no quest changes).
 /// shortcut: any weapon or armour does, the step does not remember which one it gave.
 fn equipped(s: &mut Snapshot, content: u16, template: &[u8]) -> Result<Option<String>, String> {
+    if crate::content::item_hash(content).is_some_and(|h| super::husk::HUSKS_3.contains(&h)) && held_line(s, HUSK_LINE).is_none() && !is_done(s, HUSK_LINE) {
+        let mut notes = Vec::new();
+        settle(s, template, &mut notes);
+        return Ok((!notes.is_empty()).then(|| notes.join("; ")));
+    }
     let weapon = match crate::content::bucket_of(content) {
         Some(0x02..=0x04) => true,
         Some(0x07..=0x0b) => false,
@@ -741,6 +804,7 @@ pub fn waiting() -> bool {
         return false;
     }
     !settled(key()) || PENDING.lock().is_ok_and(|p| p.iter().any(|(w, _)| *w == crate::players::current()))
+        || wrath_ready()
 }
 
 pub(super) fn queue(who: Option<Identity>, c: Committed) {
@@ -830,7 +894,20 @@ pub fn due() -> Option<Committed> {
             }
         }
     }
-    take_for(k.0)
+    if let Some(c) = take_for(k.0) {
+        return Some(c);
+    }
+    if settled(k) && wrath_ready() && !profile_in_flight() {
+        let result = tokio::task::block_in_place(|| -> anyhow::Result<_> {
+            let _turn = crate::vendor::save_turn()?;
+            deliver_wrath(true)
+        });
+        if let Err(e) = result {
+            tracing::warn!("Wrath cache delivery pending: {e:#}");
+        }
+        return take_for(k.0);
+    }
+    None
 }
 
 /// `instance` was equipped by the current player: ends the starter quest's equip step, queued as
@@ -858,12 +935,20 @@ pub fn on_equipped(instance: u64) {
     }
 }
 
+/// The Gunsmith's reputation for a Field Test weapon whose data is gathered: 250 (destinypedia, Banshee-44).
+const FIELD_TEST: (u32, u32) = (2335631936, 250);
+
+/// The worn weapons that are Field Test weapons. (A kill names the kind of weapon, not the one: with it worn, that is it.)
+fn field_tests_worn(s: &Snapshot) -> Vec<(u16, u64)> {
+    s.equipped().into_iter().filter_map(|i| Some((s.content_of(i)?, i))).filter(|i| crate::tables::tables().field_tests.contains_key(&i.0)).collect()
+}
+
 /// `adds` (instance, content, what each objective gains) counted on the held items, up to each objective's
 /// completion value. A quest step whose objectives are all full then ends, unless a vendor takes it in.
 fn counted(s: &mut Snapshot, adds: &[(u64, u16, Vec<(usize, u32)>)], template: &[u8]) -> Result<Option<String>, String> {
     let mut notes = Vec::new();
     for (instance, content, gains) in adds {
-        let Some(need) = crate::tables::tables().bounties.get(content).map(|b| &b.objectives) else { continue };
+        let Some(need) = super::bounties::objectives(*content) else { continue };
         let Some(mut e) = s.elements.get(instance).cloned() else { continue };
         let now = |e: &[u8], slot: usize| el::u32_at(e, el::OBJECTIVES + 4 * slot);
         let mut changed = false;
@@ -881,6 +966,9 @@ fn counted(s: &mut Snapshot, adds: &[(u64, u16, Vec<(usize, u32)>)], template: &
         }
         let ends = need.iter().enumerate().all(|(slot, o)| now(&e, slot) >= o.1);
         s.set_element(*instance, e);
+        if ends && crate::tables::tables().field_tests.contains_key(content) {
+            notes.push(format!("{content} tested{}", super::bounties::pay_step(s, 0, &[FIELD_TEST], None)));
+        }
         let step = held_step(*content).filter(|(line, step)| ends && values_enabled() && visit_mask(*line, *step) == 0);
         if let Some((line, step)) = step {
             notes.push(swap(s, line, *instance, step, template)?);
@@ -909,9 +997,10 @@ pub fn on_counted(event: super::counts::Event, hash: u32) -> Option<String> {
     let run = || -> anyhow::Result<Option<String>> {
         let adds = |profile: Vec<u8>| -> Vec<(u64, u16, Vec<(usize, u32)>)> {
             let s = Snapshot { profile, ..Default::default() };
-            [0x1a, 0x25].into_iter().flat_map(|b| bucket_slots(&s, b))
+            [0x1a, 0x25].into_iter().flat_map(|b| bucket_slots(&s, b)).chain(field_tests_worn(&s))
                 .map(|(content, instance)| (instance, content, super::counts::counts(content, event, &at)))
-                .filter(|a| !a.2.is_empty()).collect()
+                .filter(|a| !a.2.is_empty() || (matches!(event, super::counts::Event::Kills(_))
+                    && super::counts::needs_loadout(a.1))).collect()
         };
         let Some(profile) = crate::player_store::view(|s| s.chr().profile_object.clone()).flatten() else { return Ok(None) };
         if adds(profile).is_empty() {
@@ -919,8 +1008,15 @@ pub fn on_counted(event: super::counts::Event, hash: u32) -> Option<String> {
         }
         let _turn = crate::vendor::between_ops();
         let _one = LOCK.lock().map_err(|_| anyhow::anyhow!("lock poisoned"))?;
-        let held = crate::player_store::view(|s| s.chr().profile_object.clone()).flatten().map(adds).unwrap_or_default();
+        let mut held = crate::player_store::view(|s| s.chr().profile_object.clone()).flatten().map(adds).unwrap_or_default();
         let before = store_io::load(&held.iter().map(|a| a.0).collect::<Vec<_>>(), held.len() + STARTS_MAX)?;
+        // Decode the equipped items only once, from the snapshot we will commit.
+        if held.iter().any(|a| super::counts::needs_loadout(a.1)) {
+            let weapons = super::counts::Loadout::equipped(&before);
+            for (_, content, gains) in &mut held {
+                *gains = super::counts::count_equipped(*content, event, &at, weapons);
+            }
+        }
         let mut after = before.clone();
         let Some(note) = counted(&mut after, &held, &store_io::template()).map_err(anyhow::Error::msg)? else { return Ok(None) };
         let c = store_io::commit(&before, &after, &note)?;
@@ -943,7 +1039,8 @@ pub fn on_completed(activity: u16) -> Option<String> {
     // One new item for each quest this completion can move on.
     let by_text = if missions { ended_by(activity) } else { 0 };
     let starts = missions && STARTS.iter().any(|(_, a)| matches!(a, After::Done(any) if any.contains(&activity)));
-    if !enabled() || by_text == 0 && !starts && !STEP_ENDS.iter().any(|e| e.2 == activity) {
+    let sleeper = missions && super::sleeper::follows(activity);
+    if !enabled() || by_text == 0 && !starts && !sleeper && !STEP_ENDS.iter().any(|e| e.2 == activity) {
         return None;
     }
     let run = || -> anyhow::Result<Option<String>> {
@@ -955,7 +1052,7 @@ pub fn on_completed(activity: u16) -> Option<String> {
                 }
             }
         }
-        let before = store_io::load(&[], by_text.max(1) + STARTS_MAX)?;
+        let before = store_io::load(&[], by_text.max(1) + usize::from(sleeper) + STARTS_MAX)?;
         let mut after = before.clone();
         after.completions.insert(activity);
         let Some(note) = advance(&mut after, activity, missions, &store_io::template()).map_err(anyhow::Error::msg)? else { return Ok(None) };
@@ -972,6 +1069,127 @@ pub fn on_completed(activity: u16) -> Option<String> {
     }
 }
 
+// Channeling the Corruption. The manifest questline and quests.tsv agree on
+// the first step (An Engine Less Ordinary). The class-specific SIVA grids
+// belong to later steps and are not granted by this interaction.
+const WRATH_LINE: u32 = 2_020_263_354;
+const WRATH_PENDING: &str = "investment.wrath_cache_pending";
+
+fn wrath_space(profile: &[u8]) -> bool {
+    crate::vendor::bucket(0x25).is_some_and(|(first, count, _)|
+        Snapshot::free_profile_slot(profile, first, count).is_some())
+}
+
+// Only inspect slots for a character with an earned, undelivered cache.
+// A full bucket must not keep the connection busy or reserve more IDs.
+fn wrath_ready() -> bool {
+    view(|s| {
+        let c = s.chr();
+        c.attributes.get(WRATH_PENDING) == Some(&Value::Bool(true))
+            && c.profile_object.as_deref().is_some_and(wrath_space)
+    }).unwrap_or(false)
+}
+
+fn start_wrath_line(s: &mut Snapshot, template: &[u8], reserve: impl FnOnce() -> Option<u64>) -> Result<Option<String>, String> {
+    if held_line(s, WRATH_LINE).is_some() || is_done(s, WRATH_LINE) {
+        return Ok(None);
+    }
+    let content = line_step(WRATH_LINE, 0)?;
+    if s.minted.is_empty() {
+        // Reserving advances the persistent account counter immediately.
+        s.instance_slot(content)?;
+        s.minted.push(reserve().ok_or("the player store is off")?);
+    }
+    let instance = new_step(s, content, template)?;
+    super::bounties::live_order(&mut s.log);
+    Ok(Some(format!("Wrath cache: quest {WRATH_LINE} step 0 ({content}) as {instance:#x}")))
+}
+
+pub fn on_wrath_cache(activity: u16) -> anyhow::Result<String> {
+    // Check against the same activity list that drives the 56578 host.
+    let known = include_str!("../../../../../fixtures/56578/scripts/activities.txt").lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next().and_then(|v| v.parse::<u16>().ok()) == Some(activity) && fields.next() == Some("raid_promise")
+    });
+    anyhow::ensure!(known, "activity {activity} has no Wrath cache");
+    anyhow::ensure!(enabled(), "Wrath cache requires the quest and player stores");
+    deliver_wrath(false)
+}
+
+fn deliver_wrath(pending_only: bool) -> anyhow::Result<String> {
+    let _one = LOCK.lock().map_err(|_| anyhow::anyhow!("quest lock poisoned"))?;
+    // A repeated claim must not consume another item ID.
+    let before = store_io::load(&[], 0)?;
+    let mut after = before.clone();
+    let reserve = || crate::player_store::with_store(|s| s.mint_item_soid());
+    let pending = before.attribute(WRATH_PENDING) == Some(&Value::Bool(true));
+    if pending_only && !pending {
+        return Ok("Wrath cache: no pending claim".into());
+    }
+    let already = held_line(&before, WRATH_LINE).is_some() || is_done(&before, WRATH_LINE);
+    if !already && !wrath_space(&before.profile) {
+        let note = "Wrath cache: waiting for a free quest slot";
+        if !pending {
+            after.set_attribute(WRATH_PENDING, Value::Bool(true));
+            store_io::commit(&before, &after, note)?;
+        }
+        return Ok(note.into());
+    }
+    let note = start_wrath_line(&mut after, &store_io::template(), reserve).map_err(anyhow::Error::msg)?
+        .unwrap_or_else(|| "Wrath cache: quest already held or completed".into());
+    if pending {
+        after.set_attribute(WRATH_PENDING, Value::Bool(false));
+    }
+    if pending || !already {
+        let c = store_io::commit(&before, &after, &note)?;
+        if !c.changes.is_empty() {
+            queue(crate::players::current(), c);
+        }
+    }
+    Ok(note)
+}
+
+#[cfg(test)]
+pub(crate) fn check_deferred_cache(first: bool, claim: impl Fn() -> String) {
+    let (_, count, _) = crate::vendor::bucket(0x25).unwrap();
+    if first {
+        let before = store_io::load(&[], usize::from(count)).unwrap();
+        let mut full = before.clone();
+        while wrath_space(&full.profile) {
+            let content = step_content(full.class_type, 0).unwrap();
+            new_step(&mut full, content, &store_io::template()).unwrap();
+        }
+        store_io::commit(&before, &full, "fill test quest slots").unwrap();
+        let next = view(|s| s.record.account.next_item_soid);
+        for _ in 0..2 {
+            assert!(claim().contains("waiting for a free quest slot"));
+        }
+        assert_eq!(view(|s| s.record.account.next_item_soid), next);
+    }
+    let before = store_io::load(&[], 0).unwrap();
+    assert_eq!(before.attribute(WRATH_PENDING), Some(&Value::Bool(true)));
+    assert!(held_line(&before, WRATH_LINE).is_none());
+    mark_settled(key());
+    assert!(!waiting());
+    if !first {
+        let mut after = before.clone();
+        let instance = held(&after, after.class_type).unwrap().0;
+        after.remove_instance(instance).unwrap();
+        store_io::commit(&before, &after, "release a test quest slot").unwrap();
+        assert!(waiting());
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        rt.block_on(async {
+            assert!(!due().unwrap().changes.is_empty());
+            assert!(due().is_none());
+        });
+        let saved = store_io::load(&[], 0).unwrap();
+        assert_eq!(saved.attribute(WRATH_PENDING), Some(&Value::Bool(false)));
+        assert_eq!(held_line(&saved, WRATH_LINE).unwrap().1, 0);
+        assert!(!waiting());
+        assert!(claim().contains("already held"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,6 +1202,51 @@ mod tests {
         s.class_type = class;
         s.minted = (0..4).map(|i| 0xD100_0000_0000_0901 + i).collect();
         s
+    }
+
+    #[test]
+    fn wrath_cache_starts_only_step_zero_once_per_character() {
+        assert!(on_wrath_cache(A_GUARDIAN_RISES).is_err());
+        assert_eq!(line_step(WRATH_LINE, 0).unwrap(), 8448);
+        let mut full = as_class(1);
+        let (_, count, _) = crate::vendor::bucket(crate::content::bucket_of(8448).unwrap()).unwrap();
+        full.minted = (0..count).map(|i| 0xD100_0000_0000_0A01 + u64::from(i)).chain(full.minted).collect();
+        for _ in 0..count {
+            new_step(&mut full, step_content(1, 0).unwrap(), &T).unwrap();
+        }
+        let before = full.profile.clone();
+        assert!(start_wrath_line(&mut full, &T, || None).is_err());
+        assert_eq!(full.profile, before);
+        assert_eq!(full.minted.len(), 4);
+        // The player store loads this snapshot with no preallocated IDs.
+        // A failed claim must not spend one from the account sequence.
+        full.minted.clear();
+        let mut reserved = false;
+        let result = start_wrath_line(&mut full, &T, || {
+            reserved = true;
+            Some(0xD100_0000_0000_0B01)
+        });
+        assert!(result.unwrap_err().contains("full"));
+        assert!(!reserved, "full quest bucket reserved an account item ID");
+        assert!(full.minted.is_empty());
+        assert_eq!(full.profile, before);
+        full.remove_instance(0xD100_0000_0000_0A01).unwrap();
+        let next = 0xD100_0000_0000_0B01;
+        assert!(start_wrath_line(&mut full, &T, || Some(next)).unwrap().is_some());
+        assert_eq!(held_line(&full, WRATH_LINE), Some((next, 0)));
+        assert!(start_wrath_line(&mut full, &T, || panic!("duplicate reservation")).unwrap().is_none());
+        for class in 0..3 {
+            let mut s = as_class(class);
+            assert!(start_wrath_line(&mut s, &T, || None).unwrap().is_some());
+            assert_eq!(held_line(&s, WRATH_LINE).unwrap().1, 0);
+            assert!(start_wrath_line(&mut s, &T, || None).unwrap().is_none());
+            let mut done = as_class(class);
+            mark_done(&mut done, WRATH_LINE);
+            assert!(start_wrath_line(&mut done, &T, || None).unwrap().is_none());
+            let mut later = as_class(class);
+            new_step(&mut later, line_step(WRATH_LINE, 2).unwrap(), &T).unwrap();
+            assert!(start_wrath_line(&mut later, &T, || None).unwrap().is_none());
+        }
     }
 
     #[test]
@@ -1012,6 +1275,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_field_test_weapon_counts_while_it_is_worn_and_pays_the_gunsmith_once() {
+        with_knobs(|| {
+            use super::super::counts::{counts, Event};
+            // Häkke Test-A, 25 Cabal with an auto rifle; a kill of a Cabal (Major) with one.
+            const RIFLE: u16 = 4994;
+            let mut s = as_class(0);
+            with_instance(&mut s, RIFLE, 0x501, T.to_vec());
+            assert!(field_tests_worn(&s).is_empty(), "in the bag");
+            let at = crate::investment::snapshot::EQUIPPED + 8 * crate::vendor::equipped_index(0x02).unwrap();
+            s.profile[at..at + 8].copy_from_slice(&0x501u64.to_le_bytes());
+            assert_eq!(field_tests_worn(&s), [(RIFLE, 0x501)]);
+            let incident = |all: &[&str]| {
+                let mut v = Vec::new();
+                for w in all {
+                    v.push((1..2000).find(|i| super::super::counts::words(&[*i]).any(|x| x == *w)).unwrap_or_else(|| panic!("{w}")));
+                }
+                v
+            };
+            let kill = |all: &[&str]| [super::super::husk::Kills { of: incident(all), count: 24, playlist: 0 }];
+            assert!(counts(RIFLE, Event::Kills(&kill(&["hive", "auto_rifle"])), &[]).is_empty());
+            let gains = counts(RIFLE, Event::Kills(&kill(&["cabal", "auto_rifle"])), &[]);
+            assert_eq!(gains, [(0, 24)]);
+            counted(&mut s, &[(0x501, RIFLE, gains.clone())], &T).unwrap().unwrap();
+            assert!(s.reputation_grants.is_empty(), "24 of 25");
+            counted(&mut s, &[(0x501, RIFLE, gains.clone())], &T).unwrap().unwrap();
+            assert_eq!(s.reputation_grants, [("r1_s4_factions_gunsmith".to_string(), 250)]);
+            assert_eq!(counted(&mut s, &[(0x501, RIFLE, gains)], &T).unwrap(), None, "full: nothing more");
+            assert_eq!(s.reputation_grants.len(), 1);
+        });
+    }
+
     /// The Crux of Darkness starts with a year 3 Husk in hand, and its steps nobody turns in end by what was done.
     #[test]
     fn the_husks_quest_follows_the_weapon() {
@@ -1022,8 +1317,9 @@ mod tests {
             settle(&mut s, &T, &mut Vec::new());
             assert!(held_line(&s, HUSK_LINE).is_none(), "no Husk, no quest");
             with_instance(&mut s, crate::content::item_index(husk).unwrap(), 0x401, T.to_vec());
-            settle(&mut s, &T, &mut Vec::new());
+            assert!(equipped(&mut s, crate::content::item_index(husk).unwrap(), &T).unwrap().is_some());
             assert_eq!(held_line(&s, HUSK_LINE).map(|h| h.1), Some(0));
+            assert_eq!(equipped(&mut s, crate::content::item_index(husk).unwrap(), &T), Ok(None), "once");
             upgraded(&mut s, husk, &T);
             assert_eq!(held_line(&s, HUSK_LINE).map(|h| h.1), Some(1), "to the Speaker");
 
@@ -1065,6 +1361,28 @@ mod tests {
         assert_eq!(crate::content::item_hash(step_content(0, 0).unwrap()), Some(2_425_003_314));
         assert!(step_content(3, 0).is_err());
         assert!(step_content(1, 9).is_err());
+    }
+
+    #[test]
+    fn an_ended_step_pays_its_experience_to_the_guardian_and_the_subclass_only() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let steps = &crate::rewards::tables::tables().quests;
+        assert!(quests().pays.len() > 200 && quests().pays.iter().all(|(h, (xp, rep))| steps.contains_key(h) && (*xp > 0 || !rep.is_empty())));
+        // Escape the Cosmodrome: 500, noted by the swap.
+        let mut s = as_class(0);
+        grant_first(&mut s, &T, false).unwrap();
+        assert!(advance(&mut s, A_GUARDIAN_RISES, false, &T).unwrap().unwrap().contains("+500 XP"));
+        let (mut s, ids) = (as_class(0), [0x701u64, 0x702]);
+        for (i, (id, grid)) in ids.into_iter().zip([130u16, 200]).enumerate() {
+            let at = crate::progression::layout::EQUIPPED + 8 * i;
+            s.profile[at..at + 8].copy_from_slice(&id.to_le_bytes());
+            let mut e = vec![0; el::BYTES];
+            e[el::GRID..el::GRID + 2].copy_from_slice(&grid.to_le_bytes());
+            s.elements.insert(id, e);
+        }
+        super::super::bounties::pay_step(&mut s, 500, &[(3_233_510_749, 50)], None);
+        assert_eq!(s.reputation_grants, [("faction_fotc_vanguard".to_string(), 50)]);
+        assert_eq!(ids.map(|id| el::u32_at(&s.elements[&id], el::XP)), [500, 0], "the subclass, not the weapon");
     }
 
     #[test]
@@ -1634,6 +1952,24 @@ mod tests {
             assert_eq!(held_line(&s, last).unwrap().1, 1, "class {class}: level 40 is there already");
             talk(&mut s, last);
             assert!(is_done(&s, first) && is_done(&s, last));
+        });
+    }
+
+    #[test]
+    fn a_step_that_asks_for_a_bought_item_ends_once_it_is_held() {
+        with_knobs(|| for (line, step, item) in BUYS {
+            let mut s = as_class(1);
+            s.minted = (0x9000..0x9100).collect();
+            new_step(&mut s, line_step(line, step).unwrap(), &T).unwrap();
+            assert!(end_bought_steps(&mut s, &T).is_empty(), "{line:#x}: nothing bought");
+            let content = crate::content::item_index(item).unwrap();
+            if crate::tables::tables().items[&content].instanced() {
+                s.give_instance(content, T.to_vec()).unwrap();
+            } else {
+                s.give(content, 1, 1).unwrap();
+            }
+            settle(&mut s, &T, &mut Vec::new());
+            assert_eq!(held_line(&s, line).unwrap().1, step + 1, "{line:#x}");
         });
     }
 
