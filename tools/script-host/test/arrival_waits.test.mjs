@@ -26,13 +26,14 @@ if (skip) console.log(`# arrival_waits skipped: ${skip}`);
 // Left as they are: why, then per world "phase spot, phase spot". A spot is named by the trigger or predicate the wait asks.
 const LEFT = [
   ["a fight, console or other step follows the wait in this phase: a later area must not stand in for the walk to it", {
+    act_cosmo_m0_highway: "3 obj_get_weapon",
     act_cosmo_m0_5_hangar: "2 obj_m0_5_goto_hangar",
     act_cosmo_m4_dome_c: "1 obj_m4_o1a",
     act_mars_m01_valley: "4 sp_objective_goto",
     act_mars_m03_penthouse: "7 pt_penthouse_major_spawn",
     act_mars_m05_warbase: "5 pf_trigger_wall, 7 pf_trigger_ascend",
     act_mars_m07_lowergarden: "2 sp_objective_goto, 5 sp_objective_goto, 5 sp_objective_heart_goto, 8 pt_boss",
-    act_moon_m1_launchtubes: "2 bundle_2495f541.objective_volume_reached(), 2 bundle_2495f541.accelerator_entered(), 8 pf_trigger_ghost",
+    act_moon_m1_launchtubes: "2 bundle_2495f541.accelerator_entered(), 8 pf_trigger_ghost",
     act_moon_m3_lowercitadel: "2 pf_obj_ultra_trigger, 3 pf_objective_goto",
     act_moon_m4_uppercitadel: "2 pf_objective_hellmouth_henge_goto, 4 pf_objective_uppercitadel_trigger",
     act_moon_m6_reactor: "2 sp_objective_goto, 4 sp_objective_goto",
@@ -40,7 +41,6 @@ const LEFT = [
     act_venus_m02_southern_tides: "3 southern_tides_objective01, 4 pt_dome",
     act_venus_m06_ketch: "2 pt_goto_dock",
     arena_angelfish: "3 airlock_player_monitor, 4 airlock_player_monitor",
-    arena_champion: "2 airlock_player_monitor",
     cosmo_portal_1: "6 obj_s1_phase05_m1",
     cosmo_portal_2: "2 pt_md_10_40, 2 pt_cue3_start, 2 pt_objective_start01, 3 pt_dialog_70, 6 enc_dome_hive_portal2.arrived(), 6 obj_r1_s2_strike2_phase05_m1",
     mars_portal_1: "7 pt_courtyard_entrance01, 7 pt_courtyard_objectives",
@@ -72,12 +72,11 @@ const LEFT = [
     strike_kingpin: "3 pf_obj_goto_lowercitadel, 4 pf_obj_goto_wisdom",
     strike_lobster: "1 pt_engineering_entrance01, 4 trigger_volume_ruins",
     strike_overlord: "3 pt_tank",
-    strike_oyster: "2 pt_to_moonthrone+bundle_cc212d95.ketch_reached()",
     strike_pandora: "6 pt_bridge01, 7 pt_descended_into_pit01",
     strike_starfish: "2 pt_wake_trash01, 6 obj_s1_phase05_m1",
     strike_tracker: "2 pf_find_charge, 5 strike_tracker_tracker.revealed()",
     strike_turtle_dlc03: "1 pf_tv_uppercitadel_entrance, 1 pt_spawn_gate_guards, 1 pf_tv_objective_entrance, 4 pf_tv_wormway_entrance, 5 pt_chamber_entrance01, 5 pt_loadboss01",
-    strike_vampire: "2 pt_to_moonthrone+bundle_b4046ff3.ketch_reached(), 3 eye_trigger_volume_objective, 4 bay_trigger_volume_objective, 6 depot_trigger_volume_objective",
+    strike_vampire: "3 eye_trigger_volume_objective, 4 bay_trigger_volume_objective, 6 depot_trigger_volume_objective",
     venus_portal_1: "1 engineering_bubble_objective, 4 trigger_volume_ruins",
     venus_portal_2: "7 enc_technogod_portal2.at_coffin()",
     venus_portal_2_redux: "7 enc_technogod_portal2_redux.at_coffin()",
@@ -157,7 +156,7 @@ const HELD = [
     mars_portal_3_com01: "1 taken_boss_cleared, 3 cyclops_dead, 3 interior_cleared",
     mission_darksnow: "4 knight_arrived, 4 knight_dead",
     mission_deja: "3 boss_cleared",
-    mission_memory: "3 fake_cleared, 4 ambush_cleared",
+    mission_memory: "4 ambush_cleared",
     mission_pursuit: "1 is_tank_done",
     mission_word: "2 miniboss_cleared",
     quest_hydrogen: "2 attack_cleared",
@@ -397,6 +396,9 @@ describe("The Wretched Eye's bridge", { skip: skip || (!findBullshcript() && "no
   });
 });
 
+// The spot is the way into the room the phase plays in, so being in the room is having passed it.
+const OWN_AREA = new Set(["strike_oyster 2 pt_to_moonthrone+bundle_cc212d95.ketch_reached()", "strike_vampire 2 pt_to_moonthrone+bundle_b4046ff3.ketch_reached()"]);
+
 describe("a party already past a spot is not held by it", { skip }, () => {
   it("every spot wait also takes a later area's arrival, or is listed with why not", () => {
     const missing = [];
@@ -409,7 +411,7 @@ describe("a party already past a spot is not held by it", { skip }, () => {
           const key = `${world} ${phase.phase} ${wait.key}`;
           const areas = [...wait.cond.matchAll(/(\w+)\.entered\(\)/g)].map((m) => m[1]);
           // an area that counts: one past the spot (phasesOf() reads SPOT_IN)
-          for (const enc of areas) if (!phase.proof.includes(enc)) missing.push(`${key}: ${enc}.entered() is not an area past the spot`);
+          for (const enc of areas) if (!phase.proof.includes(enc) && !OWN_AREA.has(key)) missing.push(`${key}: ${enc}.entered() is not an area past the spot`);
           if (areas.length === 0 && LEFT_OUT.has(key)) used.add(key);
           else if (areas.length === 0) missing.push(`${key}: ${wait.cond} (${phase.proof.join(", ") || "nothing"} would prove arrival)`);
         }

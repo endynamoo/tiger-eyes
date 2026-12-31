@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1scene.c src/upscale.c src/upscale_pass.c src/d1upscale.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/recpool.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1precomp.c src/d1jobs.c src/d1mods.c src/d1abilities.c src/d1sprint.c src/d1discord.c src/d1travel.c src/d1bots.c
+SRCS += src/d1interp.c src/d1precomp.c src/d1jobs.c src/d1mods.c src/d1abilities.c src/d1sprint.c src/d1damage.c src/d1camera.c src/d1discord.c src/d1travel.c src/d1bots.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -165,7 +165,7 @@ CFLAGS := $(filter-out -mstackrealign -fPIE,$(CFLAGS)) -include mac/mac_compat.h
 LDFLAGS := -lc++ -framework CoreFoundation -framework Foundation -framework Metal $(ZYDIS_LIBS)
 MAC_CXXFLAGS := -std=c++23 -O2 -g -fno-omit-frame-pointer -Imac/shim -I../emulator/src -isystem $(EXTERNALS)/fmt/include -isystem $(EXTERNALS)/zydis/include \
 	-isystem $(EXTERNALS)/zydis/dependencies/zycore/include -DFMT_HEADER_ONLY -Wall -Wno-bitwise-op-parentheses
-MAC_OBJS := build/mac/jit_glue.o build/mac/guest_cpu.o build/mac/mac_sys.o build/mac/pixel_to_compute.o build/mac/rect_vertex.o build/mac/gpu_awake.o build/mac/hitch.o
+MAC_OBJS := build/mac/jit_glue.o build/mac/guest_cpu.o build/mac/mac_sys.o build/mac/pixel_to_compute.o build/mac/rect_vertex.o build/mac/gpu_awake.o build/mac/hitch.o build/mac/bots_port.o
 build/mac/guest_cpu.o: ../emulator/src/core/arm64/guest_cpu.cpp $(wildcard ../emulator/src/core/arm64/*)
 build/mac/jit_glue.o: mac/jit_glue.cpp ../emulator/src/core/arm64/guest_cpu.h
 build/mac/guest_cpu.o build/mac/jit_glue.o:
@@ -177,6 +177,9 @@ build/mac/rect_vertex.o build/mac/pixel_to_compute.o:
 	@mkdir -p $(@D)
 	$(CXX) -std=c++23 -O2 -g -Wall -isystem $(EXTERNALS)/sirit/externals/SPIRV-Headers/include -c -o $@ $(filter %.cpp,$^)
 build/mac/mac_sys.o: mac/mac_sys.c mac/mac_compat.h
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -c -o $@ $<
+build/mac/bots_port.o: mac/bots_port.c mac/mac_compat.h mac/mac_jit.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
 build/mac/hitch.o: mac/hitch.c
@@ -367,6 +370,8 @@ build/check/abilities_test$(CHECK_SUFFIX): src/d1abilities.c src/d1abilities.h s
 build/check/abilities_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 build/check/sprint_test$(CHECK_SUFFIX): src/d1sprint.c src/d1sprint.h src/d1.h
 build/check/sprint_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
+build/check/damage_test$(CHECK_SUFFIX): src/d1damage.c src/d1damage.h src/d1.h
+build/check/damage_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 build/check/travel_test$(CHECK_SUFFIX): src/d1travel.c src/d1travel.h src/d1.h
 build/check/travel_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 # gcc 16 stops here as gcc 15 does on win_compat_test: an internal error (choose_baseaddr), see there
@@ -444,5 +449,7 @@ run-mods: $(MODS_TEST) $(MODRUN)
 	./$(MODRUN) ../mods/chat ../mods/chat/events.txt > build/mods/chat-session.txt
 	./$(MODRUN) ../mods/ability-colours ../mods/ability-colours/events.txt > build/mods/ability-colours-session.txt
 	./$(MODRUN) ../mods/no-sprint-cooldown ../mods/no-sprint-cooldown/events.txt > build/mods/no-sprint-cooldown-session.txt
+	./$(MODRUN) ../mods/easier-enemies ../mods/easier-enemies/events.txt > build/mods/easier-enemies-session.txt
+	./$(MODRUN) ../mods/free-camera ../mods/free-camera/events.txt > build/mods/free-camera-session.txt
 	./$(MODRUN) ../mods/tower-travel ../mods/tower-travel/events.txt > build/mods/tower-travel-session.txt
 check: run-mods

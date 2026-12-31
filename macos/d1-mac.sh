@@ -262,6 +262,9 @@ cmd_prepare() { # $1 = hosted: only the client patch
     say "ok: client patch $PATCH ($(grep -c "AppVer=\"$APPVER\"" "$PATCH") sections)"
 }
 
+# shellcheck source=macos/voices.sh
+source "$(dirname "${BASH_SOURCE[0]}")/voices.sh"
+
 hosts_names() { awk '/^[[:space:]]*127\.0\.0\.1[[:space:]]/ {print $2}' "$D1_SRC/tools/ps4_setup/d1-hosts.txt" | awk '!seen[$0]++'; }
 
 write_hosts() { # $1 = target address, or empty to remove the block
@@ -507,6 +510,7 @@ cmd_run() {
     local bin; bin="$(bin_dir)"
     local want="${1:-orbit}"      # the session, for export_discord_knobs (the relay loop below reuses $1)
     for f in "$ELF" "$MANIFEST" "$PATCH"; do [[ -f "$f" ]] || die "missing $f: run d1-mac.sh prepare"; done
+    voice_manifest
     for s in shadnet-server d1-responder; do [[ -x "$bin/$s" ]] || die "missing $bin/$s: cargo build --release"; done
     has_lab || die "$LAB_IP is not on lo0: run d1-mac.sh net-up"
     has_hosts || die "hosts redirects missing: run d1-mac.sh net-up"
@@ -598,9 +602,13 @@ EOF
         export D1_CREATE_IF_NEW=1
         # The Mission 1 session has no player store: it gets the Orbit session's store knobs (ps4/profiles/full-game.env)
         if [[ "${1:-orbit}" == mission1 ]]; then
-            export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_BOUNTY_COUNTS=1 D1_STORY_FRONTIER=1 D1_PROFILE_UNLOCKS=1
+            export D1_STORE=1 D1_REWARDS=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_BOUNTY_COUNTS=1 D1_STORY_FRONTIER=1 D1_PROFILE_UNLOCKS=1
             [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
         fi
+    fi
+    # A ready-made Guardian needs a session-local store for the tutorial cache too.
+    if [[ "${1:-orbit}" == mission1 && "${D1_CREATE_GUARDIAN:-}" != 1 ]]; then
+        export D1_STORE=1 D1_REWARDS=1 D1_STORE_CONTROL="$out/store-control.txt" D1_STORE_DIR="${D1_STORE_DIR:-$out/tutorial-store}"
     fi
     # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit or Mission 1 session, as the
     # Windows launcher does (tools/launcher/Start-D1Session.ps1). A copy of the mission folder gets a list made by d1-tower-npcs.py and
@@ -689,6 +697,11 @@ EOF
       native_emu_env
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
       echo "d1-mac: Vulkan driver: KosmicKrisp (bundled)"
+      # Bots: the client without the emulator starts them itself (native/src/d1bots.c), on This PC alone
+      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT
+      if emu_has D1_BOTS_SCRIPT; then
+          export D1_BOTS_PYTHON=python3 D1_BOTS_SCRIPT="$D1_SRC/lab/crucible-bots/bodylab/matchbots.py" D1_SHAD_LOG="$out/emulator.log"
+      fi
       env | grep -E '^(D1_|VK_)' | sort > "$out/emulator-environment.txt"
       D1_GUEST_IP="$LAB_IP" exec ./shadps4 --show-fps -p "$patch" -g "$D1_GAME/eboot.bin" ) \
         >"$out/emulator.log" 2>&1 & local emu=$!; pids+=($emu)
@@ -1094,6 +1107,7 @@ start_emulator_hosted() {
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"   # see run: gamepads as HID devices
       native_emu_env
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
+      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT      # bots are for This PC alone (cmd_run)
       export D1_GUEST_IP="$LAB_IP"
       if [[ "$NET" == contained ]]; then
           # The emulator reads D1_NET_HOSTS as a plain path; it fails closed (refuses everything) on a bad value.
