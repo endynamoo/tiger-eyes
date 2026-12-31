@@ -2277,7 +2277,7 @@ quest_safari	38ad3280	music_cue1	mask:7	fallen	f300fb1f:enc_intro_wave._squad[2]
 quest_safari	38ad3280	music_cue1	start	start		0.0	1	-
 quest_safari	38ad3280	music_cue1	stop	objective_done	phase_raid_bridge_boss.kill_all_generic_objective._player_objective	0.0	1	-
 quest_safari	38ad3280	music_intro	start	start		0.0	1	-
-quest_safari	38ad3280	music_outro	start	objective_done	phase_raid_bridge_boss.kill_all_generic_objective._player_objective	1.6	1	loops, and no stop of it that is sure to come can be ordered
+quest_safari	38ad3280	music_outro	start	objective_done	phase_raid_bridge_boss.kill_all_generic_objective._player_objective	1.6	1	-
 quest_safari	38ad3280	oracle_1_dialog	start	fallen	enc_intro_wave._squad[1]	0.0	1	a squad our scripts do not place
 quest_safari	38ad3280	oracle_2_dialog	start	objcount	phase_raid_bridge.kill_captain_generic_objective._player_objective	0.0	1	cued by an objective's count: which count is not recorded
 quest_safari	38ad3280	oracle_3_dialog	start	objcount	phase_raid_bridge.kill_captain_generic_objective._player_objective	2.8	1	cued by an objective's count: which count is not recorded
