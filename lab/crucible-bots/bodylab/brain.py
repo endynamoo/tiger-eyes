@@ -5414,6 +5414,7 @@ OBJECTIVE = None           # (x, y, z, radius): a zone the bots must hold (gaunt
 MISSION = []
 MISSION_LOG = []
 ENEMY_KILLS = [0]          # enemy kills by bots this run (mission 'clear' counts them)
+KILLED = {}                # bot -> {enemy type: how many it killed in this run} (brainsrun.py: who grows with you finds something on them)
 MISSION_STATE = {'i': 0, 'held': 0.0, 'started': None, 'last': None}
 
 
@@ -6687,7 +6688,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     WEAK.bind(memory)
     for et_, hs_ in memory.get('_enemy_crit', {}).items():
         ENEMY_CRIT[et_] = list(hs_)
-    enemy_last_hit, enemy_kills, enemy_hits, last_enemies = {}, {}, {}, [0.0]
+    KILLED.clear()
+    enemy_last_hit, enemy_kills, enemy_hits, last_enemies = {}, KILLED, {}, [0.0]
     unmatched, tag1_n, u_v_ = [], [0], 0
     by_index = {b_.i: b_ for b_ in brains}
     tap = None
