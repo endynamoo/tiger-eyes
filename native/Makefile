@@ -370,7 +370,7 @@ build/check/abilities_test$(CHECK_SUFFIX): src/d1abilities.c src/d1abilities.h s
 build/check/abilities_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 build/check/sprint_test$(CHECK_SUFFIX): src/d1sprint.c src/d1sprint.h src/d1content.h src/d1.h
 build/check/sprint_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
-build/check/sparrow_test$(CHECK_SUFFIX): src/d1sparrow.c src/d1ammo.c src/d1sparrow.h src/d1content.h src/d1rules.h src/d1.h
+build/check/sparrow_test$(CHECK_SUFFIX): src/d1sparrow.c src/d1sparrow.h src/d1content.h src/d1.h
 build/check/sparrow_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG
 build/check/damage_test$(CHECK_SUFFIX): src/d1damage.c src/d1damage.h src/d1.h
 build/check/damage_test$(CHECK_SUFFIX): CHECK_EXTRA := -UNDEBUG

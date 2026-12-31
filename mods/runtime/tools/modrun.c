@@ -59,6 +59,10 @@ static void sprint_cooldown(void* u, int on) {
     printf("sprint cooldown %s\n", on ? "the game's own" : "none");
 }
 
+static void sparrow_wait(void* u, int on) {
+    printf("the Sparrow's button %s\n", on ? "is held for a second" : "is only pressed");
+}
+
 static void damage(void* u, int dealt, int taken) {
     printf("damage dealt %d%%, taken %d%%\n", dealt, taken);
 }
@@ -115,17 +119,6 @@ static void set_state(const char* s) {
     for (int i = 0; i < 5; i++)
         if (!strcmp(s, names[i])) state = i;
 }
-/* "sparrow none|coming|here|wait|riding|place|room|now": what comes of the next calls ("now": not now) */
-static int sparrow_state;
-static int sparrow(void* u, int ask) {
-    if (ask == D1MOD_SPARROW_CALL) printf("the Sparrow is called\n");
-    return ask == D1MOD_SPARROW_CALL ? 1 : sparrow_state;
-}
-static void set_sparrow(const char* s) {
-    static const char* const names[] = {"nothing", "coming", "here", "none", "wait", "riding", "place", "room", "now"};
-    for (int i = 0; i < (int)(sizeof names / sizeof *names); i++)
-        if (!strcmp(s, names[i])) sparrow_state = i;
-}
 static int button_icons(void* u, const char* controller) {
     printf("button icons: %s\n", controller ? controller : "the game's own");
     return 1;
@@ -175,7 +168,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    D1ModHost host = {NULL, rect, text, text_width, clip, line, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons, damage, camera, picture, sparrow};
+    D1ModHost host = {NULL, rect, text, text_width, clip, line, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons, damage, camera, picture, sparrow_wait};
     D1ModGame game = {"orbit", "", "You", 0, ""};
     char where[16] = "orbit", element[8] = "";
     float w = 1920, h = 1080;
@@ -215,8 +208,6 @@ int main(int argc, char** argv) {
             set_travel(buf + used);
         } else if (!strcmp(word, "travelled")) {
             set_state(buf + used);
-        } else if (!strcmp(word, "sparrow")) {
-            set_sparrow(a);
         } else if (!strcmp(word, "connect") || !strcmp(word, "disconnect")) {
             d1mod_net_state(word[0] == 'c');
         } else if (!strcmp(word, "net")) {

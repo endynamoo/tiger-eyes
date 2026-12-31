@@ -88,6 +88,9 @@ static void ability_colour(void* u, int rgb) {
 static void sprint_cooldown(void* u, int on) {
     note("sprint cooldown %d\n", on);
 }
+static void sparrow_wait(void* u, int on) {
+    note("sparrow wait %d\n", on);
+}
 static void damage(void* u, int dealt, int taken) {
     note("damage %d %d\n", dealt, taken);
 }
@@ -120,13 +123,7 @@ static int picture(void* u, int ask, int value) {
     note("picture %d %d\n", ask, value);
     return 1;
 }
-static int sparrow_state;
-static int sparrow(void* u, int ask) {
-    if (ask == D1MOD_SPARROW_STATE) return sparrow_state;
-    note("sparrow\n");
-    return sparrow_state != D1MOD_SPARROW_COMING;
-}
-static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons, damage, camera, picture, sparrow};
+static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons, damage, camera, picture, sparrow_wait};
 
 static void clear(void) {
     out_n = 0;
@@ -693,59 +690,43 @@ static void free_camera(void) {
     CHECK(start(mods_dir, NULL, "our", "free-camera") == 0);
 }
 
-/* the Sparrow: one call for a key press, a word when it doesn't come, nothing while the mod is off, and never on Our servers */
+/* the second the Sparrow's button is held: away while a mod wants it away, back whichever way that mod ends, and never away on Our servers */
 static void instant_sparrow(void) {
+    const char* r = folder("sparrow");
+    mod(r, "one", "mod.player.sparrowWait(false);");
+    mod(r, "other", "mod.player.sparrowWait(false);");
+    mod(r, "asks", "mod.player.sparrowWait(); mod.player.sparrowWait(true);");
+    mod(r, "wrong", "mod.player.sparrowWait(false); mod.on('draw', () => mod.player.sparrowWait(0));");
+    CHECK(start(r, NULL, "this-pc", "asks") == 1);
+    NOT_SAW("sparrow wait"); /* nobody wants it away */
+    CHECK(d1mod_set_on("one", 1) && d1mod_set_on("other", 1));
+    CHECK(count("sparrow wait 0") == 1 && count("sparrow wait") == 1);
+    CHECK(d1mod_set_on("one", 0));
+    CHECK(count("sparrow wait") == 1); /* the other still does */
+    CHECK(d1mod_set_on("other", 0));
+    CHECK(count("sparrow wait 1") == 1 && count("sparrow wait") == 2);
+    CHECK(d1mod_set_on("wrong", 1));
+    clear();
+    frame(0.1);
+    SAW("sparrowWait needs true or false");
+    SAW("sparrow wait 1\n"); /* it stopped working */
     start(mods_dir, NULL, "this-pc", "");
     CHECK(info("instant-sparrow").name[0] && !info("instant-sparrow").on); /* off until switched on */
     snprintf(where, sizeof where, "world");
     frame(0.1);
-    CHECK(!press(25)); /* the game keeps its key */
-    NOT_SAW("sparrow");
-    CHECK(start(mods_dir, NULL, "this-pc", "instant-sparrow") == 1);
-    snprintf(where, sizeof where, "orbit");
-    frame(0.1);
-    CHECK(!press(25));
-    snprintf(where, sizeof where, "world");
-    frame(0.1);
-    NOT_SAW("sparrow");
-    CHECK(press(25));
-    CHECK(count("sparrow\n") == 1);
-    sparrow_state = D1MOD_SPARROW_COMING;
-    frame(0.1);
-    CHECK(press(25)); /* one at a time: the game says no, and still doesn't get the key */
-    sparrow_state = D1MOD_SPARROW_HERE;
+    NOT_SAW("sparrow wait");
+    CHECK(d1mod_set_on("instant-sparrow", 1)); /* in the middle of the game */
+    CHECK(count("sparrow wait 0") == 1 && count("sparrow wait") == 1);
     clear();
     frame(0.1);
-    NOT_SAW("text"); /* it is there: nothing to say */
-    sparrow_state = D1MOD_SPARROW_PLACE;
-    CHECK(press(25));
-    clear();
-    frame(0.1);
-    SAW("You can't call a Sparrow here.");
-    clear();
-    frame(3);
-    NOT_SAW("Sparrow");
+    CHECK(!press(25) && !press(43)); /* no key of its own: they all stay the game's */
+    NOT_SAW("text");
     CHECK(d1mod_set_on("instant-sparrow", 0));
-    clear();
-    CHECK(!press(25));
-    NOT_SAW("sparrow");
+    CHECK(count("sparrow wait 1") == 1);
     CHECK(start(mods_dir, NULL, "test", "instant-sparrow") == 1);
     CHECK(start(mods_dir, NULL, "our", "instant-sparrow") == 0);
     CHECK(start(mods_dir, NULL, NULL, "instant-sparrow") == 0);
-    sparrow_state = 0;
-    const char* r = folder("sparrow"); /* every answer has its word */
-    mod(r, "asks", "mod.on('draw', () => mod.log(String(mod.player.sparrowState())));");
-    static const char* const words[] = {"undefined", "coming", "here", "none", "wait", "riding", "place", "room", "not now"};
-    CHECK(start(r, NULL, "this-pc", "asks") == 1);
-    for (int i = 0; i < (int)(sizeof words / sizeof *words); i++) {
-        char line[64];
-        sparrow_state = i;
-        clear();
-        frame(0.1);
-        snprintf(line, sizeof line, "log asks: %s\n", words[i]);
-        check(strstr(out, line) != NULL, words[i], __LINE__);
-    }
-    sparrow_state = 0;
+    NOT_SAW("sparrow wait");
 }
 
 /* third person: behind and above the Guardian, off with the key, ended with the mod, and never on Our servers */

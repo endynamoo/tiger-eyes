@@ -65,9 +65,9 @@ void d1_capture_request(void) {}
 static int cooldown = 1;  // of the sprint (tools/sprint_test.c)
 void d1_sprint_cooldown(int on) { cooldown = on; }
 void d1_sprint_frame(void) {}
-static int sparrows;  // called (tools/sparrow_test.c)
-int d1_sparrow_call(void) { return ++sparrows; }
-int d1_sparrow_answer(void) { return 2; }
+static int hold = 1;  // of the Sparrow's button (tools/sparrow_test.c)
+void d1_sparrow_wait(int on) { hold = on; }
+void d1_sparrow_frame(void) {}
 int d1_scene_height(void) { return 1080; }
 int d1_scene_ready(void) { return 1; }
 void d1_scene_want(int height) { (void)height; }
@@ -146,16 +146,16 @@ static void servers(void) {
         {NULL, "this-pc", 1}, {NULL, "test-this-pc", 1}, {NULL, "test", 1}, {"this-pc", NULL, 1},
         {NULL, NULL, 0},      {NULL, "ours", 0},         {"our", "this-pc", 0},
     };
-    state("{\"v\":1,\"on\":{\"no-sprint-cooldown\":true}}");
+    state("{\"v\":1,\"on\":{\"no-sprint-cooldown\":true,\"instant-sparrow\":true}}");
     for (size_t i = 0; i < sizeof start / sizeof *start; i++) {
         if (start[i].own) setenv("D1_MODS_SERVER", start[i].own, 1);
         else unsetenv("D1_MODS_SERVER");
         if (start[i].launcher) setenv("D1_LAUNCHER_SERVERS", start[i].launcher, 1);
         else unsetenv("D1_LAUNCHER_SERVERS");
         d1_mods_start();
-        assert(cooldown == !start[i].runs);
+        assert(cooldown == !start[i].runs && hold == !start[i].runs);
         d1_mods_stop();
-        assert(cooldown == 1);
+        assert(cooldown == 1 && hold == 1);
     }
 }
 
@@ -188,7 +188,6 @@ int main(void) {
     assert(k_host.travel(NULL, D1MOD_TRAVEL_HERE, 0) == 1 && k_host.travel(NULL, D1MOD_TRAVEL_MAY, 93) == 1);
     assert(k_host.travel(NULL, D1MOD_TRAVEL_GO, 93) == 1 && g_go == 93);
     assert(k_host.travel(NULL, D1MOD_TRAVEL_DIRECTOR, 0) == 1 && g_director == 1 && k_host.travel(NULL, D1MOD_TRAVEL_STATE, 0) == D1MOD_TRAVEL_LOADING);
-    assert(k_host.sparrow(NULL, D1MOD_SPARROW_CALL) == 1 && sparrows == 1 && k_host.sparrow(NULL, D1MOD_SPARROW_STATE) == D1MOD_SPARROW_HERE && sparrows == 1);
     g_director = g_outcome = 0;
     g_here = 0;
     g_go = -1;

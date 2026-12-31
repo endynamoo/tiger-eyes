@@ -49,7 +49,7 @@ static void h_capture(void* u, int on) { __atomic_store_n(&g_capture, on, __ATOM
 static int h_join(void* u, const char* session, const char* invitation) { return d1_invite_join(session, invitation); }
 static void h_abilities(void* u, int rgb) { d1_abilities_colour(rgb); }
 static void h_sprint(void* u, int cooldown) { d1_sprint_cooldown(cooldown); }
-static int h_sparrow(void* u, int ask) { return ask == D1MOD_SPARROW_CALL ? d1_sparrow_call() : d1_sparrow_answer(); }
+static void h_sparrow(void* u, int wait) { d1_sparrow_wait(wait); }
 static void h_damage(void* u, int dealt, int taken) { d1_damage(dealt, taken); }
 static int h_camera(void* u, int ask, float a, float b, float c) {
     if (ask == D1MOD_CAMERA_PANORAMA) return d1_camera_panorama();
@@ -70,9 +70,6 @@ static int h_travel(void* u, int ask, int activity) {
 }
 _Static_assert((int)D1MOD_TRAVEL_NOTHING == D1_TRAVEL_NOTHING && (int)D1MOD_TRAVEL_LOADING == D1_TRAVEL_LOADING && (int)D1MOD_TRAVEL_UP == D1_TRAVEL_DIRECTOR &&
                (int)D1MOD_TRAVEL_REFUSED == D1_TRAVEL_REFUSED && (int)D1MOD_TRAVEL_FAILED == D1_TRAVEL_FAILED && (int)D1MOD_TRAVEL_TO == D1_TRAVEL_TO, "the same answers");
-_Static_assert((int)D1MOD_SPARROW_NOTHING == D1_SPARROW_NOTHING && (int)D1MOD_SPARROW_COMING == D1_SPARROW_COMING && (int)D1MOD_SPARROW_HERE == D1_SPARROW_HERE &&
-               (int)D1MOD_SPARROW_NONE == D1_SPARROW_NONE && (int)D1MOD_SPARROW_WAIT == D1_SPARROW_WAIT && (int)D1MOD_SPARROW_RIDING == D1_SPARROW_RIDING &&
-               (int)D1MOD_SPARROW_PLACE == D1_SPARROW_PLACE && (int)D1MOD_SPARROW_ROOM == D1_SPARROW_ROOM && (int)D1MOD_SPARROW_NOT_NOW == D1_SPARROW_NOT_NOW, "the same answers");
 static int h_picture(void* u, int ask, int value) {
     int fixed;
     switch (ask) {
