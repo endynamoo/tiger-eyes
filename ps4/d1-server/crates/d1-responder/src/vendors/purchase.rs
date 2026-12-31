@@ -279,6 +279,25 @@ fn material_exchange_delivers_the_manifest_bundle_for_one_price() {
     assert_eq!(store::count(&s, owner, bucket, currency), before - u64::from(price));
 }
 
+/// Three of Coins: five for seven Strange Coins, on every weekend of Xûr's.
+#[cfg(test)]
+#[test]
+fn xur_sells_three_of_coins_every_weekend() {
+    use crate::store::tests::CHR;
+    use crate::vendors::testing::{market, rich, SATURDAY};
+    let m = market();
+    let sold = &m.sales[&(5, 547)];
+    let (strange_coin, price, bucket) = sold.costs[0];
+    assert_eq!((sold.item, price), (4365, 7));
+    for week in 0..20 {
+        let clock = Clock { unix: SATURDAY + week * 7 * 86_400, stamp: 1 };
+        let mut s = rich();
+        store::give(&mut s, store::owner_of(bucket, CHR), bucket, Item::stack(strange_coin, 7), 0).unwrap();
+        let p = buy_with_quantity(&mut s, &m, CHR, 5, 547, clock, BuyOptions::default(), true).unwrap();
+        assert_eq!((p.item.content, p.item.quantity), (4365, 5));
+    }
+}
+
 /// Brother Vance's three card sales: one for Glimmer alone, two that take the finished card as well.
 #[cfg(test)]
 #[test]

@@ -121,6 +121,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `loot.mission_gear` | The first clear of a mission of the first campaign gives a weapon and a piece of armour (Common below level 15, Uncommon from there on), no engram roll | Project Golden Age's recordings of eleven of the missions (`progression/mission-gear.tsv`); which piece is drawn is not known | community |
 | `loot.drop_chance` | End-of-activity engrams: Rare 400‰, Legendary 100‰, Exotic 10‰ | Needs evidence | placeholder |
 | `husk.drop` | A Blade of Crota (a Knight with a yellow bar) in Fist of Crota leaves the year 1 Husk of the Pit, an Ogre one of the three year 3 ones (level 40, 350 Light), one time in ten | Where from: community; how often: needs evidence | placeholder |
+| `coins.exotic` | A used Three of Coins gives an Exotic engram from the next Ultra defeated or Crucible match finished 5 times in 100, 5 more for each coin since the last Exotic | What it waits for and that it stacks: the item's own text; that a miss raises the next chance and an Exotic starts it over: a guide of 2015; how often: needs evidence (fitted to players' counts of about five coins for one) | placeholder |
 | `relic.drop` | One kill in a hundred leaves a relic of the Sleeper Simulant at any level, until all four are the Gunsmith's | What: the items' own objectives and a public guide; how often: needs evidence | placeholder |
 | `crux.drop` | Crota at level 33 gives a Crux of Crota one time in twenty | Where from: manifest; how often: needs evidence | placeholder |
 | `loot.strike_key` | A strike of the SIVA Crisis or SIVA Crisis Heroic playlist gives a Skeleton Key one time in five | One player's count after update 2.5.0: about one in 4.5 over 46 strikes in each playlist (video cpd2Q3-4DVw); a small sample | community |
@@ -159,7 +160,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 Count:
 - 24 verified;
 - 21 community;
-- 22 placeholder.
+- 23 placeholder.
 
 ## Evidence needed, by rule
 

@@ -79,6 +79,10 @@ pub const LOW_KILL_DROP_UNCOMMON: u32 = KILL_DROP_RARE + KILL_DROP_LEGENDARY;
 pub const HUSK_DROP_PER_CENT: u32 = 10;
 pub const CRUX_DROP_PER_CENT: u32 = 5;
 
+/// `coins.exotic`: of 1000 Ultras or Crucible matches, those that give an Exotic engram after the first Three of Coins; twice as
+/// many after the second in a row that gave none, and so on. ⚠ OURS: it comes to one for 5.3 coins, where players counted about five.
+pub const COIN_PER_MILLE: u32 = 50;
+
 /// `relic.drop`: of 1000 kills, those that leave a relic of the Sleeper Simulant. ⚠ OURS: "pretty common" in a guide.
 pub const RELIC_PER_MILLE: u32 = 10;
 
@@ -103,6 +107,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("kill.xp", "KILL_XP = 20 (D1_KILL_XP; the commonest amount of six live captures, 51539; for a kill whose report names no enemy)"),
     ("item.stat_roll", "uniform between the manifest minimum and maximum"),
     ("husk.drop", "HUSK_DROP_PER_CENT = 10"),
+    ("coins.exotic", "COIN_PER_MILLE = 50, times the coins used since the last Exotic"),
     ("relic.drop", "RELIC_PER_MILLE = 10"),
     ("crux.drop", "CRUX_DROP_PER_CENT = 5"),
     ("records.book_points", "BOOK_POINTS_PER_RECORD = 1000"),

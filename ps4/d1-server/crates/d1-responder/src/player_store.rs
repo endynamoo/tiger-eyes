@@ -9060,10 +9060,17 @@ fn run_drop(m: &Mutex<Store>, serial: u32, id: u64, of: &[u32]) -> anyhow::Resul
     };
     let mut rng = crate::rewards::Rng::new(crate::rewards::seed_from_env(unix_now()) ^ (u64::from(serial) << 32) ^ id);
     let place = crate::players::activity_now().and_then(|i| crate::tables::tables().activities.get(&i)).map_or("", |a| a.name.as_ref());
-    if let Some(relic) = crate::investment::sleeper::on_kill(&mut crate::rewards::Rng::new(rng.next_u64())) {
+    let coin = if crate::investment::counts::was_ultra(of) {
+        let _ops = crate::vendor::between_ops();
+        let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        crate::investment::coins::spend(&mut *s, class, level, &mut crate::rewards::Rng::new(rng.next_u64())).flatten()
+    } else {
+        None
+    };
+    if let Some(relic) = coin.is_none().then(|| crate::investment::sleeper::on_kill(&mut crate::rewards::Rng::new(rng.next_u64()))).flatten() {
         return Ok(relic);
     }
-    let husk = crate::investment::husk::drop(&mut rng, of, place, level, gear_light_now);
+    let husk = coin.or_else(|| crate::investment::husk::drop(&mut rng, of, place, level, gear_light_now));
     let Some(item) = husk.or_else(|| enemy_drops::roll(&mut rng, level, class, enemy_drops::gear_on(), all)) else { return Ok("no drop".into()) };
     let content = crate::content::item_index(item).ok_or_else(|| anyhow::anyhow!("item {item:#010x} has no content index"))?;
     let what = {
@@ -11684,6 +11691,31 @@ mod tests {
         let held = s.chr().items.len();
         assert!(claim_in(&mut s, &claim, Some(&template)).is_err(), "the record is spent");
         assert_eq!(s.chr().items.len(), held);
+    }
+
+    #[test]
+    fn an_ultra_leaves_the_exotic_engram_a_three_of_coins_was_used_for() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let set = [("D1_ENEMY_DROPS", "1"), ("D1_REWARDS", "1")];
+        let was = set.map(|(k, v)| (k, std::env::var(k).ok(), std::env::set_var(k, v)));
+        let left = |of: &[u32]| {
+            let mut s = Store::in_memory(Identity { account: ACCT, character: CHR, profile: PROF }, &lab_sources());
+            s.chr_mut().profile_object = Some(profile_object());
+            s.chr_mut().summary = Some(Summary { level: 40, ..Default::default() }); // old enough for an Exotic
+            s.set_character_attribute("investment.three_of_coins", serde_json::json!([20, true])); // the twentieth: certain
+            let m = Mutex::new(s);
+            let _ = run_drop(&m, 0x8000_0001, 7, of); // the push after it needs the client's codec
+            let mut s = m.into_inner().unwrap();
+            let content = crate::rewards::enemy_drops::take(s.chr_mut().profile_object.as_mut().unwrap(), 0x8000_0001, 7, 0);
+            let tier = content.and_then(crate::content::item_hash).map(|h| crate::rewards::tables::tables().items[&h].tier);
+            (tier == Some(d1_loadout::model::Tier::Exotic), s.character_attribute("investment.three_of_coins").cloned())
+        };
+        let (dreg, ultra) = (left(&[2414]), left(&[1744]));
+        for (k, old, ()) in was {
+            old.map_or_else(|| std::env::remove_var(k), |v| std::env::set_var(k, v));
+        }
+        assert_eq!(dreg, (false, Some(serde_json::json!([20, true]))), "no Ultra: the coin goes on waiting");
+        assert_eq!(ultra, (true, Some(serde_json::json!([0, false]))));
     }
 
     /// A vendor op in flight saves the profile it started from: a drop that did not wait for it would be lost.
