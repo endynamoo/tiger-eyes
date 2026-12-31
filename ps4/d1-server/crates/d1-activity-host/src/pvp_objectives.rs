@@ -79,6 +79,8 @@ pub struct Heard {
     /// Of a kill: who made it, and who died.
     pub killer: Option<CharacterId>,
     pub victim: Option<CharacterId>,
+    /// Who had hurt the one who died, besides the killer.
+    pub assists: Vec<CharacterId>,
     /// What a kill's report says of it, for the bounties ([`kill_facts`]).
     pub of: Vec<u32>,
 }
@@ -91,7 +93,10 @@ impl Heard {
         let names = types.iter().filter_map(|t| catalog.name_hash(*t)).collect();
         let mut heard = Self { names, of: kill_facts(image), ..Self::default() };
         match types.first().and_then(|t| catalog.payload_selector(*t)) {
-            Some(ABOUT_A_KILL) => (heard.killer, heard.victim) = (kill_credit(image).map(u64::from_be_bytes), incident_victim(image).map(u64::from_be_bytes)),
+            Some(ABOUT_A_KILL) => {
+                (heard.killer, heard.victim) = (kill_credit(image).map(u64::from_be_bytes), incident_victim(image).map(u64::from_be_bytes));
+                heard.assists = helpers(image);
+            }
             Some(ABOUT_A_PLAYER) => heard.players = incident_player(image).into_iter().map(u64::from_be_bytes).collect(),
             Some(ABOUT_A_CAPTURE) => heard.players = takers(image),
             _ => {}
@@ -112,6 +117,19 @@ fn takers(image: &[u8]) -> Vec<CharacterId> {
     let bits = image.get(0xD4..0xD8).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize) * 8;
     let n = if bits >= FIRST { body_bits(image, FIRST - 5, 5).unwrap_or(0) as usize } else { 0 };
     (0..n).map(|i| FIRST + RECORD * i).take_while(|at| at + RECORD <= bits).filter_map(|at| body_bits(image, at, 64)).filter(|k| *k != 0).collect()
+}
+
+/// Who helped with a kill (body `0x80800B8C`, the list `0x80804076` in it): 4 bits how many they are, and 215 bits each, which begin
+/// with what the help was (3 bits, 1 more than it is) and the player's key. In two recorded matches 0 is there just when the report
+/// says `assist_damage` and 2 when it says `assist_proximity_killer`. Only the first counts: the board's stat is `damage_assists`.
+fn helpers(image: &[u8]) -> Vec<CharacterId> {
+    const COUNT: usize = 1131;
+    const RECORD: usize = 215;
+    const HURT_THEM: u64 = 1;
+    let bits = image.get(0xD4..0xD8).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize) * 8;
+    let n = if bits >= COUNT + 4 { body_bits(image, COUNT, 4).unwrap_or(0) as usize } else { 0 };
+    let records = (0..n).map(|i| COUNT + 4 + RECORD * i).take_while(|at| at + RECORD <= bits);
+    records.filter(|at| body_bits(image, *at, 3) == Some(HURT_THEM)).filter_map(|at| body_bits(image, at + 3, 64)).filter(|k| *k != 0).collect()
 }
 
 #[cfg(test)]
@@ -136,6 +154,18 @@ pub(crate) mod tests {
         /// A player's record: the key, the side (3 more than it is), and the rest of its 204 bits.
         pub(crate) fn player(self, id: u64, side: i8) -> Self {
             self.put(id, 64).put((side + 3) as u64, 6).put(0, 64).put(0, 64).put(0, 6)
+        }
+
+        /// Nothing up to bit `at`.
+        fn to(mut self, at: usize) -> Self {
+            self.0.resize(at, false);
+            self
+        }
+
+        /// A kill's body: who made it, who died, and who helped (0: hurt them, 2: stood beside the killer).
+        pub(crate) fn kill(killer: u64, victim: u64, helped: &[(u64, u64)]) -> Self {
+            let both = Self::head().to(627).put(killer, 64).to(937).put(victim, 64).to(1131).put(helped.len() as u64, 4);
+            helped.iter().fold(both, |b, (how, who)| b.put(how + 1, 3).player(*who, 16).put(0, 8))
         }
 
         /// The udt 18 image of `types` with this body.
@@ -177,6 +207,17 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(announcements("sparrow_racing"), None);
+    }
+
+    #[test]
+    fn a_kills_report_names_who_helped() {
+        let c = catalog();
+        let read = |bits: Bits| Heard::read(&bits.image(&[734, 1825, 2079, 2695, 3337]), &c);
+        let heard = read(Bits::kill(11, 22, &[(0, 12), (2, 13), (0, 14)]));
+        assert_eq!((heard.killer, heard.victim, heard.assists.as_slice()), (Some(11), Some(22), [12, 14].as_slice()), "13 only stood there");
+        assert!(read(Bits::kill(11, 22, &[])).assists.is_empty());
+        // One who says there are more than the body holds.
+        assert!(read(Bits::head().to(1131).put(15, 4)).assists.is_empty());
     }
 
     #[test]

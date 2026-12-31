@@ -18,17 +18,12 @@
 //!   metadata body; the dying player's `player_died` (2079); `player_resurrected` (3615). The
 //!   Crucible adds `suicide`, `betrayal`, `assist_damage` and the zone captures, which the
 //!   catalogue names. [`classify`] turns one udt 18 into [`Report`]s.
-//! * **Who did it.** ⚠ **STAND-IN ATTRIBUTION.** The kill body is selector 1's metadata: the
-//!   worldserver kill metadata class (`c_incident_metadata_worldserver_kill_interface`, vptr
-//!   `0x190AF20`) names the type `0x80800AAB` (its slot 3 reads cell `0x26AAD40`, paired with
-//!   name hash `0x3240684C`, which `0x80800AAB`'s descriptor carries), two `0x80800E70`
-//!   participants at `+0x18` and `+0x58` whose `+0x28` is the activity player id (the rifle-pickup
-//!   runs). Neither codec decodes a live body yet: d1-rsat lacks field kind `0x19`, and the
-//!   client's codec faults (`0x7201F`) on the live bodies. So the driver credits **the reporting
-//!   connection**: a `kill` chain to the reporter as killer, a `player_died` to the reporter as
-//!   victim, and pairs a kill with a death from another team inside [`DriverConfig::pair_window_ms`].
-//!   This is right only if each console reports its own player's kills and deaths; if the physics
-//!   host reports every kill, it is wrong, and the note's evidence list says what settles it.
+//! * **Who did it** is in the report of a death ([`MatchDriver::death`]): its body names who died, by
+//!   whose hand and who helped ([`Heard`]). Who sends it says nothing: a player's own game tells of
+//!   their death, and the game that simulates a match tells of every bot's as well (two recorded
+//!   matches, 104 deaths). A report that names nobody counts for **the reporting connection**: a
+//!   `kill` chain for the reporter as killer, a `player_died` for the reporter as victim, and a kill
+//!   is paired with a death from another team inside [`DriverConfig::pair_window_ms`].
 //! * **Rounds** (Elimination, Trials) end from the deaths themselves: the clients report no round
 //!   end, so [`crate::pvp`]'s alive count decides.
 //! * **The lifetime** goes 1 (pregame) at the instance's start, 2 (countdown, BullShcript's mapping,
@@ -540,6 +535,8 @@ pub struct MatchDriver {
     first_blood: bool,
     deaths: VecDeque<(CharacterId, Millis)>,
     assists: VecDeque<(CharacterId, Millis)>,
+    /// When a client last told of somebody's death.
+    told: HashMap<CharacterId, Millis>,
     published: Vec<Publish>,
     last_board: Option<ScoreboardState>,
     grants: Vec<(CharacterId, CrucibleOutcome)>,
@@ -615,6 +612,7 @@ impl MatchDriver {
             first_blood: false,
             deaths: VecDeque::new(),
             assists: VecDeque::new(),
+            told: HashMap::new(),
             published: Vec::new(),
             last_board: None,
             grants: Vec::new(),
@@ -784,6 +782,7 @@ impl MatchDriver {
         self.kills.clear();
         self.deaths.clear();
         self.assists.clear();
+        self.told.clear();
         self.zones.clear();
         if round > 1 {
             self.published.push(Publish::Round);
@@ -1018,6 +1017,8 @@ impl MatchDriver {
                 Report::Died => self.deaths.push_back((reporter, now)),
                 Report::Assist => self.assists.push_back((reporter, now)),
                 Report::Revived => {
+                    // Whoever stands again can die again at once.
+                    self.told.remove(&reporter);
                     // shortcut: a revive goes to the only living teammate, with two alive to nobody; read who it was from the
                     // reviver's own report if the bounty must count those. A round's spawn reports this too: only the dead count.
                     if let Some(by) = self.m.only_living_mate(reporter) {
@@ -1051,6 +1052,43 @@ impl MatchDriver {
         self.pair();
         if self.lifetime == 3 {
             self.publish_board();
+        }
+    }
+
+    /// Somebody died, says `reporter`'s game: whoever its body names, else the reporter. Told again within the window it is the same
+    /// death, if nobody got them up in between. A kill of one's own side is a betrayal, and one that names no killer who plays here a misadventure.
+    pub fn death(&mut self, reporter: CharacterId, heard: &Heard, now: Millis) {
+        self.advance_clock(now);
+        let here = |id: &CharacterId| self.members.contains_key(id);
+        let Some(victim) = heard.victim.or(Some(reporter)).filter(here) else { return };
+        let killer = heard.killer.filter(|k| *k != victim && here(k));
+        let helped: Vec<_> = heard.assists.iter().copied().filter(here).map(|a| (a, now)).collect();
+        self.deaths.retain(|d| d.0 != victim);
+        if self.told.insert(victim, now).is_some_and(|at| now.saturating_sub(at) < self.shared.config.pair_window_ms) {
+            return;
+        }
+        let Some(killer) = killer else { return self.heard(victim, heard, now) };
+        tracing::info!("crucible: {victim:#x} was killed by {killer:#x}");
+        self.count(victim, heard);
+        let team = |id| self.members.get(&id).and_then(|m| m.team);
+        let friendly = !self.mode.is_ffa() && team(killer) == team(victim);
+        if !friendly {
+            self.assists.extend(helped);
+        }
+        let kind = if friendly { Report::Betrayal } else { Report::Kill };
+        self.defeated(PendingKill { killer, kind, of: heard.of.clone(), at: now }, victim);
+        if self.lifetime == 3 {
+            self.publish_board();
+        }
+    }
+
+    /// What a bot tells of itself. A client tells of its kills and deaths too ([`Self::death`]), and only a client says who else had a
+    /// part in them: so the bot's kill doesn't count, and its death does if no client tells of it.
+    pub fn bot_report(&mut self, bot: CharacterId, names: &[u32], now: Millis) {
+        let told = self.told.get(&bot).is_some_and(|at| now.saturating_sub(*at) < self.shared.config.pair_window_ms);
+        let names: Vec<u32> = names.iter().copied().filter(|n| ![incidents::ANY_KILL, incidents::KILL].contains(n) && !(told && *n == incidents::PLAYER_DIED)).collect();
+        if !names.is_empty() {
+            self.report(bot, &names, now);
         }
     }
 
@@ -1137,17 +1175,22 @@ impl MatchDriver {
                 Some(k) => {
                     let k = self.kills.remove(k).expect("found");
                     self.deaths.remove(i);
-                    let killer = (k.kind == Report::Kill).then_some(k.killer);
-                    if let Some(killer) = killer {
-                        self.pay_kill(killer, Some(victim), k.of);
-                    }
-                    self.lives.insert(victim, Life { by: killer, ..Life::default() });
-                    self.streak_ends(victim);
-                    self.kill(killer, victim);
+                    self.defeated(k, victim);
                 }
                 None => i += 1,
             }
         }
+    }
+
+    /// `victim` died of this kill; it is the killer's if it was an enemy's.
+    fn defeated(&mut self, k: PendingKill, victim: CharacterId) {
+        let killer = (k.kind == Report::Kill).then_some(k.killer);
+        if let Some(killer) = killer {
+            self.pay_kill(killer, Some(victim), k.of);
+        }
+        self.lives.insert(victim, Life { by: killer, ..Life::default() });
+        self.streak_ends(victim);
+        self.kill(killer, victim);
     }
 
     /// Whose waiting assists are for `killer`'s defeat of `victim`.
@@ -1458,12 +1501,6 @@ impl MatchRegistry {
         Ok(())
     }
 
-    pub fn report(&mut self, host: u64, reporter: CharacterId, names: &[u32], of: &[u32], now: Millis) {
-        if let Some(d) = self.matches.get_mut(&host) {
-            d.report_kill(reporter, names, of, now);
-        }
-    }
-
     /// See [`MatchDriver::heard`].
     pub fn heard(&mut self, host: u64, reporter: CharacterId, heard: &Heard, now: Millis) {
         if let Some(d) = self.matches.get_mut(&host) {
@@ -1480,14 +1517,17 @@ impl MatchRegistry {
         })
     }
 
-    /// `victim`'s own game says they died by `killer`'s hand: a kill, or a betrayal on one team. `heard`: the whole report.
-    pub fn death(&mut self, host: u64, victim: CharacterId, killer: CharacterId, heard: &Heard, now: Millis) {
+    /// See [`MatchDriver::death`].
+    pub fn death(&mut self, host: u64, reporter: CharacterId, heard: &Heard, now: Millis) {
         if let Some(d) = self.matches.get_mut(&host) {
-            d.count(victim, heard);
-            let team = |id| d.member(id).and_then(|m| m.team);
-            let friendly = !d.mode.is_ffa() && team(killer) == team(victim);
-            d.report_kill(killer, &[if friendly { incidents::BETRAYAL } else { incidents::KILL }], &heard.of, now);
-            d.report(victim, &[incidents::PLAYER_DIED], now);
+            d.death(reporter, heard, now);
+        }
+    }
+
+    /// See [`MatchDriver::bot_report`].
+    pub fn bot_report(&mut self, host: u64, bot: CharacterId, names: &[u32], now: Millis) {
+        if let Some(d) = self.matches.get_mut(&host) {
+            d.bot_report(bot, names, now);
         }
     }
 

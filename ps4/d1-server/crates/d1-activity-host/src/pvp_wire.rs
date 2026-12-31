@@ -530,15 +530,10 @@ impl CrucibleConn {
                 let (Some(host), Some(me)) = (self.host, self.me) else { return };
                 let heard = Heard::read(struct_image, &self.config.catalog);
                 if let Ok(mut r) = self.config.registry.lock() {
-                    // The dying player's game reports the kill, with both players in its body.
-                    let died = heard.names.contains(&crate::pvp_driver::incidents::PLAYER_DIED);
-                    let killer = r.get(host).filter(|_| died).and_then(|d| d.members().map(|m| m.id()).find(|id| *id != me && crate::state::body_names(struct_image, *id)));
-                    match killer {
-                        Some(killer) => {
-                            tracing::info!("crucible: {me:#x} was killed by {killer:#x}");
-                            r.death(host, me, killer, &heard, ms);
-                        }
-                        None => r.heard(host, me, &heard, ms),
+                    if heard.names.contains(&crate::pvp_driver::incidents::PLAYER_DIED) {
+                        r.death(host, me, &heard, ms);
+                    } else {
+                        r.heard(host, me, &heard, ms);
                     }
                 }
             }
@@ -1217,7 +1212,7 @@ impl CrucibleConn {
         let names: Vec<u32> = incidents.iter().filter_map(|t| self.config.catalog.name_hash(*t)).collect();
         let ms = self.config.ms(now);
         if let Ok(mut r) = self.config.registry.lock() {
-            r.report(host, character, &names, &[], ms);
+            r.bot_report(host, character, &names, ms);
         }
         tracing::info!("crucible: bot {character:#x} reports {incidents:?}");
     }
@@ -1235,6 +1230,7 @@ mod tests {
     use super::*;
     use crate::pvp_driver::tests::{data, identity, playlist_of};
     use crate::pvp_driver::{incidents, DriverConfig, MatchRegistry, Shared};
+    use crate::pvp_objectives::tests::Bits;
     use crate::rewards::{ActivityOutcome, ActivityRewards, CharacterRef, RecordingRewards};
     use crate::row_encoders::{EncodedFrame, KIND_LIFETIME};
 
@@ -1343,16 +1339,9 @@ mod tests {
         ClientMessage::Other { user_defined_type: 18, struct_image: image }
     }
 
-    /// [`incident`] with `players` named in its body, from an odd bit as the live bodies do.
-    fn incident_naming(indices: &[u32], players: &[u64]) -> ClientMessage {
-        let ClientMessage::Other { user_defined_type, mut struct_image } = incident(indices) else { unreachable!() };
-        struct_image[0xD4..0xD8].copy_from_slice(&100u32.to_le_bytes());
-        for (i, p) in players.iter().enumerate() {
-            for (k, b) in (u128::from(*p) << 61).to_be_bytes().iter().enumerate() {
-                struct_image[0xD8 + 20 * i + k] = *b;
-            }
-        }
-        ClientMessage::Other { user_defined_type, struct_image }
+    /// A client's report that `killer` (0: nobody) killed `victim`, with those who helped (see [`Bits::kill`]).
+    fn killed(killer: u64, victim: u64, helped: &[(u64, u64)]) -> ClientMessage {
+        ClientMessage::Other { user_defined_type: 18, struct_image: Bits::kill(killer, victim, helped).image(&[734, 1825, 2079, 2695]) }
     }
 
     const KILL_CHAIN: [u32; 2] = [734, 1825];
@@ -2173,12 +2162,62 @@ mod tests {
             let board = b.registry.lock().unwrap().get(HOST).unwrap().scoreboard();
             board.players[at].stats.iter().find(|s| s.name_hash == crate::pvp::fnv1(name)).map_or(0.0, |s| s.value)
         };
-        let chain = [KILL_CHAIN[0], KILL_CHAIN[1], DIED[0]];
-        conns[1].on_client_message(&incident_naming(&chain, &[two, one, two]), HOST, 470, Some(1), false, b.at(11_000));
+        conns[1].on_client_message(&killed(one, two, &[]), HOST, 470, Some(1), false, b.at(11_000));
         assert_eq!((stat(one_at, "kills"), stat(two_at, "kills"), stat(two_at, "deaths")), (1.0, 0.0, 1.0));
         assert!(b.rewards.lock().unwrap().guardians[0].2.starts_with(&DIED), "what the report says of the kill goes with it");
-        conns[1].on_client_message(&incident_naming(&chain, &[two, two]), HOST, 470, Some(1), false, b.at(12_000));
+        conns[1].on_client_message(&killed(0, two, &[]), HOST, 470, Some(1), false, b.at(12_000));
         assert_eq!((stat(one_at, "kills"), stat(two_at, "kills"), stat(two_at, "deaths")), (1.0, 0.0, 2.0));
+    }
+
+    /// In a match with bots the player's game tells of every death. It counts for whom the body names, not for who tells it, and once,
+    /// though the bots tell of it as well.
+    #[test]
+    fn a_death_counts_for_those_its_report_names() {
+        let b = Bench::new("clash", None, DriverConfig::default());
+        let mut conns = [b.conn(0)];
+        const BOT: u64 = 0xCB0B_0000_0000_0000;
+        let me = crate::pvp_driver::tests::id(1);
+        b.registry.lock().unwrap().formed(crate::pvp_driver::MatchSetup { host: HOST, map: b.map, playlist: b.line.playlist.unwrap(), expected_players: Some(4), fireteams: vec![11, 22] });
+        conns[0].on_client_message(&join_request(&identity(1, 11), 11), HOST, 470, Some(0), true, b.at(0));
+        for (bot, fireteam) in [(BOT | 1, 11), (BOT | 2, 22), (BOT | 3, 22)] {
+            conns[0].bot_join(bot, fireteam, b.at(0));
+        }
+        run(&b, &mut conns, 0, 10_500);
+        let board = || b.registry.lock().unwrap().get(HOST).unwrap().scoreboard();
+        // Kills, deaths and assists of the player and the three bots.
+        let rows = || {
+            [me, BOT | 1, BOT | 2, BOT | 3].map(|who| {
+                let p = board().players.into_iter().find(|p| p.character_key == who.to_string());
+                ["kills", "deaths", "assists"].map(|n| p.iter().flat_map(|p| &p.stats).find(|s| s.name_hash == crate::pvp::fnv1(n)).map_or(0, |s| s.value as u32))
+            })
+        };
+        let says = |c: &mut CrucibleConn, m: ClientMessage, at: u64| {
+            c.on_client_message(&m, HOST, 470, Some(0), true, b.at(at));
+        };
+        // One bot kills another, which says so before the player's game does; the killer says it later.
+        conns[0].bot_report(BOT | 2, &[2079], b.at(10_800));
+        says(&mut conns[0], killed(BOT | 1, BOT | 2, &[(0, me), (2, BOT | 3)]), 11_000);
+        conns[0].bot_report(BOT | 1, &[1825], b.at(11_500));
+        run(&b, &mut conns, 11_500, 13_000);
+        assert_eq!(rows(), [[0, 0, 1], [1, 0, 0], [0, 1, 0], [0, 0, 0]], "the player helped, and did not die");
+        // The player kills one, which says so afterwards.
+        says(&mut conns[0], killed(me, BOT | 3, &[]), 14_000);
+        conns[0].bot_report(BOT | 3, &[2079], b.at(14_400));
+        run(&b, &mut conns, 14_400, 16_000);
+        assert_eq!(rows(), [[1, 0, 1], [1, 0, 0], [0, 1, 0], [0, 1, 0]]);
+        assert_eq!(b.rewards.lock().unwrap().guardians.len(), 1, "the player's kill is paid");
+        // One who is not in the match, and a bot's death no client tells of.
+        says(&mut conns[0], killed(me, 9, &[]), 17_000);
+        conns[0].bot_report(BOT | 3, &[2079], b.at(18_000));
+        run(&b, &mut conns, 18_000, 20_000);
+        assert_eq!(rows(), [[1, 0, 1], [1, 0, 0], [0, 1, 0], [0, 2, 0]]);
+        // A kill of one's own side is nobody's.
+        says(&mut conns[0], killed(BOT | 1, me, &[(0, BOT | 2)]), 21_000);
+        run(&b, &mut conns, 21_000, 23_000);
+        assert_eq!(rows(), [[1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 2, 0]]);
+        let mut scores: Vec<f64> = board().teams.iter().map(|t| t.stats.iter().find(|s| s.name_hash == crate::pvp::score_hash()).map_or(0.0, |s| s.value)).collect();
+        scores.sort_by(f64::total_cmp);
+        assert_eq!(scores, [0.0, 200.0], "two kills, one side");
     }
 
     #[test]
