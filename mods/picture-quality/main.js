@@ -62,6 +62,7 @@ mod.on('key', ev => {
     if (!open) {
         if (!ev.down || ev.repeat || ev.key !== mod.settings.open || ev.alt || ev.ctrl) return false;
         open = mod.input.capture(true);
+        row = 0;
         return open;
     }
     if (!ev.down) return false;
