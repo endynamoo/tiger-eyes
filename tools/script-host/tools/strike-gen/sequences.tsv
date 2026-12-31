@@ -5,6 +5,7 @@
 # The event `at` is ours, for a moment none of those rows names: <file>|<def or script>|<line>, once our script has run that line.
 # A looping piece of music needs a stop that is sure to come. Where the recorded stop hangs on a squad, or differs between recordings, a second stop
 # line with 0 recordings follows: it is ours, at the end of that part of the mission. Whichever of the two comes first stops the piece.
+# A strike nobody recorded has 0 recordings on every line: a note above its lines says which recorded one they follow.
 world	bundle	row	op	event	event_row	delay	recordings	left_out
 ?	13dfffbf	13dfffbf/5/65	start	order	bridge_phase03.om_relic_container	0.0	1	row not named by the export
 ?	13dfffbf	13dfffbf/5/65	stop	order	bridge_phase03.om_relic_container	0.3	1	row not named by the export
@@ -2312,6 +2313,23 @@ strike_overlord	d1edbe7a	seq_hss_ovr_040_20	start	report	arena1_door_device	2.8	
 strike_overlord	d1edbe7a	seq_hss_ovr_040_30	start	objective_done	overlord_crux_boss_phase.pf_kill_bosses._player_objective	0.3	1	loops, and no stop of it that is sure to come can be ordered
 strike_overlord	d1edbe7a	seq_hss_ovr_wave_spawn_cabal	start	report	o_device_control_1	0.0	1	plays for different reasons (a pool)
 strike_overlord	d1edbe7a	seq_hss_ovr_wave_spawn_cabal	stop	report	ho_slippery	2.1	1	plays for different reasons (a pool)
+# strike_oyster has no recording. It is the later version of strike_vampire, with the same music rows, the same objectives and the same boss fight: its music
+# follows the same moments (inferred), so its lines are strike_vampire's below, each with 0 recordings of its own, without the three left out there. One delay is ours:
+# 63 comes as the party enters the bay, not 13.8 s later, as our script here puts the next objective up (127) once the party is at the eye.
+strike_oyster	d55d4686	music_cue1	mask:1	with_start	music_cue1	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:1023	objective_up	phase_moonbay_chase.depot_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:127	objective_up	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:2047	objective_up	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:255	objective_done	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:3	objective_up	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:31	objective_done	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:4095	fallen	f35bc347:sq_boss_left_sniper[2]	72.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:511	objective_done	phase_moonbay_tank.kill_tank_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:63	slice	slice 00000038	0.0	0	-
+strike_oyster	d55d4686	music_cue1	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	stop	objective_done	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_intro	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_outro	start	lifetime6	lifetime	0.0	0	-
 strike_pandora	822c64ec	seq_hss_pan_010_20	start	objective_up	pandora_block_goto_phase.pf_objective_block._player_objective	0.0	1	-
 strike_pandora	822c64ec	seq_hss_pan_020_10	start	report	pandora_tower_arena_door_device	0.5	1	a report our scripts do not wait for
 strike_pandora	822c64ec	seq_hss_pan_020_40	start	report	pandora_tower_arena_door_device	0.0	1	a report our scripts do not wait for

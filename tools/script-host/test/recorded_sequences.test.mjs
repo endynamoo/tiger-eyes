@@ -76,8 +76,22 @@ describe("recorded sequences in the scripts", () => {
     assert.deepEqual(bad, []);
   });
 
+  // strikes no recording exists of, and the recorded one each takes its music's moments from
+  const LIKE = { strike_oyster: "strike_vampire" };
+
+  it("a strike with no recording has its music at the moments of the strike it is like", () => {
+    const moment = (l) => [l.row, l.op, l.event, l.event_row.replace(/^[0-9a-f]{8}:/, "")].join(" ");
+    for (const [world, model] of Object.entries(LIKE)) {
+      const [ours, theirs] = [world, model].map((w) => list.filter((l) => l.world === w));
+      assert.ok(ours.length > 0, world);
+      assert.deepEqual(ours.filter((l) => l.recordings !== "0").map((l) => `${l.world} ${l.row} ${l.op}`), [], "it has no recording");
+      const known = new Set(theirs.map(moment));
+      assert.deepEqual(ours.map(moment).filter((m) => !known.has(m)), [], `${world}, as ${model}`);
+    }
+  });
+
   it("a line no recording has is a stop of ours, for a piece whose recorded stop is in the list too", () => {
-    const ours = list.filter((l) => l.recordings === "0" && !isScore(l));
+    const ours = list.filter((l) => l.recordings === "0" && !isScore(l) && !LIKE[l.world]);
     assert.ok(ours.length > 3, `${ours.length} stops of ours`);
     assert.deepEqual(ours.filter((l) => l.op !== "stop" || !list.some((r) => r.world === l.world && r.bundle === l.bundle && r.row === l.row && r.op === "stop" && r.recordings !== "0"))
       .map((l) => `${l.world} ${l.row} ${l.op}`), []);
@@ -454,13 +468,16 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
   });
 
   // the party walks through the strike: the launch tubes, the throne, the moon bay
-  const areas = (world) => {
+  const areas = (world, walk) => {
     const { slices } = readBundlesFile(bundlesPathFor(world, process.env));
-    return [[1, 24], [100, 64], [125, 56]].map(([second, set]) => [second, { type: "active_bundles", bundles: slices.find((s) => s.slice_set === set).bundles }]);
+    return walk.map(([second, set]) => [second, { type: "active_bundles", bundles: slices.find((s) => s.slice_set === set).bundles }]);
   };
-  for (const [world, bay] of [["strike_vampire", 0x9f24395b]]) {
+  for (const [world, bay, walk] of [
+    ["strike_vampire", 0x9f24395b, [[1, 24], [100, 64], [125, 56]]],
+    ["strike_oyster", 0xf35bc347, [[1, 24], [35, 64], [60, 56]]],
+  ]) {
     it(`replay: The Shadow Thief's music (${world}) brings in one part after the other and stops with Taniks, then the end piece plays`, async () => {
-      const { seen, parts, plays, completeAt } = await replay(world, { seconds: 600, at: areas(world) });
+      const { seen, parts, plays, completeAt } = await replay(world, { seconds: 600, at: areas(world, walk) });
       assert.ok(completeAt, "the strike completes");
       assert.deepEqual(parts.filter((p) => p[0] === "music_cue1").map((p) => p[1]), [1, 3, 31, 63, 127, 255, 511, 1023, 2047]);
       const music = seen.filter((s) => /^music_/.test(s[0]));
