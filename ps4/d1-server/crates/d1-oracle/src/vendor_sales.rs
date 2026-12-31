@@ -290,44 +290,115 @@ pub const CHARACTER_LEVEL: u32 = 1_716_568_313;
 /// Stride of a progression definition: `{u32 name hash @+0; steps {u64 count; i64 rel} @+0x08}`, a step `{u32 progress; u16 flag; u16}`.
 pub const PROGRESSION: usize = 0x38;
 
-/// The unlock flag of each character level, level 1 first: every step of `character_level` names one, and the client sets
-/// those of the steps the Guardian has done.
-pub fn parse_level_flags(table: &[u8]) -> Result<Vec<i32>> {
+/// The unlock flag every step of every progression names, `(flag, progression, step)`, steps counted from 1: the client sets
+/// those of the steps done, so the flag of a faction's step N is its rank N.
+pub fn parse_step_flags(table: &[u8]) -> Result<Vec<(u16, u32, usize)>> {
     let (count, first) = list(table, 0x08)?;
-    for i in 0..count {
-        let e = first + i * PROGRESSION;
-        if u32_at(table, e)? == CHARACTER_LEVEL {
-            let (steps, s0) = list(table, e + 0x08)?;
-            return (0..steps).map(|k| Ok(u16_at(table, s0 + k * 8 + 4)?.into())).collect();
-        }
-    }
-    Err(OracleError::Shape("no character_level among the progressions".into()))
-}
-
-/// The character level the sales of one vendor definition ask for, `(sale, level)`: a sale's conditions are the list at `+0x00`
-/// (expressions of `{u32 op, i32 arg}` that must all hold), and one of them is the flag of a level (`levels`,
-/// [`parse_level_flags`]). A level that is only one way of several is left out (emblems: owned, or the class at that level).
-pub fn parse_sale_levels(b: &[u8], levels: &[i32]) -> Result<Vec<(usize, usize)>> {
-    let (count, first) = list(b, 0x28)?;
     let mut out = Vec::new();
     for i in 0..count {
-        let (n, c0) = list(b, first + i * SALE_ELEMENT)?;
-        let mut need = 0;
-        for k in 0..n {
-            let (m, t0) = list(b, c0 + k * 0x10)?;
-            let tokens = (0..m)
-                .map(|j| Ok((u32_at(b, t0 + j * 8)?, u32_at(b, t0 + j * 8 + 4)? as i32)))
-                .collect::<Result<Vec<_>>>()?;
-            for term in condition_terms(&tokens).unwrap_or_default() {
-                let level = levels.iter().position(|f| term == format!("f{f}")).map_or(0, |l| l + 1);
-                need = need.max(level);
+        let e = first + i * PROGRESSION;
+        let (hash, (steps, s0)) = (u32_at(table, e)?, list(table, e + 0x08)?);
+        for k in 0..steps {
+            let flag = u16_at(table, s0 + k * 8 + 4)?;
+            if flag != 0xFFFF {
+                out.push((flag, hash, k + 1));
             }
-        }
-        if need > 0 {
-            out.push((i, need));
         }
     }
     Ok(out)
+}
+
+/// The unlock flag of each character level, level 1 first ([`parse_step_flags`] of `character_level`).
+pub fn parse_level_flags(table: &[u8]) -> Result<Vec<i32>> {
+    let levels: Vec<i32> = parse_step_flags(table)?.into_iter().filter(|s| s.1 == CHARACTER_LEVEL).map(|s| s.0.into()).collect();
+    if levels.is_empty() {
+        return Err(OracleError::Shape("no character_level among the progressions".into()));
+    }
+    Ok(levels)
+}
+
+/// A condition: expressions of `{u32 op, i32 arg}`, all of which must hold.
+pub type Conditions = Vec<Vec<(u32, i32)>>;
+
+/// The conditions of every sale of one vendor definition, by sale: the list at `+0x00` of the sale.
+pub fn parse_sale_conditions(b: &[u8]) -> Result<Vec<Conditions>> {
+    let (count, first) = list(b, 0x28)?;
+    (0..count)
+        .map(|i| {
+            let (n, c0) = list(b, first + i * SALE_ELEMENT)?;
+            (0..n)
+                .map(|k| {
+                    let (m, t0) = list(b, c0 + k * 0x10)?;
+                    (0..m).map(|j| Ok((u32_at(b, t0 + j * 8)?, u32_at(b, t0 + j * 8 + 4)? as i32))).collect()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The character level the sales of one vendor definition ask for, `(sale, level)`: one of a sale's conditions
+/// ([`parse_sale_conditions`]) is the flag of a level (`levels`, [`parse_level_flags`]). A level that is only one way of
+/// several is left out (emblems: owned, or the class at that level).
+pub fn parse_sale_levels(b: &[u8], levels: &[i32]) -> Result<Vec<(usize, usize)>> {
+    let level = |term: &String| levels.iter().position(|f| *term == format!("f{f}")).map_or(0, |l| l + 1);
+    let need = |c: &Conditions| c.iter().flat_map(|e| condition_terms(e).unwrap_or_default()).map(|t| level(&t)).max().unwrap_or(0);
+    Ok(parse_sale_conditions(b)?.iter().map(need).enumerate().filter(|(_, need)| *need > 0).collect())
+}
+
+/// What a flag the sales' conditions read is: `(flag, kind, sub, the (progression, step)s that set it)`.
+pub type ConditionFlag = (u16, u8, u16, Vec<(u32, usize)>);
+
+/// Every sale with conditions, `(vendor, sale, conditions)`, and the flags they read.
+pub fn read_sale_conditions(content: &mut crate::oodle::Content) -> Result<(Vec<(usize, usize, Conditions)>, Vec<ConditionFlag>)> {
+    let (_, _, _, progressions) = content.entry_bytes_for_tag(PROGRESSION_TABLE_TAG)?;
+    let steps = parse_step_flags(&progressions)?;
+    let (_, _, _, table) = content.entry_bytes_for_tag(FLAG_TABLE_TAG)?;
+    let (_, _, _, vendors) = content.entry_bytes_for_tag(VENDOR_TABLE_TAG)?;
+    let mut sales = Vec::new();
+    for v in parse_vendor_table(&vendors)?.into_iter().filter(|v| v.tag != 0 && v.tag != 0xFFFF_FFFF) {
+        let (_, _, _, def) = content.entry_bytes_for_tag(v.tag)?;
+        let of = parse_sale_conditions(&def)?;
+        sales.extend(of.into_iter().enumerate().filter(|(_, c)| !c.is_empty()).map(|(sale, c)| (v.index, sale, c)));
+    }
+    let read: std::collections::BTreeSet<u16> =
+        sales.iter().flat_map(|s| s.2.iter().flatten()).filter(|t| t.0 == 1).map(|t| t.1 as u16).collect();
+    let flags = read
+        .into_iter()
+        .map(|f| {
+            let (kind, sub) = parse_flag(&table, f)?;
+            Ok((f, kind, sub, steps.iter().filter(|s| s.0 == f).map(|s| (s.1, s.2)).collect()))
+        })
+        .collect::<Result<_>>()?;
+    Ok((sales, flags))
+}
+
+/// The sale conditions TSV: `vendor sale condition`, the condition written as in `characters/activity-rules.tsv`.
+pub fn render_sale_conditions_tsv(rows: &[(usize, usize, Conditions)], generator: &str) -> String {
+    let mut s = String::from(
+        "# what a sale asks for beside its price: expressions (`;` between them), all of which must hold, of op:operand (`,` between them)\n\
+         # on the client's stack machine: 1 a flag (vendor-condition-flags.tsv), 2 not, 3 or, 4 and, 10 an unlock value, 11 a constant.\n",
+    );
+    s.push_str(&format!("# GENERATED by {generator} - do not hand-edit.\nvendor\tsale\tcondition\n"));
+    for (vendor, sale, conditions) in rows {
+        let text = |e: &Vec<(u32, i32)>| e.iter().map(|(op, arg)| format!("{op}:{}", *arg as u32)).collect::<Vec<_>>().join(",");
+        s.push_str(&format!("{vendor}\t{sale}\t{}\n", conditions.iter().map(text).collect::<Vec<_>>().join(";")));
+    }
+    s
+}
+
+/// The condition flags TSV: `flag kind sub steps`.
+pub fn render_condition_flags_tsv(rows: &[ConditionFlag], generator: &str) -> String {
+    let mut s = String::from(
+        "# the unlock flags the vendors' sales read (vendor-sale-conditions.tsv).\n\
+         # kind 1: the account keeps it (account object +0x383C + sub), 3: the character's profile (its completion record, by sub), 0 and 2: neither.\n\
+         # steps = progression:step (from 1) of each progression step that sets it: a faction's rank, a character's level; `-` none.\n",
+    );
+    s.push_str(&format!("# GENERATED by {generator} - do not hand-edit.\nflag\tkind\tsub\tsteps\n"));
+    for (flag, kind, sub, steps) in rows {
+        let steps = if steps.is_empty() { "-".into() } else { steps.iter().map(|(p, k)| format!("{p}:{k}")).collect::<Vec<_>>().join(",") };
+        s.push_str(&format!("{flag}\t{kind}\t{sub}\t{steps}\n"));
+    }
+    s
 }
 
 /// Every sale with a level of its own ([`parse_sale_levels`]): `(vendor, sale, level)`.
@@ -677,6 +748,13 @@ mod tests {
             }
         }
         assert_eq!(parse_sale_levels(&b, &levels).unwrap(), [(0, 3)]);
+        assert_eq!(parse_step_flags(&{ table[0x30 + PROGRESSION] ^= 1; table }).unwrap(), [(2532, CHARACTER_LEVEL, 1), (2543, CHARACTER_LEVEL, 2), (2554, CHARACTER_LEVEL, 3)]);
+        let conditions = parse_sale_conditions(&b).unwrap();
+        assert_eq!(conditions, [vec![vec![(1, 2554)], vec![(1, 5021)]], vec![vec![(1, 484), (1, 2543), (3, -1)]]]);
+        let rows: Vec<_> = conditions.into_iter().enumerate().map(|(k, c)| (38, k, c)).collect();
+        assert!(render_sale_conditions_tsv(&rows, "test").ends_with("\nvendor\tsale\tcondition\n38\t0\t1:2554;1:5021\n38\t1\t1:484,1:2543,3:4294967295\n"));
+        let flags = [(2554, 0, 65535, vec![(CHARACTER_LEVEL, 3)]), (5021, 2, 7, vec![])];
+        assert!(render_condition_flags_tsv(&flags, "test").ends_with("\nflag\tkind\tsub\tsteps\n2554\t0\t65535\t1716568313:3\n5021\t2\t7\t-\n"));
         assert!(render_sale_levels_tsv(&[(38, 23, 40)], "test").ends_with("\nvendor\tsale\tlevel\n38\t23\t40\n"));
     }
 

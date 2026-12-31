@@ -42,6 +42,12 @@ pub fn flags(contents: impl IntoIterator<Item = u16>) -> BTreeSet<u16> {
     contents.into_iter().filter_map(|c| table().get(&c).copied()).collect()
 }
 
+/// Whether an account flag is one that an item sets when it is acquired.
+pub fn is_items(sub: u16) -> bool {
+    static T: OnceLock<BTreeSet<u16>> = OnceLock::new();
+    T.get_or_init(|| table().values().copied().collect()).contains(&sub)
+}
+
 /// The field's struct with `flags` set.
 fn image(flags: &BTreeSet<u16>) -> anyhow::Result<Vec<u8>> {
     let s = d1_rsat::schemas()?;

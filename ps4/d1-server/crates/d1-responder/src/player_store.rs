@@ -2169,6 +2169,11 @@ impl Store {
         message
     }
 
+    /// The account flags of every item its Guardians ever held ([`crate::acquired`]).
+    pub fn acquired(&self) -> &std::collections::BTreeSet<u16> {
+        &self.record.account.acquired
+    }
+
     /// The rank of every progression by its hash: the higher of the store's total and what `profile` holds (none is
     /// rank 0). A progression without a profile index and without a total is left out: its rank is not known.
     pub fn ranks(&self, profile: &[u8]) -> BTreeMap<u32, u32> {
