@@ -308,7 +308,8 @@ def invite(env, n, mode, team_of):
     say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind})' for _, p in sorted(who.items())))
     if mod_cfg().get('growing'):                   # whoever is on your side has a level and gear of their own, and gets better with you
         import growing
-        env['CB_GROWING'] = '1'
+        os.environ['CB_GROWING_OF'] = growing.whose()      # (asked for here, and in the programs this one starts)
+        env['CB_GROWING'], env['CB_GROWING_OF'] = '1', os.environ['CB_GROWING_OF']
         for line in growing.set_out([p.p.name for i, p in sorted(who.items()) if team_of(i) == team_of(0)]):
             say(f'growing: {line}')
 
@@ -332,8 +333,7 @@ def one_match(world):
     say(f'{mode["name"]} on {world}: {mode["max_players"]} players ({"free-for-all" if ffa else str(mode["teams"]) + " teams of " + str(mode["team_size"])}), '
         f'{n} bots')
     ensure_mesh(world, key)
-    if env.get('CB_CONTROL'):
-        ensure_places(world, key)
+    ensure_places(world, key)                      # the zones, and in every mode where a team can stand up (spawnmap.py)
     if os.environ.get('CB_NOAFK', '1') == '1':             # a solo test leaves the player idle: no inactivity kick
         rc, out = py('noafk.py', timeout=120)
         say(f'inactivity kick off ({rc})')
@@ -341,7 +341,8 @@ def one_match(world):
 
 
 def ensure_places(world, key):
-    """Where the map's own zones are: places-<key>.json if kept, else read from your packages (modeplaces.py, about 3 s). Without it the bots make zones up."""
+    """Where the map's own things stand: places-<key>.json if kept, else read from your packages (modeplaces.py, about 3 s). Without it the bots make zones up, and until
+    they have seen some of the map both teams stand up where you have been."""
     if os.path.exists(os.path.join(HERE, f'places-{key}.json')):
         return
     try:
