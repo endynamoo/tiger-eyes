@@ -2447,7 +2447,7 @@ strike_vampire	c33d6bb8	music_cue1	start	objective_up	phase_launchtubes_main.kil
 strike_vampire	c33d6bb8	music_cue1	stop	report	ho_boss_damage_final	1.1	1	nothing here starts the piece
 strike_vampire	c33d6bb8	music_intro	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	1	-
 strike_vampire	c33d6bb8	music_outro	start	objective_done	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-venus_portal_1	a8608b10	ascent	start	after	music01	0.0	1	loops, and no stop of it that is sure to come can be ordered
+venus_portal_1	a8608b10	ascent	start	lifetime6	lifetime	0.0	1	-
 venus_portal_1	a8608b10	intro	start	objective_up	engineering_phase.engineering_bubble_objective._player_objective	0.0	1	-
 venus_portal_1	a8608b10	md_s1_m1_d020	start	objective_up	engineering_phase.engineering_bubble_objective._player_objective	0.0	1	-
 venus_portal_1	a8608b10	md_s1_m1_d030	start	objective_done	engineering_phase.engineering_bubble_objective._player_objective	0.0	1	-
@@ -2458,11 +2458,14 @@ venus_portal_1	a8608b10	md_s1_m3_d010_trigger._dialog_sequence	start	objective_d
 venus_portal_1	a8608b10	md_s1_m3_d020	start	report	o_aperture	0.0	1	a report our scripts do not wait for
 venus_portal_1	a8608b10	md_s1_m4_d010	start	objective_done	ruins_phase.kill_squad_ruins._player_objective	6.2	1	nothing recorded within 3 s before it
 venus_portal_1	a8608b10	md_s1_m4_d020	start	after	music01	0.0	1	follows a piece nothing here plays
-venus_portal_1	a8608b10	music01	mask:1	objective_up	ruins_phase.trigger_volume_ruins._player_objective	0.0	1	nothing here starts the piece
-venus_portal_1	a8608b10	music01	mask:3	after	md_s1_m3_d020	2.1	1	nothing here starts the piece
-venus_portal_1	a8608b10	music01	mask:7	placed	ruins_phase.warpstorm03__storm	0.0	1	nothing here starts the piece
-venus_portal_1	a8608b10	music01	start	objective_done	dig_site_phase.trigger_volume_dig_site._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-venus_portal_1	a8608b10	music01	stop	after	md_s1_m4_d010	0.9	1	nothing here starts the piece
+# music01 below: part 3 is recorded 2.1 s after md_s1_m3_d020 (1.9 s long), and that at a report of the aperture, read as our script opening it (inferred). The recorded stop follows a line
+# nothing here says, so ours is at the results, where `ascent`, recorded as it ends, starts (inferred).
+venus_portal_1	a8608b10	music01	mask:1	objective_up	ruins_phase.trigger_volume_ruins._player_objective	0.0	1	-
+venus_portal_1	a8608b10	music01	mask:3	order	o_aperture	4.0	1	-
+venus_portal_1	a8608b10	music01	mask:7	placed	ruins_phase.warpstorm03__storm	0.0	1	-
+venus_portal_1	a8608b10	music01	start	objective_done	dig_site_phase.trigger_volume_dig_site._player_objective	0.0	1	-
+venus_portal_1	a8608b10	music01	stop	after	md_s1_m4_d010	0.9	1	follows a piece nothing here plays
+venus_portal_1	a8608b10	music01	stop	lifetime6	lifetime	0.0	0	-
 venus_portal_2	989f44bc	md_vns02_010_20	start	objective_up	phase_thieves_den_goto.pf_goto_thieves_den._player_objective	1.0	1	-
 venus_portal_2	989f44bc	md_vns02_010_30	start	objective_up	phase_dock_goto.pf_goto_dock._player_objective	0.0	1	-
 venus_portal_2	989f44bc	md_vns02_010_30	stop	objective_done	phase_dock_goto.pf_goto_dock._player_objective	0.0	1	ends by itself
