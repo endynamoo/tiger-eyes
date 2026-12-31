@@ -38,6 +38,9 @@
 //! minutes of the GDC talk). A save writes `<file>.tmp`, flushes it to disk, keeps the old file as
 //! `.prev` and renames the new one over it, so a crash leaves either the old or the new record,
 //! never half of one; an unreadable record (a disk fault) falls back to `.prev` and is kept aside.
+//! A save that fails (a full disk, a file another program holds) is tried again every [`RETRY`]; what it
+//! would have written waits in memory ([`Store::save_or_later`]). A change of several steps is made whole or not
+//! at all ([`Store::whole`]).
 //!
 //! **The trait** other streams use is [`PlayerStore`] (vendors and inventory, rewards, Light,
 //! Grimoire, checkpoints, identity); [`with_store`] lends the responder's store through it.
@@ -959,6 +962,8 @@ pub struct Store {
     pub refund_policies: RefundPolicies,
     /// Changes since the last save that wait for the periodic one.
     dirty: Vec<String>,
+    /// The last save failed: what waits is tried again soon ([`RETRY`]), not at the next periodic save.
+    unwritten: bool,
     /// A 501 was answered and its look is not saved yet: the gate reports created, the record does not
     /// until the look's save (`D1_CREATE_IF_NEW`). Never written to the file.
     pending_created: bool,
@@ -1001,7 +1006,7 @@ impl Store {
     #[allow(dead_code)] // an entry point for streams I, M, J and H; not called by the responder yet
     pub fn in_memory(id: Identity, src: &Sources) -> Store {
         Store { path: None, record: seed(src, id.account, id.character, id.profile), own: id.character, character: id.character, allowed: guardians_allowed(),
-                curves: Curves::load(), rewards: Rewards::load(), refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false, reset_player: None, reset_at: 0 }
+                curves: Curves::load(), rewards: Rewards::load(), refund_policies: RefundPolicies::load(), dirty: Vec::new(), unwritten: false, pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false, reset_player: None, reset_at: 0 }
     }
 
     /// [`Store::open`] for a player named in `identities.json` (allocated on first sight).
@@ -1060,7 +1065,7 @@ impl Store {
         };
         let playing = record.playing.filter(|c| record.characters.contains_key(&soid_key(*c))).unwrap_or(character);
         let mut s = Store { path: Some(path), record, own: character, character: playing, allowed: guardians_allowed(), curves: Curves::load(), rewards: Rewards::load(),
-                            refund_policies: RefundPolicies::load(), dirty: Vec::new(), pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false,
+                            refund_policies: RefundPolicies::load(), dirty: Vec::new(), unwritten: false, pending_created: false, generation: 0, glimmer_paid: None, unsent: Default::default(), acquired_due: false,
                             reset_player, reset_at };
         s.settle_guardians();
         s.note_acquired();
@@ -1421,8 +1426,42 @@ impl Store {
         }
     }
 
-    /// Persist now (with whatever was waiting for the periodic save): [`atomic_write`].
+    /// Persist now (with whatever was waiting for the periodic save): [`atomic_write`]. When that fails the change
+    /// waits, and is tried again ([`RETRY`]).
     pub fn save(&mut self, what: &str) -> anyhow::Result<()> {
+        let done = self.write(what);
+        if done.is_err() && self.dirty.len() < HISTORY {
+            self.touch(what);
+        }
+        done
+    }
+
+    /// [`Store::save`] for a change nobody can be asked for again (a reward, a purchase that is paid): it holds also when
+    /// it can't be written now, and what follows it (its push, the next step) goes ahead.
+    pub fn save_or_later(&mut self, what: &str) {
+        if let Err(e) = self.save(what) {
+            tracing::error!("      ⛔ player store: {what}: not written yet ({e:#}); kept, and tried again every {RETRY:?}");
+        }
+    }
+
+    /// The changes `f` makes, all of them or none: when a step fails, the ones before it are undone, so that no later save
+    /// writes half an action. `f` saves last.
+    pub fn whole<T>(&mut self, f: impl FnOnce(&mut Store) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let before = (self.record.clone(), self.dirty.clone(), self.unsent.clone());
+        let done = f(self);
+        if done.is_err() {
+            (self.record, self.dirty, self.unsent) = before;
+        }
+        done
+    }
+
+    fn write(&mut self, what: &str) -> anyhow::Result<()> {
+        let done = self.write_record(what);
+        self.unwritten = done.is_err();
+        done
+    }
+
+    fn write_record(&mut self, what: &str) -> anyhow::Result<()> {
         let lock = match self.path.as_deref().and_then(Path::parent) {
             Some(dir) => crate::player_reset::lock(dir, self.reset_player.as_deref())?,
             None => None,
@@ -1438,11 +1477,16 @@ impl Store {
             0 => what.to_string(),
             n => format!("{what} (+{n} pending: {})", self.dirty.join("; ")),
         };
-        self.record.history.push(Change { revision: self.record.revision, at: unix_now(), what: what.clone() });
-        let excess = self.record.history.len().saturating_sub(HISTORY);
+        let excess = (self.record.history.len() + 1).saturating_sub(HISTORY);
         self.record.history.drain(..excess);
+        self.record.history.push(Change { revision: self.record.revision, at: unix_now(), what: what.clone() });
         if let Some(path) = &self.path {
-            atomic_write(path, &serde_json::to_vec_pretty(&self.filed())?)?;
+            let written = serde_json::to_vec_pretty(&self.filed()).map_err(anyhow::Error::from).and_then(|b| atomic_write(path, &b));
+            if let Err(e) = written {
+                // Tries that fail for an hour must not push the real changes out of the short list.
+                self.record.history.pop();
+                return Err(e);
+            }
             tracing::warn!("      💾 player store r{}: {what}", self.record.revision);
         }
         self.dirty.clear();
@@ -1491,17 +1535,13 @@ impl Store {
         if self.dirty.is_empty() {
             return Ok(false);
         }
-        self.save(what)?;
+        self.write(what)?;
         Ok(true)
     }
 
     /// The periodic save: saves only when something is waiting.
     pub fn flush(&mut self) -> anyhow::Result<bool> {
-        if self.dirty.is_empty() {
-            return Ok(false);
-        }
-        self.save("periodic save")?;
-        Ok(true)
+        self.save_if_dirty("periodic save")
     }
 
     /// A profile payload the client now has (or will on the next echo). A new payload makes the
@@ -1610,7 +1650,7 @@ impl Store {
         a.slot_instances = c.slot_instances.into_iter().filter(|(slot, _)| a.slots.contains_key(slot)).collect();
         a.next_item_soid = Some(c.next_item_soid);
         a.refunds = c.refunds;
-        self.save(&c.what)?;
+        self.save_or_later(&c.what);
         Ok(events)
     }
 
@@ -2285,6 +2325,8 @@ pub trait PlayerStore {
     // ── persistence ──
     /// Save now (an important event); whatever waited for the periodic save goes with it.
     fn save_now(&mut self, what: &str) -> anyhow::Result<()>;
+    /// [`Store::save_or_later`].
+    fn save_or_later(&mut self, what: &str);
     /// Note a change for the periodic save.
     fn mark_dirty(&mut self, what: &str);
     /// An edited profile (encoded, and its object) and account payload become the store's own; the caller saves.
@@ -2373,6 +2415,10 @@ impl PlayerStore for Store {
 
     fn save_now(&mut self, what: &str) -> anyhow::Result<()> {
         self.save(what)
+    }
+
+    fn save_or_later(&mut self, what: &str) {
+        Store::save_or_later(self, what)
     }
 
     fn mark_dirty(&mut self, what: &str) {
@@ -3103,19 +3149,36 @@ pub fn account_push_file() -> Option<PathBuf> {
     std::env::var_os("D1_ACCOUNT_PUSH_FILE").filter(|p| !p.is_empty()).map(|p| player_file(Path::new(&p), other_account()))
 }
 
-/// The world server's periodic save: every `every`, save if anything is waiting.
+/// How soon a save that failed is tried again (ours).
+const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The world server's periodic save: every `every`, save if anything is waiting; before that only what a failed save left.
 fn start_periodic_save(every: std::time::Duration) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(every);
-        let Some(m) = global() else { return };
-        for m in std::iter::once(m).chain(others()) {
-            if let Ok(mut s) = m.lock() {
+    std::thread::spawn(move || {
+        let mut last = std::time::Instant::now();
+        loop {
+            std::thread::sleep(every.min(RETRY));
+            let Some(m) = global() else { return };
+            let due = last.elapsed() >= every;
+            if due {
+                last = std::time::Instant::now();
+            }
+            save_waiting(std::iter::once(m).chain(others()), due);
+        }
+    });
+}
+
+/// Save what waits in `stores`: all of it when the periodic save is `due`, else only where the last save failed.
+fn save_waiting<'a>(stores: impl IntoIterator<Item = &'a Mutex<Store>>, due: bool) {
+    for m in stores {
+        if let Ok(mut s) = m.lock() {
+            if due || s.unwritten {
                 if let Err(e) = s.flush() {
                     tracing::warn!("      ⛔ player store periodic save: {e:#}");
                 }
             }
         }
-    });
+    }
 }
 
 /// 56578 decoded layout (profile object 0x80801743): the stat-override present byte. Source:
@@ -3192,6 +3255,12 @@ pub fn with_store<T>(f: impl FnOnce(&mut dyn PlayerStore) -> T) -> Option<T> {
     let m = current_store()?;
     let mut s = m.lock().ok()?;
     Some(f(&mut *s))
+}
+
+/// [`with_store`] for a change of several steps: [`Store::whole`]. An error too when the store is off.
+pub fn change_whole<T>(f: impl FnOnce(&mut dyn PlayerStore) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let m = current_store().ok_or_else(|| anyhow::anyhow!("the player store is off"))?;
+    m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.whole(|s| f(s))
 }
 
 /// After a [`PlayerStore`] edit to the profile (XP or reputation): re-encode, save, and push
@@ -3395,7 +3464,7 @@ pub fn grant_equipment(grant_peer: &[u8]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> 
         s.chr_mut().character = Some(character.clone());
     }
     bump_loadout_generation();
-    s.save("a pickup's equipment")?;
+    s.save_or_later("a pickup's equipment");
     Ok((peer, character))
 }
 
@@ -4519,10 +4588,10 @@ fn try_follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::char
         // Under the same lock as the write: a rebuild that snapshotted before it can never commit
         // after it.
         bump_loadout_generation();
-        s.save(&match ready.as_slice() {
+        s.save_or_later(&match ready.as_slice() {
             [one] => format!("equip {:#x}: the loadout follows", one.0),
             _ => format!("sign-on: the loadout follows ({} entries)", ready.len()),
-        })?;
+        });
     }
     queue_loadout_push(peer, key, character)?;
     // A rebuild on the worker follows, so the new item's perks still arrive: asked for only now, so
@@ -4784,7 +4853,7 @@ fn commit_perk_rebuild(
         if stored {
             s.chr_mut().character = Some(character.clone());
         }
-        s.save("rebuilt active perks in peer view")?;
+        s.save_or_later("rebuilt active perks in peer view");
     }
     queue_loadout_push(peer, key, character)?;
     Ok(true)
@@ -5191,7 +5260,7 @@ fn ornament_equipment(instance: u64, plug: Option<u16>) -> anyhow::Result<Option
     if stored {
         s.chr_mut().character = Some(character.clone());
     }
-    s.save(&format!("ornament on {instance:#x}"))?;
+    s.save_or_later(&format!("ornament on {instance:#x}"));
     Ok(Some((peer, character, format!("{note} ({mode})"))))
 }
 
@@ -5254,7 +5323,7 @@ pub fn apply_talent_node(instance: u64, node: i8) -> anyhow::Result<String> {
         s.put_item(instance, &new_element);
         s.chr_mut().roster[peer_at].payload = new_peer.clone();
         bump_loadout_generation();
-        s.save(&format!("talent node {node} of {instance:#x}"))?;
+        s.save_or_later(&format!("talent node {node} of {instance:#x}"));
     }
     drop(turn); // the push waits for the client
     write_push_with_item(&profile, Some((instance, &new_element)))?;
@@ -5289,7 +5358,7 @@ fn prepare_profile_push(s: &mut Store, what: &str) -> anyhow::Result<Option<Vec<
         return Ok(None);
     }
     reencode(s)?;
-    s.save(what)?;
+    s.save_or_later(what); // also unwritten it must go out: re-encoded, it would not be found due again
     Ok(s.chr().profile.clone())
 }
 
@@ -5485,7 +5554,8 @@ pub fn push_account(what: &str) -> anyhow::Result<()> {
     }
     let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     s.record.account.payload = Some(payload);
-    s.save(&format!("{what}: account pushed"))
+    s.save_or_later(&format!("{what}: account pushed"));
+    Ok(())
 }
 
 /// `D1_ACCOUNT_USER_DATA`: keep the client's account user data (investment 701) in the current
@@ -8438,7 +8508,7 @@ fn run_command(cmd: Command) -> anyhow::Result<String> {
         if let Ok(mut s) = m.lock() {
             if !s.chr().played {
                 s.chr_mut().played = true; // a real play event on this store
-                s.save("played")?;
+                s.save_or_later("played");
             }
         }
     }
@@ -8475,19 +8545,19 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
         Command::Checkpoint(a, step) => {
             let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
             s.set_checkpoint(*a, step);
-            s.save(&format!("checkpoint {a} {step}"))?;
+            s.save_or_later(&format!("checkpoint {a} {step}"));
             return Ok(format!("checkpoint {a}: {step}"));
         }
         Command::ClearCheckpoint(a) => {
             let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
             let had = s.clear_checkpoint(*a);
-            s.save(&format!("checkpoint {a} cleared"))?;
+            s.save_or_later(&format!("checkpoint {a} cleared"));
             return Ok(if had { format!("checkpoint {a} cleared") } else { format!("checkpoint {a}: none to clear") });
         }
         Command::Lockout(a, encounter, week) => {
             let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
             s.set_lockout(*a, encounter, *week);
-            s.save(&format!("lockout {a} {encounter} week={week}"))?;
+            s.save_or_later(&format!("lockout {a} {encounter} week={week}"));
             return Ok(format!("lockout {a}: {encounter} paid in week {week}"));
         }
         Command::Grant(g) => return grant_for_player(g),
@@ -8564,7 +8634,7 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
                 let w = s.add_reputation(name, *n);
                 let push = prepare_profile_push(&mut s, &w)?;
                 if push.is_none() {
-                    s.save(&w)?;
+                    s.save_or_later(&w);
                 }
                 (w, push)
             };
@@ -8617,7 +8687,7 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
             let _ops = crate::vendor::between_ops();
             let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
             let w = s.change_unlock_flags(add, clear)?;
-            s.save(&format!("{w} (served from the next sign-on)"))?;
+            s.save_or_later(&format!("{w} (served from the next sign-on)"));
             return Ok(w);
         }
         _ => {}
@@ -8674,7 +8744,7 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
     let (events, glimmer) = {
         let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
         let adopted = adopt_edit(&mut s, &cmd, &encoded, obj)?;
-        s.save(&format!("{cmd:?}: {what}"))?;
+        s.save_or_later(&format!("{cmd:?}: {what}"));
         adopted
     };
     drop(ops);
@@ -8781,7 +8851,7 @@ fn set_card_level(level: u32) -> anyhow::Result<String> {
             s.chr_mut().character = Some(character.clone());
         }
         bump_loadout_generation();
-        s.save(&format!("level {level} on the cards"))?;
+        s.save_or_later(&format!("level {level} on the cards"));
     }
     queue_loadout_push(peer, key, character)?;
     Ok(format!("cards at level {level}"))
@@ -8830,7 +8900,7 @@ fn set_subclass_xp(n: u32) -> anyhow::Result<String> {
         None => crate::vendor::decode_object(&oracle, "0x80801743", &payload, "subclass-xp")?,
     };
     let (instance, element, xp) = change_subclass_xp(&obj, |_| n)?;
-    m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.save(&format!("subclass {instance:#x} XP {xp}"))?;
+    m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.save_or_later(&format!("subclass {instance:#x} XP {xp}"));
     drop(turn);
     write_push_with_item(&payload, Some((instance, &element)))?;
     Ok(format!("subclass {instance:#x} XP set to {xp}"))
@@ -9120,7 +9190,7 @@ fn run_claim(claim: &d1_bap::loot::LootClaim) -> anyhow::Result<String> {
             }
         }
         s.encode_raw_items(encode_item); // what found no free slot is kept too
-        s.save(&what)?;
+        s.save_or_later(&what);
         (what, items.into_iter().map(|(soid, _)| soid).collect::<Vec<_>>())
     };
     push_store_state(m, false, true, &items, &what)?;
@@ -9204,7 +9274,7 @@ pub fn earn_subclass_xp(amount: u32) {
         };
         let (obj, payload) = obj.zip(payload).ok_or_else(|| anyhow::anyhow!("no served profile"))?;
         let (instance, element, xp) = change_subclass_xp(&obj, |x| x.saturating_add(amount))?;
-        m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.save(&format!("subclass {instance:#x} XP {xp}"))?;
+        m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.save_or_later(&format!("subclass {instance:#x} XP {xp}"));
         drop(turn);
         write_push_with_item(&payload, Some((instance, &element)))
     })();
@@ -9367,13 +9437,8 @@ fn run_grant(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand) -> anyh
         let before = (s.record.account.slots.clone(), s.record.account.slot_instances.clone());
         let index = remote::ResponderIndex::from_slots(&before.0);
         let class = u32::from(guardian_class(s.chr().profile_object.as_deref()).unwrap_or(0));
-        let summary = match remote::execute_with(&mut *s, g, &index, class, crate::mp::enabled(), template.as_deref()) {
-            Ok(summary) => summary,
-            Err(e) => {
-                s.encode_raw_items(encode_item); // what it put before it failed
-                return Err(e);
-            }
-        };
+        // Refused halfway, it leaves nothing: stacks kept from an earlier grant would be given again by the next one.
+        let summary = s.whole(|s| remote::execute_with(s, g, &index, class, crate::mp::enabled(), template.as_deref()))?;
         // Encoded before the turn goes: after it, the store's element is the only one written.
         let delivered: Vec<(u64, Vec<u8>)> = summary.delivered.iter()
             .filter_map(|id| s.chr().items.iter().find(|i| i.soid == *id).map(|i| (i.soid, i.element.clone())))
@@ -9381,7 +9446,7 @@ fn run_grant(m: &Mutex<Store>, g: &crate::rewards::remote::GrantCommand) -> anyh
         let items = put_encoded(&mut s, &delivered, "rewards");
         s.encode_raw_items(encode_item); // what found no free slot is kept too
         note_granted(g, &delivered);
-        s.save(&format!("rewards: {}", summary.line))?;
+        s.save_or_later(&format!("rewards: {}", summary.line));
         let after = (s.record.account.slots.clone(), s.record.account.slot_instances.clone());
         let wallet = after != before;
         let profile = s.chr().profile_stale && s.chr().profile_object.is_some();
@@ -9530,7 +9595,7 @@ fn push_store_state(m: &Mutex<Store>, wallet: bool, profile: bool, items: &[u64]
             let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
             if s.chr().profile_stale {
                 reencode(&mut s)?;
-                s.save(what)?;
+                s.save_or_later(what);
             }
             s.chr().profile.clone().unwrap_or_default()
         };
@@ -9574,8 +9639,8 @@ pub fn note_handoff(s: &mut Store, h: &crate::rewards::remote::HandOffCommand, s
     // The completion goes into field [6] unless the profile already shows it.
     let shown = s.chr().summary.as_ref().and_then(|x| x.activity);
     let complete = from.filter(|f| shown != Some((*f, true)));
-    s.save(&format!("handoff: next activity {}{}{}", h.next, from.map(|f| format!(" after {f}")).unwrap_or_default(),
-                    if retargeted { " (named another key; one player per responder)" } else { "" }))?;
+    s.save_or_later(&format!("handoff: next activity {}{}{}", h.next, from.map(|f| format!(" after {f}")).unwrap_or_default(),
+                             if retargeted { " (named another key; one player per responder)" } else { "" }));
     Ok((record, complete))
 }
 
@@ -9623,7 +9688,7 @@ fn run_completed(m: &Mutex<Store>, hash: u32, aside: bool) -> anyhow::Result<Str
             let (xp, level) = s.chr().summary.as_ref().map_or((0, 1), |x| (x.xp, x.level));
             let revision = s.record.revision + 1;
             let e = s.record_completion(index, xp, level, revision);
-            s.save(&format!("activity {index} completed aside"))?;
+            s.save_or_later(&format!("activity {index} completed aside"));
             e
         };
         for e in &events {
@@ -9642,7 +9707,7 @@ fn run_uncompleted(m: &Mutex<Store>, hash: u32) -> anyhow::Result<String> {
     let w = run_command(Command::Uncomplete(index))?;
     let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     if s.chr_mut().completions.remove(&index).is_some() {
-        s.save(&format!("activity {index} completion record dropped"))?;
+        s.save_or_later(&format!("activity {index} completion record dropped"));
     }
     Ok(format!("activity {index} ({hash:#010x}) uncompleted: {w}"))
 }
@@ -9662,7 +9727,7 @@ fn run_recompleted(m: &Mutex<Store>, hash: u32) -> anyhow::Result<String> {
     entry.count = entry.count.max(1);
     entry.xp_after = xp;
     entry.revision = revision;
-    s.save(&format!("activity {index} completion restored"))?;
+    s.save_or_later(&format!("activity {index} completion restored"));
     drop(s);
     crate::vendor::hand_out_mission_items(crate::players::current());
     Ok(format!("activity {index} ({hash:#010x}) recompleted: {w}"))
@@ -9676,7 +9741,7 @@ fn note_subclass_earned(m: &Mutex<Store>, index: u16) -> anyhow::Result<String> 
     if !earned.contains(&index.into()) {
         earned.push(index.into());
         s.set_character_attribute(ATTR_EARNED, earned.into());
-        s.save(&format!("activity {index}: the subclass is earned"))?;
+        s.save_or_later(&format!("activity {index}: the subclass is earned"));
     }
     drop(s);
     crate::vendor::hand_out_mission_items(crate::players::current());
@@ -12675,6 +12740,109 @@ mod tests {
         s.save_now("purchase").unwrap();
         assert!(s.record.history.last().unwrap().what.contains("bounty progress"), "an important save carries what waited");
         assert!(!s.flush().unwrap());
+    }
+
+    /// The disk is full, or another program holds the file. What was paid stays in memory and is written once, as soon as it can be.
+    #[test]
+    fn a_reward_that_cannot_be_written_yet_is_written_later_and_once() {
+        let d = tempdir("written-later");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        let tmp = sidecar(m.lock().unwrap().path().unwrap(), "tmp");
+        let on_disk = || open(&d.0, &lab_sources()).currency(GLIMMER_CONTENT);
+        m.lock().unwrap().adjust_currency(GLIMMER_CONTENT, -100).unwrap(); // the lab's wallet is full
+        m.lock().unwrap().save("spent").unwrap();
+        let held = on_disk();
+        let short = m.lock().unwrap().record.history.len();
+        m.lock().unwrap().mark_dirty("bounty progress");
+        save_waiting([m], false);
+        assert!(m.lock().unwrap().is_dirty(), "no save has failed: that waits for the periodic one");
+        std::fs::create_dir(&tmp).unwrap(); // a folder where the new file is written first: every save fails
+        {
+            let mut s = m.lock().unwrap();
+            s.deliver_stack(GLIMMER_CONTENT, crate::content::bucket_of(GLIMMER_CONTENT).unwrap(), 7).unwrap();
+            s.save_or_later("rewards: a chest");
+        }
+        for _ in 0..3 {
+            save_waiting([m], false);
+        }
+        assert_eq!((m.lock().unwrap().currency(GLIMMER_CONTENT), on_disk()), (held + 7, held));
+        assert_eq!(m.lock().unwrap().record.history.len(), short, "tries that failed are no changes");
+        std::fs::remove_dir(&tmp).unwrap();
+        save_waiting([m], false);
+        assert_eq!(on_disk(), held + 7);
+        let saved = m.lock().unwrap().record.history.last().unwrap().what.clone();
+        assert_eq!(saved, "periodic save (+2 pending: bounty progress; rewards: a chest)");
+        let revision = m.lock().unwrap().record.revision;
+        save_waiting([m], false);
+        save_waiting([m], true);
+        assert_eq!((m.lock().unwrap().record.revision, on_disk()), (revision, held + 7), "written once");
+    }
+
+    /// A grant that is refused halfway: the stacks an earlier one left were put in their buckets first, and stayed there while the
+    /// record still owed them.
+    #[test]
+    fn a_grant_that_fails_halfway_pays_nothing_and_what_was_owed_is_paid_once() {
+        use crate::rewards::{currencies::WEAPON_PARTS, remote};
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rewards = std::env::var_os("D1_REWARDS");
+        std::env::set_var("D1_REWARDS", "1");
+        let d = tempdir("grant-halfway");
+        let mut s = open(&d.0, &lab_sources());
+        s.chr_mut().profile_object = Some(profile_object());
+        let owed = serde_json::json!([[format!("c{CHR:x}"), WEAPON_PARTS, 7]]);
+        s.set_character_attribute(remote::ATTR_STACKS, owed.clone());
+        s.save("an earlier grant").unwrap();
+        let before = s.record.clone();
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let who = format!("{CHR:#018x}");
+        let refused = run_grant(m, &remote::parse(&[&who, "0", "completed", "item=1"]).unwrap());
+        TEST_STORE.with(|t| t.set(None));
+        match rewards {
+            Some(v) => std::env::set_var("D1_REWARDS", v),
+            None => std::env::remove_var("D1_REWARDS"),
+        }
+        assert!(format!("{:#}", refused.unwrap_err()).contains("not in the manifest"), "no such item");
+        let mut s = m.lock().unwrap();
+        assert_eq!(s.record, before);
+        s.save("the next change").unwrap();
+        let mut s = open(&d.0, &lab_sources());
+        let parts = crate::content::item_index(WEAPON_PARTS).unwrap();
+        assert_eq!((s.currency(parts), s.character_attribute(remote::ATTR_STACKS)), (0, Some(&owed)));
+        let index = remote::ResponderIndex::from_slots(&s.record.account.slots);
+        let next = remote::parse(&[&who, "0", "completed", &format!("stacks={WEAPON_PARTS}:1")]).unwrap();
+        s.whole(|s| remote::execute_with(s, &next, &index, 0, true, None)).unwrap();
+        assert_eq!((s.currency(parts), s.character_attribute(remote::ATTR_STACKS)), (8, Some(&serde_json::json!([]))));
+    }
+
+    /// The whole way of a finished mission while the save can't be written: the client is told, and all of it is written afterwards.
+    #[test]
+    fn a_mission_finished_while_the_disk_is_full_is_paid_and_saved_later() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let d = tempdir("mission-disk-full");
+        let push = d.0.join("profile-push.bin");
+        std::env::set_var("D1_PROFILE_PUSH_FILE", &push);
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        m.lock().unwrap().chr_mut().profile_object = Some(profile_object());
+        let tmp = sidecar(m.lock().unwrap().path().unwrap(), "tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let done = run_completed(m, crate::tables::tables().activities[&172].hash, false);
+        TEST_STORE.with(|t| t.set(None));
+        std::env::remove_var("D1_PROFILE_PUSH_FILE");
+        take_loadout_push();
+        done.unwrap();
+        assert!(push.exists(), "the client hears of it");
+        assert!(!open(&d.0, &lab_sources()).completions().contains_key(&172));
+        std::fs::remove_dir(&tmp).unwrap();
+        save_waiting([m], false);
+        let (saved, s) = (open(&d.0, &lab_sources()), m.lock().unwrap());
+        assert_eq!(saved.completions().get(&172).map(|c| c.count), Some(1));
+        assert_eq!((saved.xp(), saved.chr().profile.as_ref()), (s.xp(), s.chr().profile.as_ref()));
     }
 
     #[test]

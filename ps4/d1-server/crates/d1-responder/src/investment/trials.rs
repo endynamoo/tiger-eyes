@@ -294,7 +294,8 @@ pub fn on_match(word: &str) -> Option<Played> {
         // The card is written; what the client is told of its flags it hears with the next sign-on.
         let open = |s: &mut dyn crate::player_store::PlayerStore| -> anyhow::Result<()> {
             s.change_unlock_flags(&[LIGHTHOUSE], &[])?;
-            s.save_now("the Lighthouse is open")
+            s.save_or_later("the Lighthouse is open");
+            Ok(())
         };
         let note = match flawless.then(|| crate::player_store::with_store(open)) {
             Some(Some(Err(e))) => format!("{note}; its flag {LIGHTHOUSE} was NOT set: {e:#}"),
