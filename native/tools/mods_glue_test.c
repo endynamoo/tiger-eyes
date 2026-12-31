@@ -65,6 +65,9 @@ void d1_capture_request(void) {}
 static int cooldown = 1;  // of the sprint (tools/sprint_test.c)
 void d1_sprint_cooldown(int on) { cooldown = on; }
 void d1_sprint_frame(void) {}
+static int sparrows;  // called (tools/sparrow_test.c)
+int d1_sparrow_call(void) { return ++sparrows; }
+int d1_sparrow_answer(void) { return 2; }
 int d1_scene_height(void) { return 1080; }
 int d1_scene_ready(void) { return 1; }
 void d1_scene_want(int height) { (void)height; }
@@ -185,6 +188,7 @@ int main(void) {
     assert(k_host.travel(NULL, D1MOD_TRAVEL_HERE, 0) == 1 && k_host.travel(NULL, D1MOD_TRAVEL_MAY, 93) == 1);
     assert(k_host.travel(NULL, D1MOD_TRAVEL_GO, 93) == 1 && g_go == 93);
     assert(k_host.travel(NULL, D1MOD_TRAVEL_DIRECTOR, 0) == 1 && g_director == 1 && k_host.travel(NULL, D1MOD_TRAVEL_STATE, 0) == D1MOD_TRAVEL_LOADING);
+    assert(k_host.sparrow(NULL, D1MOD_SPARROW_CALL) == 1 && sparrows == 1 && k_host.sparrow(NULL, D1MOD_SPARROW_STATE) == D1MOD_SPARROW_HERE && sparrows == 1);
     g_director = g_outcome = 0;
     g_here = 0;
     g_go = -1;

@@ -9,6 +9,7 @@
 
 #include "d1.h"
 #include "d1rules.h"
+#include "d1sparrow.h"
 
 #define EB D1_EBOOT
 // The steps of 0x62F610, which tops up a Guardian's weapons: the entity's weapon holder (FindComponent), the weapon
@@ -64,9 +65,11 @@ static void on_item_action(u64* regs, float* xmm) {
 // PlayerTick(component (rdi), ...) runs each tick; the component's +0x2C is the Guardian's entity handle.
 static void on_player_tick(u64* regs, float* xmm) {
     (void)xmm;
-    if (!atomic_load_explicit(&g_pending, memory_order_relaxed)) return;
+    int sparrow = d1_sparrow_wanted();  // a mod asks for it (d1sparrow.c)
+    if (!sparrow && !atomic_load_explicit(&g_pending, memory_order_relaxed)) return;
     u32 local, entity = at32(regs[9] + 0x2C);
     if (!d1_local_entity(&local) || entity != local) return;
+    if (sparrow) d1_sparrow_tick(entity);
     u32 kinds = atomic_exchange(&g_pending, 0);
     for (u32 kind = 0; kind < 3; kind++)
         if ((kinds & (1u << kind)) && !fill(entity, kind)) d1_log("[ammo] synthesis: no weapon takes kind %u", kind);

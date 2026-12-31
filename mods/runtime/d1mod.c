@@ -528,6 +528,13 @@ static JSValue h_travel(JSContext* c, JSValueConst self, int argc, JSValueConst*
     return answer < 0 ? JS_UNDEFINED : JS_NewBool(c, answer);
 }
 
+/* the player's Sparrow; without one (no such host) there is never an answer */
+static JSValue h_sparrow(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    int32_t ask;
+    if (JS_ToInt32(c, &ask, argv[0])) return JS_EXCEPTION;
+    return JS_NewInt32(c, G.host.sparrow && !G.interrupted ? G.host.sparrow(G.host.user, ask) : 0);
+}
+
 /* a bucket: up to burst at once, then rate per second */
 static int allowed(double* left, double* at, double rate, double burst) {
     double t = d1os_clock();
@@ -803,6 +810,7 @@ static void load(Mod* m) {
     function(c, host, "abilityColour", h_ability_colour, 1);
     function(c, host, "sprintCooldown", h_sprint_cooldown, 1);
     function(c, host, "damage", h_damage, 2);
+    function(c, host, "sparrow", h_sparrow, 1);
     function(c, host, "camera", h_camera, 4);
     function(c, host, "travel", h_travel, 2);
     function(c, host, "picture", h_picture, 2);

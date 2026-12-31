@@ -1,0 +1,15 @@
+{
+    "id": "instant-sparrow",
+    "name": "Instant Sparrow",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "One key, and your Sparrow is there and your Guardian gets on, without the Ghost. Only where the game lets you call it.",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["test", "this-pc"],
+    "settings": [
+        { "key": "call", "type": "key", "label": "Call the Sparrow", "default": "v" }
+    ]
+}

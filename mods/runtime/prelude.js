@@ -71,6 +71,7 @@
         };
     }
 
+    const SPARROW = [undefined, 'coming', 'here', 'none', 'wait', 'riding', 'place', 'room', 'not now'];
     const UPSCALING = ['off', 'fsr1', 'fsr3', 'fsr4', 'metalfx'];
     const mod = {
         id,
@@ -112,6 +113,8 @@
                 if (!percent(dealt) || !percent(taken)) throw new Error('damage needs two percentages from 10 to 1000');
                 host.damage(dealt, taken);
             },
+            sparrow: () => host.sparrow(0) === 1,
+            sparrowState: () => SPARROW[host.sparrow(1)],
         },
         camera: {
             free: on => host.camera(0, on === false ? 0 : 1, 0, 0),

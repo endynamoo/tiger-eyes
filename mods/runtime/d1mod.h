@@ -54,7 +54,14 @@ typedef struct {
     int (*camera)(void*, int ask, float a, float b, float c);
     /* how the picture is made: what is asked is one of D1MOD_PICTURE_* */
     int (*picture)(void*, int ask, int value);
+    /* the player's Sparrow at once, where the game lets one be called: what is asked is one of D1MOD_SPARROW_CALL (1: it was passed on) and
+     * D1MOD_SPARROW_STATE (what came of the last call: one of the answers) */
+    int (*sparrow)(void*, int ask);
 } D1ModHost;
+
+enum { D1MOD_SPARROW_CALL, D1MOD_SPARROW_STATE };
+enum { D1MOD_SPARROW_NOTHING, D1MOD_SPARROW_COMING, D1MOD_SPARROW_HERE, D1MOD_SPARROW_NONE, D1MOD_SPARROW_WAIT, D1MOD_SPARROW_RIDING, D1MOD_SPARROW_PLACE,
+       D1MOD_SPARROW_ROOM, D1MOD_SPARROW_NOT_NOW };
 
 /* SCENE and OUTPUT: how many lines the scene is drawn with, and the picture made of it (0: this game can't tell them apart). UPSCALING: the
  * D1MOD_UP_* in use. CAN: 1 when this card has that one. USE: takes it, and it stays the game's own setting. DRAW: the scene with that many
