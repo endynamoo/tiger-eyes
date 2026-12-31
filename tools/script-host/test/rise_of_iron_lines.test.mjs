@@ -29,6 +29,29 @@ const MISSIONS = [
       phase_rocketyard_boss: [[8, "9cf102d4:pt_welderarea"]],
     },
   },
+  {
+    world: "mission_hound", voice: "bundle_ed59edab", count: 18, slow: 100,
+    walk: {
+      phase_rocketyard_intro: [
+        [48, "cb140fae:phase_rocketyard_intro.hound_10_30_dialogue_player_trigger"],
+        [56, "cb140fae:phase_rocketyard_intro.hound_rocketyard_splicer_ghost_link"],
+        [84, "ed59edab:dialogue_hound_030_010_player_trigger"],
+      ],
+      phase_foundry_arrival: [[8, "9d3694b6:hound_foundry_start_encounter_player_trigger"]],
+      phase_bluff_plaguelands: [[20, "ed59edab:dialogue_hound_bluff_ext_player_trigger"]],
+      phase_bunker_takedown: [
+        [120, "cb140fae:phase_bunker_takedown.bunker_dialogue_50_10_player_trigger"],
+        [215, "7aae6008:bunker_int_destruct_2.o_siva_tendril_cloud"],
+        [225, "7aae6008:bunker_int_destruct_1.o_siva_tendril_cloud"],
+      ],
+      phase_trenches_infiltrate: [
+        [10, "ed59edab:dialogue_hound_bunker_060_010_player_trigger"],
+        [115, "56182075:turret_aagun_destruct_3.o_siva_tendril_cloud"],
+        [125, "56182075:turret_aagun_destruct_1.o_siva_tendril_cloud"],
+        [140, "56182075:turret_aagun_destruct_2.o_siva_tendril_cloud"],
+      ],
+    },
+  },
 ];
 
 const read = (file) => readFileSync(file, "utf8").replace(/\r/g, "");

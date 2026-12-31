@@ -13,13 +13,20 @@ mission_hound_objective bluff_wait_until_guns_generic_objective
 nav_point bluff_guns_nav_point
 mission_hound_goto_nav bluff_goto_bunker_objective
 encounter_handle bundle_d8f569fa
+encounter_handle bundle_ed59edab
 encounter_handle bundle_7aae6008
 
 script init(): pass
 
 script complete(): pass
 
+script sc_moments():
+    bundle_ed59edab.dialogue_hound_bluff_ext_player_trigger.reset()
+    sleep_until(bundle_ed59edab.dialogue_hound_bluff_ext_player_trigger.is_triggered())
+    bundle_ed59edab.reach(7)
+
 script main():
+    sc_moments.wake()
     bluff_wait_until_guns_generic_objective.announce()
     bluff_wait_until_guns_generic_objective._player_objective.nav_point_activate(bluff_guns_nav_point)  # waypoint: by analogy (ours)
     bundle_d8f569fa.begin_bluff()

@@ -305,6 +305,13 @@ const PLAGUE = {
   spec: "hound.mjs",
   extraClass: "none beyond the objective classes",
   encLayout: ENC("mission_hound", "five"),
+  voice: {
+    bundle: "bundle_ed59edab",
+    rows: 41,
+    said: "18 of the 27 lines are said",
+    ours: "The scan of the dead Vandal is written with them (`hound_rocketyard_splicer_ghost_link`), because a line asks for it; it holds nothing. Two triggers carry the number of a line which both transcripts have elsewhere (`030_020` after the foundry is clear, `040_035` once the shield is open): the transcripts are followed.",
+    left: "`cdm_hou_010_020`, `_040_010`, `_040_015`, `_040_020`, `_040_030` and `_060_015` (no speech in the content), `_030_025` (three remarks and no length: whether it ends by itself is not known), `_070_020` and `_070_030` (the tank wakes the guns again and that is stopped: our fight has no such step)",
+  },
   provenance: `${NOCAP("each phase's name, and the names of its objectives and squads, say where it is (the rocketyard, the foundry, the bluff, the bunker, the trenches), the foundry, bluff, bunker and trenches bundles are named for those places, and the mission's own bundles are served in one slice set each")}
 
 **The start slice is inferred:** slice set 112 (\`rocketyard\`). The slice sets of the foundry (168), the bluff (8) and the bunker (32) have no region name found: the phases there are in the region's hash. The bundles served in several worlds are not mission content.`,
@@ -333,8 +340,8 @@ const PLAGUE = {
   openValues: "- 10 s: what completes the entry to the foundry. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which phase and objective each squad belongs to, the grouping of the squads and that each step is waited on are ours.\n",
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); the conditions of every trigger; the bundles' own triggers (their volumes carry other names); the region names of three slice sets.",
   notWritten: [
-    "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them.",
-    "The phases' dialogue triggers and the rocketyard's splicer ghost link.",
+    "The music (`0xed59edab`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).",
+    "The bunker's dialogue triggers `bunker_dialogue_30_20` and `bunker_dialogue_040_035` and the voice bundle's `dialogue_hound_030_020` and `dialogue_hound_bluff_030_25`.",
     "The bundles' triggers (the bluff's three, the bunker's four, the foundry's six; their volumes carry other names), shield barriers, scorch and light-up server objects and enemy objectives.",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
