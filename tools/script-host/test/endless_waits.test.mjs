@@ -54,6 +54,7 @@ const OWN_WAITS = {
   "strike_reliquary_carry:carried": "an object (the core), not a squad",
   "strike_tracker_carry:carried": "an object (the charge or the relic), not a squad",
   "raid_epiphany_statue_lock:bring": "an object (the Relic), not a squad",
+  "raid_epiphany_slam_dunk:sc_relic": "an object (the Relic), not a squad",
   "enc_raid_bridge_oracle:sc_minotaurs": "raid mechanic: one Minotaur at a time; it holds only its own next one",
   "enc_raid_throne_relic:sc_future": "a gate keeper and his guards",
 };
