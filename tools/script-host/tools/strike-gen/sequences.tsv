@@ -497,7 +497,7 @@ act_mars_m07_lowergarden	e44359c7	seq_dialog_valley_gate	stop	objective_done	pha
 act_mars_m07_lowergarden	e44359c7	seq_dialog_valley_teleport	start	report	scp_specops_gate.o_sunken_warpgate	0.2	1	a report our scripts do not wait for
 act_mars_m07_lowergarden	e44359c7	seq_dialog_valley_teleport	stop	objective_done	phase_valley.sp_objective_gate._player_objective	0.0	1	nothing here starts the piece
 act_mars_m07_lowergarden	e44359c7	seq_music_catacombs	mask:1	with_start	seq_music_catacombs	0.0	1	its start is not written
-act_mars_m07_lowergarden	e44359c7	seq_music_catacombs	start	after	seq_dialog_catacombs_statues	0.0	1	loops, and no stop of it that is sure to come can be ordered
+act_mars_m07_lowergarden	e44359c7	seq_music_catacombs	start	after	seq_dialog_catacombs_statues	0.0	1	would play over seq_music_garden, and no stop of it is recorded
 # o_door_lowergarden, for seq_music_garden's stop and seq_music_garden_ambience's start below: recorded as a report of the door. Read as its opening
 # (inferred), which our script orders at the end of the upper garden's fight, where the recording also stops seq_dialog_uppergarden_kill.
 act_mars_m07_lowergarden	e44359c7	seq_music_garden	mask:1	with_start	seq_music_garden	0.0	1	-
@@ -509,15 +509,20 @@ act_mars_m07_lowergarden	e44359c7	seq_music_garden	stop	order	o_door_lowergarden
 act_mars_m07_lowergarden	e44359c7	seq_music_garden_ambience	mask:1	with_start	seq_music_garden_ambience	0.0	1	-
 act_mars_m07_lowergarden	e44359c7	seq_music_garden_ambience	start	order	o_door_lowergarden	0.0	1	-
 act_mars_m07_lowergarden	e44359c7	seq_music_garden_ambience	stop	objective_done	phase_lowergarden.sp_objective_heart_goto._player_objective	0.0	1	-
+act_mars_m07_lowergarden	e44359c7	seq_music_garden_ambience	stop	order	o_device_control_east	0.5	0	-
 act_mars_m07_lowergarden	e44359c7	seq_music_intro	start	start	lifetime	0.0	1	-
-act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:1	with_start	seq_music_lowergarden	0.0	1	its start is not written
+# seq_music_lowergarden below: its start is recorded as a report of the east glyph's control. Read as the order that ends the scan there (inferred). The recording lets seq_music_garden_ambience
+# play on to the heart; ours stops it as this piece starts, so that never two play at once. The part of o_statue_a is read as the statue changing as its minotaur falls (inferred).
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:1	with_start	seq_music_lowergarden	0.0	1	-
 act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:16	objective_done	phase_lowergarden_darkness.sp_objective_kill._player_objective	0.0	1	plays for different reasons (a pool)
-act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:2	order	sp_specops_heart.o_statue_a	0.0	1	nothing here starts the piece
-act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:4	order	sp_specops_heart.o_statue_c	0.0	1	nothing here starts the piece
-act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:8	objective_up	phase_lowergarden_climax.sp_objective_kill._player_objective	0.0	1	nothing here starts the piece
-act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	start	report	o_device_control_east	0.5	1	loops, and no stop of it that is sure to come can be ordered
-act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	stop	fallen	sq_minions_c_minotaur_a	1.1	1	nothing here starts the piece
-act_mars_m07_lowergarden	e44359c7	seq_music_outro	start	after	seq_dialog_lowergarden_outro	0.1	1	loops, and no stop of it that is sure to come can be ordered
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:2	at	act_mars_m07_lowergarden_mission7|main|enc_lowergarden_m07.light_statue_a()	0.0	1	-
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:4	order	sp_specops_heart.o_statue_c	0.0	1	our statue c changes only as the last fight ends
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	mask:8	objective_up	phase_lowergarden_climax.sp_objective_kill._player_objective	0.0	1	-
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	start	order	o_device_control_east	0.5	1	-
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	stop	fallen	sq_minions_c_minotaur_a	1.1	1	can fall in the middle of our fight, and the piece goes on past its end
+act_mars_m07_lowergarden	e44359c7	seq_music_lowergarden	stop	objective_done	phase_lowergarden_climax.sp_objective_kill._player_objective	0.0	0	-
+# seq_music_outro below: recorded at the end of a line nothing here says. It starts where the other missions' closing music starts: at the results (inferred).
+act_mars_m07_lowergarden	e44359c7	seq_music_outro	start	lifetime6	lifetime	0.0	1	-
 act_mars_m07_lowergarden	e44359c7	seq_sound_lowergarden_darkness	start	report	sp_specops_door.o_door	0.0	1	loops, and no stop of it that is sure to come can be ordered
 act_mars_m07_lowergarden	e44359c7	seq_sound_lowergarden_darkness	stop	report	sp_specops_heart.o_spectacle	0.0	1	nothing here starts the piece
 act_moon_m1_launchtubes	2495f541	seq_accel_audio_false_start	start	report	o_device_invis_b	0.0	1	our scripts name it: left to them
