@@ -338,7 +338,8 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
   "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Auto (last used)* follows
   whichever you touched last; prompts in menus change at once, ones in the world the next time they
   appear. The other two keep to the keyboard and mouse or to the controller.
-  Icons with no key of their own keep the controller's picture.
+  Icons with no key of their own keep the controller's picture. The picture of the D-pad ("Tracked items" beside the Ghost)
+  becomes the four emote keys, laid out as on the D-pad.
   The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
   d1native: off is the controller's buttons, on is the choice made here (*Auto (last used)* if that was the
   controller). `D1_KBM_PROMPTS=0` or `1` does the same by hand.

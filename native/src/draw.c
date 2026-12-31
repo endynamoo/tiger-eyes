@@ -5023,12 +5023,12 @@ static VkImageView tex_shown(Tex* x) {
     if (pic <= 0 || pic >= 256) return x->view;
     Tex* k = &shown[pic];
     if (k->view) { k->use_batch = D.flushes + 1; k->use_draw = D.draws; return k->view; }
-    enum { N = 84 };  // twice the game's 42
-    static u8 px[N * N * 4];
+    static u8 px[128 * 128 * 4];
+    const u32 N = (u32)d1_prompts_button_size(pic);
     u32 t[8] = {0, (10u << 20) | (x->key[1] & (0xfu << 26)), (N - 1) | (N - 1) << 14, 0xfac | 8u << 20 | 9u << 28, (N - 1) << 13};
     TexLayout L;
     if (tex_layout(t, 9, &L)) return x->view;
-    d1_prompts_button_draw(pic, px, N);
+    d1_prompts_button_draw(pic, px, (int)N);
     if (tex_upload(k, t, 9, &L, px)) return x->view;
     k->use_batch = D.flushes + 1;
     k->use_draw = D.draws;
