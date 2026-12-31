@@ -1603,15 +1603,19 @@ mission_traitor	532e5a33	jump_enter_dialog	stop	report	timed_blocks_1[4].o_block
 mission_traitor	532e5a33	jump_mid_dialog	start	report	timed_blocks_1[1].o_block	0.8	1	a report our scripts do not wait for
 mission_traitor	532e5a33	landing_dialog	start	start	lifetime	0.0	1	-
 mission_traitor	532e5a33	mission_done_dialog	start	lifetime6	lifetime	0.0	1	-
-mission_traitor	532e5a33	music_cue1	mask:1	with_start	music_cue1	0.0	1	its start is not written
-mission_traitor	532e5a33	music_cue1	mask:15	report	timed_blocks_1[1].o_block	0.0	1	nothing here starts the piece
-mission_traitor	532e5a33	music_cue1	mask:3	objective_done	phase_lower_tower_elevator.pf_eliminate_vanguard._player_objective	0.0	1	nothing here starts the piece
-mission_traitor	532e5a33	music_cue1	mask:31	report	timed_blocks_1[3].o_block	0.4	1	nothing here starts the piece
-mission_traitor	532e5a33	music_cue1	mask:7	report	o_gravlift_shield_controller	0.8	1	nothing here starts the piece
-mission_traitor	532e5a33	music_cue1	start	start	lifetime	0.0	1	loops, and no stop of it that is sure to come can be ordered
-mission_traitor	532e5a33	music_cue1	stop	report	timed_blocks_1[4].o_block	2.7	1	nothing here starts the piece
+# music_cue1 below: part 7 is recorded 0.8 s after a report of the lift's shield, read as its opening, 1 s before the lift's objective is done here (inferred). The platforms report all the time, so what follows one of them says nothing by itself: part 31 is
+# recorded with captain_announce_sequence, so it follows the boss's objective (inferred); the stop is recorded with tower_done_dialog, which is said once he is dead: ours is the end of his objective.
+mission_traitor	532e5a33	music_cue1	mask:1	with_start	music_cue1	0.0	1	-
+mission_traitor	532e5a33	music_cue1	mask:15	report	timed_blocks_1[1].o_block	0.0	1	follows a platform that reports all the time: the moment is not known
+mission_traitor	532e5a33	music_cue1	mask:3	objective_done	phase_lower_tower_elevator.pf_eliminate_vanguard._player_objective	0.0	1	-
+mission_traitor	532e5a33	music_cue1	mask:31	objective_up	phase_tower_kill.pf_kill_boss._player_objective	0.0	1	-
+mission_traitor	532e5a33	music_cue1	mask:7	objective_done	phase_lower_tower_elevator.pf_tower_elevator._player_objective	0.0	1	-
+mission_traitor	532e5a33	music_cue1	start	start	lifetime	0.0	1	-
+mission_traitor	532e5a33	music_cue1	stop	report	timed_blocks_1[4].o_block	2.7	1	a report our scripts do not wait for
+mission_traitor	532e5a33	music_cue1	stop	objective_done	phase_tower_kill.pf_kill_boss._player_objective	0.0	0	-
 mission_traitor	532e5a33	music_intro	start	start	lifetime	0.0	1	-
-mission_traitor	532e5a33	music_outro	start	report	timed_blocks_2[3].o_block	0.3	1	loops, and no stop of it that is sure to come can be ordered
+# music_outro below: recorded with a report of a platform too. It starts where the other missions' closing music starts: at the results (inferred).
+mission_traitor	532e5a33	music_outro	start	lifetime6	lifetime	0.0	1	-
 mission_traitor	532e5a33	ruins_exit_dialog	start	start	lifetime	0.0	1	-
 mission_traitor	532e5a33	skolas_spawn_dialog	start	placed	8a595800:sq_boss	0.0	1	-
 mission_traitor	532e5a33	tower_done_dialog	start	report	timed_blocks_1[4].o_block	2.7	1	our scripts name it: left to them
