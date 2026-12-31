@@ -354,13 +354,15 @@ act_mars_m03_penthouse	c588d132	seq_d_penthouse_obj_s03	start	order	phase_m03_pe
 act_mars_m03_penthouse	c588d132	seq_d_penthouse_sfx01	start	order	phase_m03_penthouse_close.o_ghost_top_cage	3.0	1	-
 act_mars_m03_penthouse	c588d132	seq_d_penthouse_travel_s01	start	objective_done	phase_m03_penthouse_darkness.pf_objective_penthouse_generic._player_objective	1.0	1	-
 act_mars_m03_penthouse	c588d132	seq_d_plains_lz_s01	start	objective_up	phase_m03_downtown_goto.pf_objective_downtown_goto._player_objective	1.0	1	-
-act_mars_m03_penthouse	c588d132	seq_m_ascent_s01	start	order	phase_m03_penthouse_close.o_ghost_top_cage	3.0	1	loops, and no stop of it that is sure to come can be ordered
-act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:1	with_start	seq_m_climax_s01	0.0	1	its start is not written
+# seq_m_ascent_s01 below: recorded 3 s after an order of the Ghost's cage, as the mission closes. It starts where the other missions' closing music starts: at the results (inferred).
+act_mars_m03_penthouse	c588d132	seq_m_ascent_s01	start	lifetime6	lifetime	0.0	1	-
+act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:1	with_start	seq_m_climax_s01	0.0	1	-
 act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:15	report	o_courtyard_door_dummy	6.3	1	nothing recorded within 3 s before it
-act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:3	placed	sq_room3_wave1_support1	1.0	1	nothing here starts the piece
-act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:7	fallen	sq_room3_wave1_support1	2.2	1	nothing here starts the piece
-act_mars_m03_penthouse	c588d132	seq_m_climax_s01	start	objective_up	phase_m03_penthouse_darkness.pf_objective_penthouse_generic._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:3	placed	sq_room3_wave1_support1	1.0	1	-
+act_mars_m03_penthouse	c588d132	seq_m_climax_s01	mask:7	fallen	sq_room3_wave1_support1	2.2	1	-
+act_mars_m03_penthouse	c588d132	seq_m_climax_s01	start	objective_up	phase_m03_penthouse_darkness.pf_objective_penthouse_generic._player_objective	0.0	1	-
 act_mars_m03_penthouse	c588d132	seq_m_climax_s01	stop	fallen	sq_room3_wave3_support3	7.1	1	nothing recorded within 3 s before it
+act_mars_m03_penthouse	c588d132	seq_m_climax_s01	stop	objective_done	phase_m03_penthouse_darkness.pf_objective_penthouse_generic._player_objective	0.0	0	-
 act_mars_m03_penthouse	c588d132	seq_m_intro_s01	start	start	lifetime	0.0	1	-
 act_mars_m05_warbase	3d68033c	seq_alarm_mesa	start	after	seq_d_o1_s08	0.2	1	loops, and no stop of it that is sure to come can be ordered
 act_mars_m05_warbase	3d68033c	seq_alarm_mesa	stop	after	seq_d_o2_s01	1.3	1	nothing here starts the piece
