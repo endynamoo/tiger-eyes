@@ -514,3 +514,10 @@ script main():
     sleep_until_timeout(pt_top_070_10.is_triggered(), 60)  # ours: the walk took about 10 s in footage; he comes to the arena all the same
     obj_sepiks_kill._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_sepiks_kill.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_mountain_clear.seq_is_up())
+    c_lifetime_script_utilities.get_lifetime_sensor().cue_music("0x67755624", "music", "0x3f")
+# end of recorded sequences

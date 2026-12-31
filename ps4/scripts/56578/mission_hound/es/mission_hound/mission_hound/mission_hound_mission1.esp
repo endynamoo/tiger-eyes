@@ -26,3 +26,10 @@ script main():
     # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
     sleep_until(rocketyard_goto_foundry_obj.reached() or bundle_9d3694b6.entered())
     rocketyard_goto_foundry_obj.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(rocketyard_goto_foundry_obj.seq_is_up())
+    c_lifetime_script_utilities.get_lifetime_sensor().cue_music("0xed59edab", "score_hound_dlc03", "0x3")
+# end of recorded sequences

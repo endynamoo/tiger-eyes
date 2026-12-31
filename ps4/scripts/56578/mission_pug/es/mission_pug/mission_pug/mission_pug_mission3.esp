@@ -106,3 +106,15 @@ script main():
     bundle_85519f31.begin_gondola()
     sleep_until(obj_escape_gondola.reached())
     obj_escape_gondola.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_ride_the_gondola.seq_is_up())
+    c_lifetime_script_utilities.get_lifetime_sensor().cue_music("0x67755624", "music", "0x7")
+
+@startup()
+script seq_cue_2():
+    sleep_until(obj_escape_gondola.seq_is_up())
+    c_lifetime_script_utilities.get_lifetime_sensor().cue_music("0x67755624", "music", "0x1f")
+# end of recorded sequences

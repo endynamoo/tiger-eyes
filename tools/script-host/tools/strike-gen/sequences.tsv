@@ -1227,6 +1227,15 @@ mars_portal_3_com01	9c8b7f92	seq_mars_portal3_cue2	mask:2	placed	sq_boss__ultra_
 mars_portal_3_com01	9c8b7f92	seq_mars_portal3_cue2	start	fallen	sq_hypo_taken_right	1.0	1	-
 mars_portal_3_com01	9c8b7f92	seq_mars_portal3_cue2	stop	objective_done	phase_boss.pf_objective_kill_a._player_objective	0.0	1	-
 mars_portal_3_com01	9c8b7f92	seq_music_ascent	start	order	mss03_030_070_trigger._player_trigger	0.0	1	loops, and no stop of it that is sure to come can be ordered
+# mission_beagle's score: The Walls Come Down. All seven follow the objectives: enter_wall as the breach is reached, exit_wall as it is left, hive_arrive with the Hive's, final_room with the sensor grid's, siva_fallen_attack and
+# siva_fallen_defeated with the last (inferred).
+mission_beagle	df5c1ea0	beagle_music	mask:1	start	lifetime	0.0	0	-
+mission_beagle	df5c1ea0	beagle_music	mask:3	objective_done	phase_highway_gameplay.obj_goto_breach._player_objective	0.0	0	-
+mission_beagle	df5c1ea0	beagle_music	mask:7	objective_done	phase_goto_graveyard.obj_goto_graveyard._player_objective	0.0	0	-
+mission_beagle	df5c1ea0	beagle_music	mask:15	objective_up	phase_rocketyard_boss.obj_kill_hive._player_objective	0.0	0	-
+mission_beagle	df5c1ea0	beagle_music	mask:31	objective_up	phase_siva_reveal.obj_sensor_grid._player_objective	0.0	0	-
+mission_beagle	df5c1ea0	beagle_music	mask:63	objective_up	phase_siva_reveal.obj_clear_out_hostiles._player_objective	0.0	0	-
+mission_beagle	df5c1ea0	beagle_music	mask:127	objective_done	phase_siva_reveal.obj_clear_out_hostiles._player_objective	0.0	0	-
 mission_darksnow	1702136e	lower_alarm_vol	start	objective_up	enter_base_phase.investigate_base_trigger_volume_objective._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
 mission_darksnow	1702136e	phm_dks_010_190_dialogue_sequence	start	objective_up	exfil_airfield_phase.exfil_trigger_volume_objective._player_objective	0.0	1	-
 mission_darksnow	1702136e	phm_dks_010_210_dialogue_sequence	start	objective_up	exfil_airfield_phase.exfil_trigger_volume_objective._player_objective	0.0	1	-
@@ -1379,6 +1388,18 @@ mission_fireworks	331a99c2	music	mask:15	objective_up	phase_finale.pobj_gjallarh
 mission_fireworks	331a99c2	music	mask:31	fallen	5a332d63:sq_spidertank_1	0.0	0	-
 mission_fireworks	331a99c2	music	mask:31	fallen	5a332d63:sq_spidertank_2	0.0	0	-
 mission_fireworks	331a99c2	music	mask:63	objective_done	phase_finale.pobj_finale._player_objective	0.0	0	-
+# mission_hound's score: The Plaguelands. All ten follow the objectives (inferred): trans_to_foundry, siva_fight_in_foundry, siva_fallen_defeated (a quiet one), trans_to_bunker, arrive_at_bunker, shield_door_down as its generators are
+# destroyed, at_aa_guns, siva_tank, siva_tank_defeated.
+mission_hound	ed59edab	score_hound_dlc03	mask:1	start	lifetime	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:3	objective_up	phase_rocketyard_intro.rocketyard_goto_foundry_obj._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:7	objective_up	phase_foundry_arrival.foundry_interior_kill_ai_generic_objective._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:15	objective_done	phase_foundry_arrival.foundry_interior_kill_ai_generic_objective._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:31	objective_up	phase_bluff_plaguelands.bluff_goto_bunker_objective._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:63	objective_done	phase_bluff_plaguelands.bluff_goto_bunker_objective._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:127	objective_done	phase_bunker_takedown.bunker_destroy_generators_generic_obj._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:255	objective_up	phase_trenches_infiltrate.trenches_destroy_aaguns_generic_obj._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:511	objective_up	phase_trenches_destroy.trenches_kill_tank_generic_obj._player_objective	0.0	0	-
+mission_hound	ed59edab	score_hound_dlc03	mask:1023	objective_done	phase_trenches_destroy.trenches_kill_tank_generic_obj._player_objective	0.0	0	-
 # mission_marathon_hunter's score: cinematic begins with the film, vex_fight and victory with the objective (inferred). Left out: minotaurs (which of the four groups they are is not known).
 mission_marathon_hunter	f6c84b0c	ms_mission_music	mask:1	start	lifetime	0.0	0	-
 mission_marathon_hunter	f6c84b0c	ms_mission_music	mask:3	at	mission_marathon_hunter_mission2|main|pf_135d_bow.play()	0.0	0	-
@@ -1404,6 +1425,16 @@ mission_marathon_warlock	9b7e4984	_music_score_marathon_warlock	mask:7	objective
 mission_marathon_warlock	9b7e4984	_music_score_marathon_warlock	mask:15	at	mission_marathon_warlock_mission3|main|pf_135f_lit.play()	0.0	0	-
 mission_marathon_warlock	9b7e4984	_music_score_marathon_warlock	mask:31	at	mission_marathon_warlock_mission4|main|bundle_89f003d7.begin_waves()	0.0	0	-
 mission_marathon_warlock	9b7e4984	_music_score_marathon_warlock	mask:63	at	mission_marathon_warlock_mission4|main|bundle_5520742a.super_off()	0.0	0	-
+# mission_memory's score: A Khvostov Rising. wall_entrance and in_wall follow the way into the breach, boss and boss_defeated the fight there, highway_fight whichever of the last two objectives comes first and ketch_cleared the Ketch's
+# (inferred). boots_on_ground is a quiet one, so there is no music before the wall. Left out: ghost (after the Ketch, where our script ends).
+mission_memory	f0e87875	music	mask:1	start	lifetime	0.0	0	-
+mission_memory	f0e87875	music	mask:3	objective_up	phase_hintbreach.pobj_goto_breach._player_objective	0.0	0	-
+mission_memory	f0e87875	music	mask:7	objective_done	phase_hintbreach.pobj_goto_breach._player_objective	0.0	0	-
+mission_memory	f0e87875	music	mask:15	objective_up	phase_combatbreach.pobj_combatbreach._player_objective	0.0	0	-
+mission_memory	f0e87875	music	mask:31	objective_done	phase_combatbreach.pobj_combatbreach._player_objective	0.0	0	-
+mission_memory	f0e87875	music	mask:63	objective_up	phase_hinthighway.pobj_gotorail._player_objective	0.0	0	-
+mission_memory	f0e87875	music	mask:63	objective_up	phase_hinthighway.pobj_storm_ketch._player_objective	0.0	0	-
+mission_memory	f0e87875	music	mask:127	objective_done	phase_hinthighway.pobj_storm_ketch._player_objective	0.0	0	-
 # dialog_20_20_sequence: recorded as track_shade_objective is done. In the content the client holds it back until a player is in dialog_20_20_volume (postpone), at the last
 # squad before the base, more than 100 m short of where that objective ends. The start is moved to when the objective comes up (ours).
 mission_microwave	0eaa3407	dialog_20_20_sequence	start	objective_up	track_shade_objective._player_objective	0.0	1	-
@@ -1501,6 +1532,20 @@ mission_paradox	36f21793	dialog_80_sequence	stop	order	music	0.0	2	ends by itsel
 mission_paradox	36f21793	memory_a_sequence	start	report	memory_objects[0]	1.3	1	a report our scripts do not wait for
 mission_paradox	36f21793	memory_b_sequence	start	report	memory_objects[1]	0.5	1	a report our scripts do not wait for
 mission_paradox	36f21793	memory_c_sequence	start	report	memory_objects[2]	0.8	1	a report our scripts do not wait for
+# mission_pitbull's score: Download Complete. near_door and door begin in the volumes named for the music (known), enabled as the way to that door starts (ours). lab_fight and fight_over follow the two fights' objectives (inferred).
+mission_pitbull	3c1908b9	mission_pitbull_music	mask:1	start	lifetime	0.0	0	-
+mission_pitbull	3c1908b9	mission_pitbull_music	mask:7	objective_up	pitbull_atrium_open_door_phase.pitbull_atrium_open_door_objective._player_objective	0.0	0	-
+mission_pitbull	3c1908b9	mission_pitbull_music	mask:15	objective_up	pitbull_atrium_get_data_phase.pitbull_atrium_clear_objective._player_objective	0.0	0	-
+mission_pitbull	3c1908b9	mission_pitbull_music	mask:31	objective_done	pitbull_atrium_defend_phase.pitbull_atrium_clear_again_objective._player_objective	0.0	0	-
+# mission_pug's score: King of the Mountain. The film comes first, so the first objective begins the score. gondola_jump and mountain_climb begin in the volumes named for the music (known), enabled as the party has to leave the gondola (ours).
+# at_gondola, gondola_fight, fallen_on_ridge and sepiks follow the objectives (inferred; sepiks is taken for the last fight, not for his first visit). Left out: one whose name is not found.
+mission_pug	67755624	music	mask:1	objective_up	phase_intro_to_gondola.obj_goto_gondola._player_objective	0.0	0	-
+mission_pug	67755624	music	mask:3	objective_done	phase_intro_to_gondola.obj_goto_gondola._player_objective	0.0	0	-
+mission_pug	67755624	music	mask:7	objective_up	phase_gondola.obj_ride_the_gondola._player_objective	0.0	0	-
+mission_pug	67755624	music	mask:31	objective_up	phase_gondola.obj_escape_gondola._player_objective	0.0	0	-
+mission_pug	67755624	music	mask:31	objective_up	phase_mountain_climb.obj_ascend_mountain._player_objective	0.0	0	-
+mission_pug	67755624	music	mask:63	objective_up	phase_mountain_top.obj_mountain_clear._player_objective	0.0	0	-
+mission_pug	67755624	music	mask:127	objective_up	phase_boss_fight.obj_kill_sepiks._player_objective	0.0	0	-
 mission_pursuit	77151182	baby_exit_dialog	start	objective_done	phase_baby_dock_main.kill_tank_generic_objective._player_objective	0.0	1	-
 mission_pursuit	77151182	block_dialog	start	objective_done	phase_baby_dock_main.kill_tank_generic_objective._player_objective	0.0	1	-
 mission_pursuit	77151182	cannon_dialog	start	fallen	a4930efa:mesa_captain_spear_squad	0.8	1	-
