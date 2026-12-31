@@ -76,7 +76,7 @@ static const char k_prelude_js[] =
     "    }\n"
     "\n"
     "    const SPARROW = [undefined, 'coming', 'here', 'none', 'wait', 'riding', 'place', 'room', 'not now'];\n"
-    "    const UPSCALING = ['off', 'fsr1', 'fsr3', 'fsr4', 'metalfx'];\n"
+    "    const UPSCALING = ['off', 'fsr1', 'fsr3', 'fsr4', 'metalfx', 'xess'];\n"
     "    const mod = {\n"
     "        id,\n"
     "        settings: {},\n"
