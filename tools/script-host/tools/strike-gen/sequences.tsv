@@ -589,7 +589,8 @@ act_moon_m3_lowercitadel	e2388efa	seq_d_o2_s02	stop	objective_done	phase_strengt
 act_moon_m3_lowercitadel	e2388efa	seq_d_o2_s03	start	report	o_m3_console_scan	2.1	1	a report our scripts do not wait for
 act_moon_m3_lowercitadel	e2388efa	seq_d_o2_s04	start	fallen	sq_m3_push_a_a	2.5	1	-
 act_moon_m3_lowercitadel	e2388efa	seq_d_o2_s05	start	order	phase_strength_b.pf_obj_strength_interact_place._object	2.4	1	an order our scripts give no one position for (nothing to ask)
-act_moon_m3_lowercitadel	e2388efa	seq_music_ascent	start	report	phase_strength_b.pf_obj_strength_interact_place._object	0.0	1	loops, and no stop of it that is sure to come can be ordered
+# seq_music_ascent below: recorded with the last report of the console, as seq_strength_music stops; our fight comes after the console is used. It starts where the other missions' closing music starts: at the results (inferred).
+act_moon_m3_lowercitadel	e2388efa	seq_music_ascent	start	lifetime6	lifetime	0.0	1	-
 act_moon_m3_lowercitadel	e2388efa	seq_music_intro	start	start	lifetime	0.0	1	-
 act_moon_m3_lowercitadel	e2388efa	seq_strength_music	mask:1	with_start	seq_strength_music	0.0	1	nothing recorded within 3 s before it
 act_moon_m3_lowercitadel	e2388efa	seq_strength_music	mask:15	report	o_m3_console_scan	0.0	1	nothing here starts the piece
