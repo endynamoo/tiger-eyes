@@ -22,11 +22,6 @@ import sys
 
 import gear
 
-try:
-    from loadouts import GUNS                            # {item hash: (name, type, ...)}, where the bots have one
-except ImportError:
-    GUNS = {}
-
 TABLES = os.path.join(gear.REPO, 'ps4', 'd1-server', 'crates', 'd1-responder', 'src', 'rewards', 'tables')
 BUCKETS = {1498876634: 'primary', 2465295065: 'special', 953998645: 'heavy', 3448274439: 'head', 3551918588: 'arms', 14239492: 'chest', 20886954: 'legs',
            1585787867: 'class item'}
@@ -142,7 +137,7 @@ def drop_light(rng, basis, tier, item):
 def piece(thing, worn=()):
     """A thing of a bag as gear.py takes it."""
     i = items()[thing['item']]
-    return gear.Piece(thing['id'], i.slot, thing['light'], *GUNS.get(i.hash, (f'{i.hash:08X}', ''))[:2], i.tier, i.needs, None if i.cls == 3 else gear.CLASSES[i.cls], thing['id'] in worn)
+    return gear.Piece(thing['id'], i.slot, thing['light'], f'{i.hash:08X}', '', i.tier, i.needs, None if i.cls == 3 else gear.CLASSES[i.cls], thing['id'] in worn)
 
 
 class Growing:
