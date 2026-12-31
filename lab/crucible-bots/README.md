@@ -112,6 +112,12 @@ have the packages read again.
 
 Known gap: the game's enemies stay in their areas, so its map ends at doorways. The planner steps over a gap of up to 4 m there, and that guess leads into a wall at times.
 
+## The zones of Control (`modeplaces.py`)
+
+In Control and Zone Control the bots go for the map's own three zones. Where they are is read once for each map from your packages (`bodylab/modeplaces.py WORLD`, about
+3 s; `bodylab/places-<map>.json` stays on your PC), and whose they are from the log of the match's host on this PC. Without the first they make three places up, as before;
+without the second, and with the servers' zones switched off (`D1_AH_CRUCIBLE_ZONES`), they reckon whose a zone is by who stands in it.
+
 ## Who they are (`people.py`)
 
 `matchbots.py people` makes every bot somebody, out of a cast of 1,000 made-up players (`names.py`). One brain plays them all; a person is what differs:
@@ -455,6 +461,7 @@ a row says otherwise.
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
 | `bodylab/navmaps.py`, `bodylab/navmesh.py` | The game's own walking maps, from your packages, and routes on them |
+| `bodylab/modeplaces.py`, `bodylab/hostlog.py` | A Crucible map's own zones, from your packages; what the match's host says in its log |
 | `bodylab/navscan.py` | The nav-data memory scan, where the packages give nothing |
 | `bodylab/guard*.py` | Crash guards (code caves) for client crashes seen in bot sessions |
 | `bodylab/godaim.py` | Lab-only aim probe: chains into the action cave, patches no game code itself |

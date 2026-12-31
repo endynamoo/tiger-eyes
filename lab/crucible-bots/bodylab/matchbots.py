@@ -327,10 +327,23 @@ def one_match(world):
     say(f'{mode["name"]} on {world}: {mode["max_players"]} players ({"free-for-all" if ffa else str(mode["teams"]) + " teams of " + str(mode["team_size"])}), '
         f'{n} bots')
     ensure_mesh(world, key)
+    if env.get('CB_CONTROL'):
+        ensure_places(world, key)
     if os.environ.get('CB_NOAFK', '1') == '1':             # a solo test leaves the player idle: no inactivity kick
         rc, out = py('noafk.py', timeout=120)
         say(f'inactivity kick off ({rc})')
     crucible_join_and_run(world, key, n, ffa, env, mode)
+
+
+def ensure_places(world, key):
+    """Where the map's own zones are: places-<key>.json if kept, else read from your packages (modeplaces.py, about 3 s). Without it the bots make zones up."""
+    if os.path.exists(os.path.join(HERE, f'places-{key}.json')):
+        return
+    try:
+        out = py('modeplaces.py', world, key, timeout=60)[1]
+        say('zones: ' + (out.strip().splitlines() or ['nothing said'])[-1][:200])
+    except subprocess.TimeoutExpired:
+        say('zones: reading them took longer than a minute, the match goes on without them')
 
 
 def ensure_mesh(world, key):

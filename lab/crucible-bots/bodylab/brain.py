@@ -18,6 +18,7 @@ kept the target in front) and prefers what worked (epsilon-greedy), saved to bod
 import json, math, os, random, re, struct, time
 import actions
 import gamelog
+import hostlog
 import guest
 import uses
 
@@ -5843,12 +5844,18 @@ def zone_inside(p, x, y, z, r):
     return math.dist(p[:2], (x, y)) <= r and -0.5 <= p[2] - z <= 2.5
 
 
+# What the match's host says of the zones (ps4/d1-server: pvp_driver.rs, pvp_wire.rs)
+ZONES_SAID = re.compile(rb'crucible: (?:host 0x[0-9a-f]+ (?:lifetime 0 (?P<new>->)|zone (?P<zone>\d+): \S+ -> (?:Some\((?P<owner>\d+)\)|None))'
+                        rb'|zone \S+ is (?P<open>open)|(?P<who>0x[0-9a-f]+) joins host 0x[0-9a-f]+ on team Some\((?P<team>\d+)\))')
+ZONE_M = 4.5               # ours: bots that stood so near to a zone's middle have taken The Anomaly's three (30 Dec 2026)
+
+
 class ControlZones:
-    """Control: capture and hold zones. Three zones A/B/C per map, from
-    bodylab/zones.json[map key] ([[name, x, y, z, radius], ...]) once the game's own zone placements are read, or
-    CB_CONTROL=auto: A and C a quarter of the way in from the two farthest spawn clusters, B in the middle, each snapped
-    to the nearest floor cell inside the main nav area. Ownership is SIMULATED until the game's own zone state is found
-    (a zone is taken after CAP_S seconds with only one team inside, twice as long from the other team, contested
+    """Control: capture and hold zones. Three zones A/B/C per map: from
+    bodylab/zones.json[map key] ([[name, x, y, z, radius], ...]) if you made one, else the map's own (places-<map key>.json, modeplaces.py), else
+    made up: A and C a quarter of the way in from the two farthest spawn clusters, B in the middle, each snapped
+    to the nearest floor cell inside the main nav area. Whose a zone is says the log of the match's host, once it has put the zones out; without it
+    ownership is SIMULATED (a zone is taken after CAP_S seconds with only one team inside, twice as long from the other team, contested
     = no progress), so lab runs can train and measure the team play. Team play, every 2 s:
       - a zone the team does not own within 40 m of a bot draws it (nearest first, at most 3 bots per zone)
       - a zone the team owns with an enemy within 15 m of it draws its nearest defenders
@@ -5863,6 +5870,15 @@ class ControlZones:
             self.zones = [list(z) for z in (z_ or [])]
         except (OSError, ValueError):
             pass
+        from_ = 'zones.json' if self.zones else ''
+        if not self.zones:
+            try:
+                with open(os.path.join(HERE, f'places-{MAP_KEY}.json'), encoding='utf-8') as f_:
+                    own_ = json.load(f_)
+                self.zones = [[n_, *own_[f'dominion.zones[{k_}]'][0], ZONE_M] for k_, n_ in enumerate('ABC')]
+                from_ = "the map's own"
+            except (OSError, ValueError, KeyError, IndexError):
+                pass
         if not self.zones and smap is not None and len(smap.spawns) >= 4:
             za, zb = smap.zones()
             ca = [sum(p[k] for p in za) / len(za) for k in range(3)]
@@ -5885,11 +5901,38 @@ class ControlZones:
         self.caps = {0: 0, 1: 0}
         self.assign, self._t, self._last = {}, 0.0, None
         self.time_in = {}
-        say(f'brains: Control zones ({"zones.json" if self.zones and not smap else "auto"}): {self.zones}')
+        self.own, self.host, self.told, self.sides, self._heard = bool(from_), hostlog.HostLog(), False, {}, 0.0      # (told: the host has put its zones out, and says whose they are)
+        say(f'brains: Control zones ({from_ or "made up"}): {self.zones}')
+
+    def side(self, number):
+        """Which of the brains' teams the host's team of that number is; the other one where only one is known."""
+        return self.sides.get(number, 1 - next(iter(self.sides.values())) if self.sides else number)
+
+    def hear(self, now, team_of_):
+        """Whose the zones are, by the match's host. Its teams have numbers of their own: who of the bots is on which it says as they join."""
+        if now - self._heard < 0.25:
+            return
+        self._heard = now
+        if not self.own:                     # (what it says of its zones says nothing of made up ones)
+            return
+        for m in ZONES_SAID.finditer(self.host.new()):
+            if m['new'] or m['open'] and not self.told:
+                self.told = bool(m['open'])
+                self.owner = {z[0]: None for z in self.zones}
+                if m['new']:
+                    self.sides = {}
+            elif m['who'] and int(m['who'], 16) & ~0xFFFF == BOT_ID:
+                self.sides[int(m['team'])] = team_of_(int(m['who'], 16) & 0xFFFF)
+            elif m['zone'] and int(m['zone']) < len(self.zones):
+                team = None if m['owner'] is None else self.side(int(m['owner']))
+                self.owner[self.zones[int(m['zone'])][0]] = team
+                if team is not None:
+                    self.caps[team] = self.caps.get(team, 0) + 1
 
     def update(self, now, poses, team_of_):
         dt = min(0.5, now - self._last) if self._last else 0.0
         self._last = now
+        self.hear(now, team_of_)
         for z in self.zones:
             n_, x_, y_, z_, r_ = z
             inside = {}
@@ -5900,7 +5943,7 @@ class ControlZones:
                     t_ = team_of_(j)
                     inside[t_] = inside.get(t_, 0) + 1
                     self.time_in[j] = self.time_in.get(j, 0.0) + dt
-            if len(inside) == 1:
+            if len(inside) == 1 and not self.told:
                 t_ = next(iter(inside))
                 if self.owner[n_] != t_:
                     pr = self.prog[n_]
@@ -5942,7 +5985,7 @@ class ControlZones:
         return None if z is None else (z[1], z[2], z[3], z[4])
 
     def report(self):
-        return (f'Control (simulated ownership): zones owned now {self.owner}; captures {self.caps}; zone-seconds held '
+        return (f'Control ({"the host says whose they are" if self.told else "simulated ownership"}): zones owned now {self.owner}; captures {self.caps}; zone-seconds held '
                 f'{ {k: round(v) for k, v in self.held_s.items()} }; seconds inside a zone per player '
                 f'{ {k: round(v) for k, v in sorted(self.time_in.items())} }')
 
