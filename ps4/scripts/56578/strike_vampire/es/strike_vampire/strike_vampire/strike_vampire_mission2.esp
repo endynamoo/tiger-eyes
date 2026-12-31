@@ -39,4 +39,10 @@ script main():
 script seq_cue_1():
     sleep_until(ketch_trigger_volume_objective.seq_is_done())
     strike_vampire.mns02_100_70.cue_start()
+    strike_vampire.music_cue1.cue_mask(31)
+
+@startup()
+script seq_cue_2():
+    sleep_until(ketch_trigger_volume_objective.seq_is_up())
+    strike_vampire.music_cue1.cue_mask(3)
 # end of recorded sequences
