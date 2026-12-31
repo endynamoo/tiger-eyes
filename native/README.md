@@ -417,6 +417,14 @@ option with which nothing is used up. The player's sprint gets that same option,
 the mod is off. No code of the game is changed; if one of those functions isn't the expected one, the log says
 `[sprint] unexpected code` and the cooldown stays. `[sprint]` lines say when it goes and when it is back.
 
+A mod can also change how hard hits are, through `src/d1damage.c` (the Easier enemies mod). The game works out a factor for each hit from
+the power of both sides; it is multiplied where it comes out, for a player's hit on an enemy and an enemy's on a player only. A `[damage]`
+line says what is set, or that the code there isn't what build 56578 has.
+
+A mod can also move the camera, through `src/d1camera.c` (the Free camera mod). Where the game has worked out its
+camera and is about to use it, the place and the way it looks are written over. Nothing else in the game knows. `[camera]` lines say
+when.
+
 A mod can also take the player from a social space or a patrol to an activity, through `src/d1travel.c` (the Tower travel mod). The game has no
 launch from there, but it does go from a mission to the next one by itself: the activity to come stands in a record, the fireteam's goal
 becomes orbit, and orbit launches what the record names at once. The same is done with the player's pick, with the game's own functions and only
@@ -625,6 +633,7 @@ Settings (environment variables):
     D1_NO_XLATE=1      skip live shader translation (and drawing)
 - `D1_LOADS_ONE_LOOKUP=0`: shaders read the page table twice and pick an address per word for every load of
   several words, instead of once when the words are on one page (for A/B).
+- `D1_LIGHT_PROBES=0`: the game's light probes stay unanswered: no sun flares and no glow round lamps (as before December 2026).
 - `D1_DROP_IDLE_PS=0`: depth-only draws keep a pixel shader that neither discards nor writes depth (for A/B).
 - `D1_NORM_EXACT=0`: vertex attributes stored as normalized integers are multiplied by a rounded reciprocal, as before
   (for A/B). That is one step off for half of the 8-bit values, and the fronds of some trees spin about the wrong point.

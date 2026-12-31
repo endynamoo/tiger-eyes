@@ -231,8 +231,8 @@ one unnamed cinematic (233). They play a video or launch another activity.
 
 | System | Built | Source of truth | Knob | PR(s) | Tested | Known gaps and evidence needed |
 |---|---|---|---|---|---|---|
-| Match flow (lobby, countdown, rounds, sudden death, mercy, results) | partial | placeholder (every limit); capture (how a client reports kills and deaths, PvE) | `D1_AH_CRUCIBLE` | #313, #326, stream R | unit (every mode plays to an end; whole Control and Elimination matches through fake clients) | Stream R drives the match from the clients' udt 18 and serves lifetime 1, 2, 3, 6, 7, 8 ([Crucible wire](../notes/ps4-56578-crucible-wire-2026-11-06.md)). Kills are credited to the reporting console (stand-in: the selector-1 body `0x80800AAB` does not decode yet). The countdown's 2, the round breaks and the 7 → 8 delay are unverified. Combat is peer to peer on a physics host, elected by `group.rs`. |
-| Modes (Control, Zone Control, Clash, Mayhem Clash, Mayhem Rumble, Rumble, Skirmish, Doubles, Crimson Doubles, Salvage, Rift, Supremacy, Rumble Supremacy, Elimination, Trials, Combined Arms, Sparrow Racing, Arsenal) | partial | verified: the game's own mode records (score or rounds to win, time, sides, most points, respawns: [the content's Crucible](../notes/ps4-56578-crucible-content-2026-12-28.md)), and [recorded matches](../notes/ps4-56578-crucible-limits-in-videos-2026-12-30.md) end at the same limits; placeholder: who gets which points, a Relic, a race, mercy | `D1_AH_CRUCIBLE` | #313, #326 | unit | Clash, Skirmish and Rumble need nothing more. Salvage, Rift and Supremacy have no Relic, Spark or Crest yet; Elimination counts its rounds but does not bring the dead back for the next one; Sparrow Racing counts no gates. |
+| Match flow (lobby, countdown, rounds, sudden death, mercy, results) | partial | placeholder (every limit); capture (how a client reports kills and deaths, PvE) | `D1_AH_CRUCIBLE` | #313, #326, stream R | unit (every mode plays to an end; whole Control and Elimination matches through fake clients) | Stream R drives the match from the clients' udt 18 and serves lifetime 1, 2, 3, 6, 7, 8 ([Crucible wire](../notes/ps4-56578-crucible-wire-2026-11-06.md)). Kills are credited to the reporting console (stand-in: the selector-1 body `0x80800AAB` does not decode yet). The countdown's 2, the round breaks and the 7 → 8 delay are unverified. Combat is peer to peer on a physics host, elected by `group.rs`. Rounds start the world again as a raid's wipe does, with the mode records' own times; where nobody comes back the countdown waits for every player's game ([a round](../notes/ps4-56578-crucible-content-2026-12-28.md#a-round)); seen in the game with our own bots |
+| Modes (Control, Zone Control, Clash, Mayhem Clash, Mayhem Rumble, Rumble, Skirmish, Doubles, Crimson Doubles, Salvage, Rift, Supremacy, Rumble Supremacy, Elimination, Trials, Combined Arms, Sparrow Racing, Arsenal) | partial | verified: the game's own mode records (score or rounds to win, time, sides, most points, respawns: [the content's Crucible](../notes/ps4-56578-crucible-content-2026-12-28.md)), and [recorded matches](../notes/ps4-56578-crucible-limits-in-videos-2026-12-30.md) end at the same limits; placeholder: who gets which points, a Relic, a race, mercy | `D1_AH_CRUCIBLE` | #313, #326 | unit | Clash, Skirmish and Rumble need nothing more. Salvage, Rift and Supremacy have no Relic, Spark or Crest yet; Sparrow Racing counts no gates. |
 | Scoreboard (row 15) | partial | verified: layout, the 23 scoreboard programs and which one a mode uses (`mode-records.tsv`), three columns (kills, precision kills, deaths); placeholder: the other columns, the team score column | `D1_AH_CRUCIBLE_COLUMNS` (unset: the defaults) | #313, #322, stream R | unit; native RSAT encode with the eboot | Stream R writes every player, team, global and notification row. The client has its mode's own `score_to_win`; one chosen in a lobby goes with the activity's options. |
 | Maps (36) | partial | verified (map rows); worlds: 35 of 60 activities bound by the client's table; the 24 Private Match modes and one unnamed row name none | `D1_AH_WORLDS_ACTIVITIES=all` | #314, stream Q | baseline native: `pvp_city_defense` (Twilight Gap) loaded and spawned armed (citydef, [14 Oct](../notes/ps4-56578-blockers-2026-10-14.md)); `pvp_moonbase` is the lab's boot world | Every map holds the rows of every mode (`scripts/crucible-rows.tsv`). |
 | Playlists and matchmaking (86) | partial | verified: each playlist's own list of maps and modes, with weights and the calendar of Trials (`playlist-entries.tsv`, `playlist-flags.tsv`); placeholder (`min_players`) | `D1_MP=1`, `D1_AH_CRUCIBLE` | #312, #313, #327 | unit | A playlist launched from the Director is served as one entry of its list, not run in the game yet. After October 2017 the calendar is ours: its last year again. Teams are assigned peer-side. A match can form with one team empty (review 22). |
@@ -268,7 +268,7 @@ one unnamed cinematic (233). They play a video or launch another activity.
 | Bounties (pick-up, turn-in) | partial | verified (objectives, rewards); capture: turn-in is 402 action 1 with 10 item XP updates (#328) | `D1_SOCIAL=1`, `D1_STORE=1` | #309, #328, stream P | unit | The turn-in is served in the live order (the bounty deleted, each equipped grid item's XP, the profile; reply 0). Completion is checked only when the store keeps the bounty's progress. |
 | Faction and rank-up packages | partial | capture: 904 at the vendor, contents into the inventory (#328); placeholder: the gear pick, 500 Glimmer, 4 Motes for a faction | `D1_SOCIAL=1`, `D1_STORE=1` | #309, stream P | unit | 904 claims one package a rank, straight into the inventory (no longer Lost Items). The capture's fourth item ("material slot 6") is unnamed. A badge (allegiance) is a 904 with a price, sent after holding ✕ for 5 seconds: read in the client, not seen in game yet. |
 | Reputation and ranks | partial | verified (curves and runtime indices) | `D1_STORE=1` | #307, #326 | unit | Whether the client shows the rank from the progress field alone. Daily and weekly fields are never reset. |
-| Gunsmith (Armsday orders, weapon tests) | partial | verified (5 of 25 orders, 2,500 Glimmer); placeholder (one order a week) | `D1_SOCIAL=1` | #309, stream P | unit | The weapon-test turn-in (904) gives its sale's item; which test weapon it consumes is open. |
+| Gunsmith (Armsday orders, weapon tests) | partial | verified (5 of 25 orders, 2,500 Glimmer); placeholder (one order a week) | `D1_SOCIAL=1` | #309, stream P | unit | A Field Test weapon counts its kills while it is worn and pays 250 reputation when full (from a community page); not seen in the game. |
 | Speaker's exchange, faction donations, Shipwright, Outfitter, kiosks | partial | verified (sale costs match the capture); capture (kiosks are free 901 sales) | `D1_SOCIAL=1` | #309 | unit | The Shipwright's freebie is a 904 with sale -1: refused until its item is known. |
 | Postmaster | partial | verified (vendor rows 20 and 36); placeholder (Lost Items is bucket 0x10) | `D1_SOCIAL=1` | #309 | unit | The claim path (601 or 405) is unknown. |
 
@@ -491,27 +491,27 @@ Every index is grouped by kind and state. Per-index evidence, next step and arch
 | patrol / partial | 6 | 93-97, 424 |
 | patrol / offline only | 3 | 9-11 |
 | patrol / stub | 1 | 8 |
-| quest / works in game | 8 | 222, 225, 244, 247, 249, 258, 261, 265 |
-| quest / partial | 6 | 213, 226, 250, 457, 459-460 |
-| quest / offline only | 5 | 248, 251-252, 264, 458 |
-| quest / stub | 19 | 227-228, 237, 243, 245-246, 253, 256-257, 262-263, 266-267, 339, 535, 539, 541, 543-544 |
-| raid / works in game | 3 | 12, 15, 624 |
+| quest / works in game | 20 | 222, 225-227, 237, 244, 246-249, 252, 256, 258, 261, 263-266, 339, 459 |
+| quest / partial | 4 | 213, 250, 457, 460 |
+| quest / offline only | 2 | 251, 458 |
+| quest / stub | 12 | 228, 243, 245, 253, 257, 262, 267, 535, 539, 541, 543-544 |
+| raid / works in game | 6 | 12-13, 15-16, 620, 624 |
 | raid / partial | 2 | 160, 380 |
-| raid / offline only | 12 | 13-14, 16, 161, 381, 619-623, 625-626 |
+| raid / offline only | 9 | 14, 161, 381, 619, 621-623, 625-626 |
 | social / partial | 4 | 0-1, 39, 162 |
 | social / offline only | 16 | 2-7, 40, 383, 397-399, 550-554 |
-| story / works in game | 52 | 166, 168-170, 172-176, 178-180, 182-185, 187, 189-191, 193, 196, 198, 200, 202, 204, 207-212, 214-216, 218, 220, 223, 235, 240-241, 254, 259-260, 270, 273, 275, 277, 387, 593, 599-600 |
-| story / partial | 7 | 164, 268, 389, 391, 393, 395, 606 |
-| story / offline only | 94 | 171, 177, 181, 188, 192, 194, 197, 199, 201, 203, 205, 217, 219, 221, 224, 236, 238-239, 242, 255, 269, 271-272, 274, 276, 278-279, 388, 390, 392, 394, 396, 520-534, 536-538, 540, 542, 545-549, 578-592, 594-598, 601-605, 607-618 |
+| story / works in game | 58 | 166, 168-170, 172-176, 178-180, 182-185, 187, 189-191, 193, 196, 198, 200, 202, 204, 207-212, 214-216, 218, 220, 223, 235, 238-241, 254, 259-260, 268, 270, 273-275, 277, 387, 389, 391, 593, 599-600 |
+| story / partial | 4 | 164, 393, 395, 606 |
+| story / offline only | 91 | 171, 177, 181, 188, 192, 194, 197, 199, 201, 203, 205, 217, 219, 221, 224, 236, 242, 255, 269, 271-272, 276, 278-279, 388, 390, 392, 394, 396, 520-534, 536-538, 540, 542, 545-549, 578-592, 594-598, 601-605, 607-618 |
 | story / stub | 5 | 573-577 |
-| strike / works in game | 8 | 302-303, 305-307, 309-310, 473 |
-| strike / partial | 21 | 21, 72, 74, 78-86, 90-92, 288, 291, 294, 297, 555, 561 |
-| strike / offline only | 180 | 17-20, 22-26, 41-70, 73, 75-77, 87-89, 289-290, 292-293, 295-296, 300, 304, 308, 340-341, 426-456, 462-472, 474-482, 484-504, 506-519, 556-560, 562-569, 628-651 |
+| strike / works in game | 11 | 294, 302-307, 309-310, 473, 476 |
+| strike / partial | 20 | 21, 72, 74, 78-86, 90-92, 288, 291, 297, 555, 561 |
+| strike / offline only | 178 | 17-20, 22-26, 41-70, 73, 75-77, 87-89, 289-290, 292-293, 295-296, 300, 308, 340-341, 426-456, 462-472, 474-475, 477-482, 484-504, 506-519, 556-560, 562-569, 628-651 |
 | strike / stub | 6 | 71, 425, 461, 483, 505, 627 |
 | strike-playlist / works in game | 2 | 314, 318 |
 | strike-playlist / offline only | 31 | 280-287, 298-299, 301, 311-313, 315-317, 319-331, 342 |
 
-Activity counts: works in game 78, partial 48, offline only 393, stub 134, missing 0. Total 653.
+Activity counts: works in game 102, partial 42, offline only 382, stub 127, missing 0. Total 653.
 
 
 ## Summary counts

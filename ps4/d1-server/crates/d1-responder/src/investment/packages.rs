@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! 904 `vendor_interact`: claim a rank-up or faction package at its vendor, turn in at the
-//! Gunsmith, and the vendors' other "Rewards" sales.
+//! 904 `vendor_interact`: claim a rank-up or faction package at its vendor, and the vendors' other "Rewards" sales.
 //!
 //! **The request** (`0x808019EE`): `{vendor, a, b, sale}`. The item request handler (`0xA29D30`,
 //! action 10) fills them from its `+0x60` (the vendor row), `+0x70`, `+0x72` and `+0x54` (the sale
 //! index, as for a 901). The live Tower capture (#328) sent `{13, 5, 0, 114}` (Dead Orbit's
-//! package), `{11, 19, 0, 211}` (the Warlock Vanguard's rank-up package), `{25, 2, 0, 242}` (the
-//! Gunsmith's weapon-test turn-in) and `{22, 20, 0, -1}` (a Shipwright freebie). `a` is the
+//! package), `{11, 19, 0, 211}` (the Warlock Vanguard's rank-up package), `{25, 2, 0, 242}` (a
+//! relic of the Sleeper Simulant's quest, at the Gunsmith) and `{22, 20, 0, -1}` (a Shipwright freebie). `a` is the
 //! interaction and `b` the reply picked in it: a quest offer has two, and a decline sent 1 (#1392).
 //!
 //! **The sale** is the vendor's own (`vendor-sales.tsv`): Dead Orbit's 114 and the Warlock
@@ -27,8 +26,11 @@
 //!   `package.motes` stand-in). The capture's "+4 of material slot 6" is not named, so not given.
 //! - the push, as live: account (Glimmer), profile (Motes, the item's slot), the new item.
 //!
-//! **Any other Rewards sale** (the Gunsmith's turn-in) gives its item into its bucket. ⚠ Which
-//! test weapon the turn-in consumes is open (the live push deleted one), so none is taken.
+//! The **Gunsmith's package** names no contents: one of his "Armsday Delivery" weapons, 4 Motes and 4 Strange Coins
+//! (a community guide's list, by way of Project Golden Age).
+//!
+//! **Any other Rewards sale** (the Gunsmith's relics) gives its item into its bucket. ⚠ What the live push deleted
+//! with it is open, so nothing is taken.
 //! **An allegiance** (the factions' badges) is a hidden sale with a price, sold in the vendor's conversation: see [`pledge`].
 //! **`sale = -1`** (the Shipwright's freebie): which item it gives is open; refused.
 
@@ -36,11 +38,12 @@ use serde_json::json;
 
 use super::snapshot::Snapshot;
 use super::{Refusal, Status};
-use crate::rewards::currencies::{GLIMMER, MOTE_OF_LIGHT};
+use crate::rewards::currencies::{GLIMMER, MOTE_OF_LIGHT, STRANGE_COIN};
 
 /// Stand-ins, labelled (see the module note).
 pub const PACKAGE_GLIMMER: u32 = 500;
 pub const FACTION_PACKAGE_MOTES: u32 = 4;
+pub const GUNSMITH_PACKAGE_COINS: u32 = 4;
 /// The package token's client bucket: reward pseudo-items, granted and never kept.
 const TEMPORARY: u8 = 0x13;
 pub(crate) const GEAR_BUCKETS: [u8; 8] = [0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0a, 0x0b];
@@ -147,7 +150,14 @@ pub fn package_contents(vendor: u8, rank: u32, character: u64, class: u32) -> Co
     }
     let package_vendors = crate::vendors::reputation::package_vendors(t, v.progression);
     let faction = package_vendors.iter().filter_map(|i| t.vendors.get(i)).all(|p| !p.name.contains("Vanguard") && !p.name.contains("Crucible"));
-    if faction && !package_vendors.is_empty() {
+    let gunsmith = package_vendors.is_empty() && crate::vendors::Market::new(t, sales()).kind(vendor) == crate::vendors::Kind::Gunsmith;
+    if gunsmith {
+        if let Some(coin) = crate::content::item_index(STRANGE_COIN) {
+            c.stacks.push((coin, GUNSMITH_PACKAGE_COINS));
+            c.rules.push("package.coins");
+        }
+    }
+    if faction && (gunsmith || !package_vendors.is_empty()) {
         if let Some(m) = crate::content::item_index(MOTE_OF_LIGHT) {
             c.stacks.push((m, FACTION_PACKAGE_MOTES));
             c.rules.push("package.motes");
@@ -158,6 +168,11 @@ pub fn package_contents(vendor: u8, rank: u32, character: u64, class: u32) -> Co
         k.sort();
         k.into_iter().map(|(_, i, level)| (i, level))
     }).filter(|i| class_fits(i.0, class)).collect();
+    if gunsmith {
+        pool = sales().iter().filter(|((sv, n), s)| *sv == vendor && s.instanced && t.category_title(vendor, *n) == crate::vendors::armsday::ARMSDAY_DELIVERY)
+            .map(|(_, s)| (s.item, s.item_level)).collect();
+        pool.sort();
+    }
     pool.dedup_by_key(|i| i.0);
     if !pool.is_empty() {
         let seed = character ^ (u64::from(v.progression) << 20) ^ u64::from(rank);
@@ -307,6 +322,18 @@ fn pledge(s: &mut Snapshot, vendor: u8, sale: u16, row: &crate::vendor::Sale) ->
     Ok(format!("vendor {vendor} sale {sale}: allegiance, badge {} for {costs:?}", row.item))
 }
 
+/// The Trials Passages an answer hands in: what is on them decides whether they are taken.
+pub(super) fn handed_in(vendor: i8, sale: i32) -> Vec<u64> {
+    let row = u8::try_from(vendor).ok().zip(u16::try_from(sale).ok()).and_then(|k| sales().get(&k));
+    if row.is_none_or(|r| r.item != super::trials::PASSAGE) {
+        return Vec::new();
+    }
+    let profile = crate::player_store::view(|s| s.chr().profile_object.clone()).flatten().unwrap_or_default();
+    Snapshot { profile, ..Default::default() }.instances_of(super::trials::PASSAGE)
+}
+
+/// A vendor's conversation: the answer `b` to `a`, with the sale it names. Brother Vance sells the Trials Passage this way
+/// (56578, seen in game 30 December 2026: 904 for vendor 35, sale 32), not by a 901.
 pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, template: &[u8]) -> Result<String, Refusal> {
     let t = crate::tables::tables();
     let v = u8::try_from(vendor).ok().and_then(|v| t.vendors.get(&v))
@@ -315,6 +342,9 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
     // vendor's definition): the live server acknowledged it. shortcut: a gift it may carry (one did,
     // live) is not given, until the item is known.
     use super::starter_quest as q;
+    if let Some(done) = (b == 0 && q::values_enabled()).then(|| super::sleeper::hand_in(s, v.index, a)).flatten() {
+        return done;
+    }
     // A quest step's turn-in; the sale it names is its reward, free whatever its price.
     let turn_in = q::values_enabled() && q::turn_in_offers(v.index, a, sale);
     if b == 0 && turn_in {
@@ -348,6 +378,10 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
     let row = sales().get(&(v.index, sale)).ok_or_else(|| Refusal::new(Status::Invalid, format!("vendor {} has no sale {sale}", v.index)))?;
     if is_allegiance(v.index, sale) {
         return pledge(s, v.index, sale, row);
+    }
+    if row.item == super::trials::PASSAGE {
+        let costs: Vec<(u16, u32)> = row.costs.iter().map(|c| (c.0, c.1)).collect();
+        return super::trials::sell(s, &costs, template).map(|w| format!("vendor {} sale {sale} (interaction {a}/{b}): {w}", v.index));
     }
     if !row.costs.is_empty() {
         return Err(Refusal::new(Status::Invalid, format!("vendor {} sale {sale} has a price: a purchase is a 901", v.index)));
@@ -495,6 +529,17 @@ mod tests {
         assert_eq!(s.log, vec![Touch::Account, Touch::Profile, Touch::Item(gear)], "the live order");
         // One package a rank.
         assert_eq!(interact(&mut s, 13, 5, 0, 114, &[0; 0xB8]).unwrap_err().status, Status::NotAvailable);
+    }
+
+    #[test]
+    fn the_gunsmiths_package_has_a_delivery_weapon_motes_and_coins() {
+        let t = crate::tables::tables();
+        let c = package_contents(25, 1, 7, 1);
+        let count = |hash| c.stacks.iter().find(|s| Some(s.0) == crate::content::item_index(hash)).map(|s| s.1);
+        assert_eq!((count(GLIMMER), count(MOTE_OF_LIGHT), count(STRANGE_COIN)), (Some(500), Some(4), Some(4)));
+        assert!(matches!(c.gear[..], [(gun, level)] if sales().iter().any(|((v, n), s)| *v == 25 && (s.item, s.item_level) == (gun, level)
+            && t.category_title(25, *n) == "Armsday Delivery") && t.items[&gun].tier == 5), "{:?}", c.gear);
+        assert!((2..40).any(|rank| package_contents(25, rank, 7, 1).gear != c.gear), "not always the same one");
     }
 
     #[test]

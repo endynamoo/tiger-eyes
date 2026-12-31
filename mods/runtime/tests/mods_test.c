@@ -88,6 +88,13 @@ static void ability_colour(void* u, int rgb) {
 static void sprint_cooldown(void* u, int on) {
     note("sprint cooldown %d\n", on);
 }
+static void damage(void* u, int dealt, int taken) {
+    note("damage %d %d\n", dealt, taken);
+}
+static int camera(void* u, int ask, float a, float b, float c) {
+    note("camera %d %.1f %.1f %.1f\n", ask, a, b, c);
+    return 1;
+}
 static int travel(void* u, int ask, int activity) {
     if (ask == D1MOD_TRAVEL_HERE) return social;
     if (ask == D1MOD_TRAVEL_GO) note("travel to %d\n", activity);
@@ -100,7 +107,7 @@ static int button_icons(void* u, const char* controller) {
     note("icons %s\n", controller ? controller : "the game's own");
     return !controller || strcmp(controller, "Abacus");
 }
-static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons};
+static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons, damage, camera};
 
 static void clear(void) {
     out_n = 0;
@@ -617,6 +624,54 @@ static void no_sprint_cooldown(void) {
     frame(0.1);
     NOT_SAW("sprint cooldown");
     CHECK(!info("no-sprint-cooldown").running && !strcmp(info("no-sprint-cooldown").problem, "It doesn't run on these servers."));
+}
+
+/* how hard hits are: the last mod to ask, the game's own once it is off, and nothing that isn't a sane percentage */
+static void easier_enemies(void) {
+    const char* r = folder("damage");
+    mod(r, "easy", "mod.player.damage(200, 50);");
+    mod(r, "wrong", "mod.player.damage(100, 0);");
+    CHECK(start(r, NULL, "this-pc", "easy") == 1);
+    SAW("damage 200 50\n");
+    CHECK(d1mod_set_on("wrong", 1));
+    CHECK(!info("wrong").running && count("damage 100") == 0);
+    CHECK(d1mod_set_on("easy", 0));
+    SAW("damage 100 100\n");
+    start(mods_dir, NULL, "this-pc", "");
+    CHECK(info("easier-enemies").name[0] && !info("easier-enemies").on); /* off until switched on */
+    NOT_SAW("damage");
+    CHECK(d1mod_set_on("easier-enemies", 1));
+    SAW("damage 150 50\n");
+    CHECK(d1mod_set_setting("easier-enemies", "taken", "\"A quarter\""));
+    SAW("damage 150 25\n");
+    CHECK(d1mod_set_on("easier-enemies", 0));
+    SAW("damage 100 100\n");
+    /* alone on your own PC only */
+    CHECK(start(mods_dir, NULL, "test", "easier-enemies") == 0);
+    CHECK(start(mods_dir, NULL, "our", "easier-enemies") == 0);
+    CHECK(start(mods_dir, NULL, NULL, "easier-enemies") == 0);
+    NOT_SAW("damage");
+}
+
+/* the free camera flies while its keys are down, has the keyboard meanwhile, and ends with the mod */
+static void free_camera(void) {
+    CHECK(start(mods_dir, NULL, "this-pc", "free-camera") == 1);
+    snprintf(where, sizeof where, "world");
+    frame(0.1);
+    CHECK(press(64)); /* on */
+    SAW("camera 0 1.0 0.0 0.0\n");
+    SAW("capture 1\n");
+    frame(0.1);
+    NOT_SAW("camera 1"); /* no key, no flight */
+    CHECK(d1mod_key(26, 1, 0));
+    frame(0.1);
+    SAW("camera 1 0.8 0.0 0.0\n");
+    clear();
+    CHECK(press(63)); /* the pictures, from there too */
+    SAW("camera 2 ");
+    CHECK(d1mod_set_on("free-camera", 0));
+    SAW("camera 0 0.0 0.0 0.0\n");
+    CHECK(start(mods_dir, NULL, "our", "free-camera") == 0);
 }
 
 /* a mod asks for a destination: every answer of the game's reaches it, and nothing that isn't an activity gets out */
@@ -1381,6 +1436,8 @@ int main(int argc, char** argv) {
     ability_colours();
     sprint();
     no_sprint_cooldown();
+    easier_enemies();
+    free_camera();
     travels();
     tower_travel();
     tower_director();

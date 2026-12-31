@@ -1116,6 +1116,7 @@ void d1vk_set_extra_map(u64 va, u64 len, u64 dev) {
     sync_memory();
     pthread_mutex_unlock(&vk.lock);
 }
+static int g_sample_counts;
 static int g_bias_clamp, g_cache_control, g_depth_bounds, g_depth_clamp, g_depth_copy, g_dual_src, g_min_lod, g_vs_features, g_storage_write, g_feedback_loop;
 static int g_eds3, g_gpl;
 #ifdef VK_EXT_extended_dynamic_state3
@@ -1132,6 +1133,7 @@ void d1vk_eds3_fns(D1VkEds3Fns* out) {
 }
 #endif
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
+int d1vk_sample_counts(void) { return g_sample_counts; }
 int d1vk_depth_clamp(void) { return g_depth_clamp; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_depth_copy(void) { return g_depth_copy; }  // copies between a depth and a colour image work
@@ -1278,9 +1280,11 @@ static int dev_init(void) {
     VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1,
                                             .pipelineCreationCacheControl = f13.pipelineCreationCacheControl};
     g_cache_control = f13.pipelineCreationCacheControl;
-    VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13, .bufferDeviceAddress = 1, .timelineSemaphore = f12.timelineSemaphore};
+    VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13, .bufferDeviceAddress = 1, .timelineSemaphore = f12.timelineSemaphore, .hostQueryReset = f12.hostQueryReset};
     VkPhysicalDeviceFeatures2 en = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e12};
     en.features.shaderInt64 = 1;
+    en.features.occlusionQueryPrecise = have.features.occlusionQueryPrecise;
+    g_sample_counts = f12.hostQueryReset && have.features.occlusionQueryPrecise;
     en.features.shaderImageGatherExtended = have.features.shaderImageGatherExtended;
     en.features.samplerAnisotropy = have.features.samplerAnisotropy;
     en.features.independentBlend = have.features.independentBlend;
@@ -2386,11 +2390,16 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTiming* timi
 static struct { VkBuffer buf; VkDeviceMemory mem; u8* map; VkDeviceSize size; u32 w, h; u64 next; int n, frame, every, key; } shot = {.frame = -1};
 // The F12 screenshot: one at a time, from the press until its file is written.
 enum { SHOT_IDLE, SHOT_ASKED, SHOT_BUSY };
-static atomic_int g_shot_key;
+static atomic_int g_shot_key, g_shot_square;
 void d1_shot_request(void) {
     int idle = SHOT_IDLE;
     atomic_compare_exchange_strong(&g_shot_key, &idle, SHOT_ASKED);
 }
+void d1_shot_square(void) {
+    atomic_store(&g_shot_square, 1);
+    d1_shot_request();
+}
+int d1_shot_busy(void) { return atomic_load(&g_shot_key) != SHOT_IDLE; }
 static void shot_unavailable(void) {
     static int told;
     if (!told++) d1_log("[shot] screenshots aren't available with this window's picture format");
@@ -2408,6 +2417,11 @@ typedef struct { u32 w, h; int bgra; u8 px[]; } ShotCopy;
 // <user folder>/screenshots/<date>_<time>[-n].png, written aside first so a half file never has that name
 static void* shot_write(void* arg) {
     ShotCopy* s = arg;
+    if (atomic_exchange(&g_shot_square, 0) && s->w > s->h) {
+        u32 left = (s->w - s->h) / 2;
+        for (u32 y = 0; y < s->h; y++) memmove(s->px + (size_t)y * s->h * 4, s->px + ((size_t)y * s->w + left) * 4, (size_t)s->h * 4);
+        s->w = s->h;
+    }
     shot_rgb(s->px, s->px, (size_t)s->w * s->h, s->bgra);
     char dir[600], stamp[32], path[700], tmp[704];
     snprintf(dir, sizeof dir, "%s/screenshots", g_userdir ? g_userdir : ".");

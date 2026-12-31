@@ -357,11 +357,18 @@ pub enum StepWhen {
     /// `^G/K/I|N`: when the client reports player trigger `G/K/I` (incident 3403 naming it, see
     /// [`trigger_report`]), or N seconds after the previous step. Each report is used once, so a
     /// trigger that fires before its step is due (two armed at once) still counts.
-    OnTrigger { group: u32, kind: u8, index: u16, timeout: Duration },
+    OnTrigger { group: u32, kind: u8, index: u16, alternatives: Vec<(u32, u8, u16)>, until: Option<u32>, timeout: Duration },
+    /// `&G:I/cookie/atoms/drop,...|N`: wait for the pilot reports and a minimum
+    /// staging interval. A positive drop requires an acknowledged, finished unload.
+    OnMembers { group: u32, members: Vec<(i16, i32, i32, i32)>, minimum: Duration },
+    /// `?G:I,I,...|N`: keep the spawn request until every squad has
+    /// reported at least one live actor and N seconds have elapsed.
+    OnSquadsSeen { group: u32, cohort: Vec<i16>, minimum: Duration },
     /// `!G:I,I,...|N`: every explicitly named kind-1 squad must be observed alive then exactly
     /// zero in the current connection/world/generation. N is a diagnostic deadline, NEVER a
     /// success fallback. Missing/invalid observations and decoder backlog hold the step.
-    OnSquadsCleared { group: u32, cohort: Vec<i16>, timeout: Duration },
+    /// A +I,I suffix names waves that block while active but need not spawn.
+    OnSquadsCleared { group: u32, cohort: Vec<i16>, waves: Vec<i16>, timeout: Duration },
 }
 
 /// Every 64-bit `from` in `body`, at any bit offset, becomes `to`. A step file's incident names the
@@ -421,10 +428,13 @@ pub fn kill_credit(image: &[u8]) -> Option<[u8; 8]> {
     (len * 8 >= 627 + 64).then(|| body_bits(image, 627, 64)).flatten().filter(|id| *id != 0).map(u64::to_be_bytes)
 }
 
+/// UDT 18 stores incident indices between the count and the payload length.
+pub(crate) const INCIDENT_CAPACITY: u32 = (0xD4 - 4) / 4;
+
 /// What a kill report says besides "a kill": its other incidents (weapon slot and type, the enemy's kind and race), as the
 /// client lists them: up to 21 seen, room for 52. Which is which: `d1-responder`'s `investment/husk.rs`.
 pub fn kill_facts(image: &[u8]) -> Vec<u32> {
-    let n = image.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())).min(52) as usize;
+    let n = image.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())).min(INCIDENT_CAPACITY) as usize;
     (1..=n).filter_map(|k| image.get(4 * k..4 * k + 4)).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         .filter(|i| ![ANY_KILL, KILL].contains(i)).collect()
 }
@@ -561,32 +571,97 @@ pub fn trigger_report(image: &[u8]) -> Option<(u32, u8, u16)> {
     (!matches!(hash, 0 | 0x811C_9DC5)).then_some((hash, kind, index))
 }
 
+// The data in the actor B row is the client's acknowledgement of our orders.
+// See sense::RowStateSense and the script bridge's ActorDropAck.
+#[derive(Debug, Clone, Copy)]
+struct MemberProgress {
+    epoch: u64,
+    cookie: i32,
+    pc: i32,
+    drop: i32,
+    dropping: bool,
+}
+
+impl MemberProgress {
+    fn read(epoch: u64, b: &[u8]) -> Option<Self> {
+        let word = |at: usize| i32::from_le_bytes(b[at..at+4].try_into().unwrap());
+        if b.len() < 0x46 || b[0x44] != 0 || word(0) != 1 { return None; }
+        Some(Self { epoch, cookie: word(0x10), pc: word(12), drop: word(0x30), dropping: b[0x34] != 0 })
+    }
+
+    fn finished(&self, epoch: u64, cookie: i32, atoms: i32, drop: i32) -> bool {
+        self.epoch == epoch && self.cookie == cookie && self.pc == atoms
+            && (drop == 0 || (self.drop == drop && !self.dropping))
+    }
+}
+
 impl StepWhen {
     /// Parse `N`, `+N`, `~N`, `@T|N`, `%S|N` or `~|N` (seconds may be fractional).
     pub fn parse(s: &str) -> Option<Self> {
         let secs = |t: &str| t.parse::<f32>().ok().and_then(|v| Duration::try_from_secs_f32(v).ok());
+        if let Some(rest) = s.strip_prefix('&') {
+            let (list, n) = rest.split_once('|')?;
+            let (group, list) = list.split_once(':')?;
+            let group = u32::from_str_radix(group.strip_prefix("0x")?, 16).ok()?;
+            let mut members = Vec::new();
+            for part in list.split(',') {
+                let mut fields = part.split('/');
+                let index = fields.next()?.parse::<i16>().ok()?;
+                let cookie = fields.next()?.parse::<i32>().ok()?;
+                let atoms = fields.next()?.parse::<i32>().ok()?;
+                let drop = fields.next()?.parse::<i32>().ok()?;
+                if fields.next().is_some() || index < 0 || cookie <= 0 || !(1..=32).contains(&atoms) || drop < 0 { return None; }
+                members.push((index, cookie, atoms, drop));
+            }
+            return Some(Self::OnMembers { group, members, minimum: secs(n)? });
+        }
         if let Some(rest) = s.strip_prefix('^') {
             let (name, n) = rest.split_once('|')?;
-            let mut f = name.split('/');
+            let (name, until) = match name.split_once('>') {
+                Some((name, end)) => (name, Some(end.parse().ok()?)),
+                None => (name, None),
+            };
             let num = |t: &str| {
                 let t = t.trim();
                 t.strip_prefix("0x").map_or_else(|| t.parse::<u32>().ok(), |h| u32::from_str_radix(h, 16).ok())
             };
-            let (group, kind, index) = (num(f.next()?)?, num(f.next()?)?, num(f.next()?)?);
-            return Some(Self::OnTrigger { group, kind: kind.try_into().ok()?, index: index.try_into().ok()?, timeout: secs(n)? });
+            // ^G/K/I,G/K/I|N accepts either the waypoint or a named room volume.
+            let mut names = name.split(',').map(|t| {
+                let mut f = t.split('/');
+                let key = (num(f.next()?)?, u8::try_from(num(f.next()?)?).ok()?, u16::try_from(num(f.next()?)?).ok()?);
+                f.next().is_none().then_some(key)
+            });
+            let (group, kind, index) = names.next()??;
+            let alternatives = names.collect::<Option<Vec<_>>>()?;
+            return Some(Self::OnTrigger { group, until, kind, index, alternatives, timeout: if n == "hold" { Duration::MAX } else { secs(n)? } });
         }
-        if let Some(rest) = s.strip_prefix('!') {
+        if let Some(rest) = s.strip_prefix('!').or_else(|| s.strip_prefix('?')) {
             let (name, n) = rest.split_once('|')?;
             let (group, members) = name.split_once(':')?;
             let group = group.trim();
             let group = group.strip_prefix("0x").map_or_else(|| group.parse().ok(), |h| u32::from_str_radix(h, 16).ok())?;
             if matches!(group, 0 | 0x811C_9DC5) { return None; }
+            let (members, waves) = match members.split_once('+') {
+                Some((core, extra)) if s.starts_with('!') => {
+                    let mut waves = extra.split(',').map(|n| n.trim().parse::<i16>().ok())
+                        .collect::<Option<Vec<_>>>()?;
+                    waves.sort_unstable();
+                    if waves.iter().any(|n| *n < 0) || waves.windows(2).any(|w| w[0] == w[1]) { return None; }
+                    (core, waves)
+                }
+                Some(_) => return None,
+                None => (members, Vec::new()),
+            };
             let mut cohort = members.split(',').map(|s| s.trim().parse::<i16>().ok())
                 .collect::<Option<Vec<_>>>()?;
             if cohort.is_empty() || cohort.iter().any(|n| *n < 0) { return None; }
             cohort.sort_unstable();
             if cohort.windows(2).any(|p| p[0] == p[1]) { return None; }
-            return Some(Self::OnSquadsCleared { group, cohort, timeout: secs(n)? });
+            if s.starts_with('?') {
+                return Some(Self::OnSquadsSeen { group, cohort, minimum: secs(n)? });
+            }
+            if waves.iter().any(|n| cohort.contains(n)) { return None; }
+            return Some(Self::OnSquadsCleared { group, cohort, waves, timeout: secs(n)? });
         }
         if let Some(n) = s.strip_prefix("~|") {
             return Some(Self::OnReport { timeout: secs(n)? });
@@ -634,6 +709,9 @@ pub struct ServedWorld {
     /// A social space whose frames carry an authority table: the same frames without it, for when
     /// several players share the space (#1306).
     pub cast: Option<CastFrames>,
+    /// A Crucible map: [`Self::personal`]'s frames before play (lifetime 1), for a mode whose players must be in the world when
+    /// it begins ([`crate::pvp_wire::CrucibleConn::waits_for_players`]).
+    pub pregame: Option<PersonalFrames>,
 }
 
 /// See [`ServedWorld::cast`].
@@ -869,6 +947,8 @@ pub struct ActivityInstance {
     lighthouse_chest: crate::gather::LighthouseChest,
     gathered: std::collections::HashSet<[u32; 3]>,
     /// Connection/world-local observations. Decoder errors and backlog hold kill gates.
+    member_progress: std::collections::HashMap<(u32, i16), MemberProgress>,
+    rifle_requested: bool,
     squad_live: crate::sense::SquadObservations,
     squad_hold_logged: Option<usize>,
     /// Host incidents waiting to be sent (see [`MissionStep::incident`]).
@@ -1267,6 +1347,8 @@ impl ActivityInstance {
             lighthouse_chest: crate::gather::LighthouseChest::from_env(),
             gathered: Default::default(),
             step_kills: std::env::var("D1_AH_STEP_KILLS").is_ok_and(|v| v.trim() == "1"),
+            member_progress: Default::default(),
+            rifle_requested: false,
             squad_live: crate::sense::SquadObservations::default(),
             squad_hold_logged: None,
             pending_incidents: Vec::new(),
@@ -1472,7 +1554,7 @@ impl ActivityInstance {
         if !self.counts_kills() {
             return;
         }
-        let opened = (0..n.min(8) as usize).any(|k| {
+        let opened = (0..n.min((0xD4 - 4) / 4) as usize).any(|k| {
             image.get(4 + 4 * k..8 + 4 * k).is_some_and(|b| b == crate::incident_catalog::known::TUTORIAL_WEAPON_SPECIAL.index.to_le_bytes())
         });
         if opened {
@@ -1516,6 +1598,32 @@ impl ActivityInstance {
         if self.mission_t0.is_some() {
             self.step_score.deaths = self.step_score.deaths.saturating_add(deaths);
             self.step_score.orbs_created = self.step_score.orbs_created.saturating_add(orbs_created);
+        }
+    }
+
+    // obj_get_weapon._player_trigger, not the light switch or the objective timeout.
+    fn request_rifle(&mut self) {
+        if self.rifle_requested { return; }
+        let Some(identity) = self.joined_identity() else { return };
+        let Some(me) = d1_mp::identity::MemberIdentity::parse(identity) else { return };
+        let result = if std::env::var("D1_LOOT_GRANT").is_ok_and(|s| d1_mp::tutorial::configured(&s)) {
+            let Some(run) = std::env::var_os("D1_AH_ACTIVITY_FOLLOW_FILE").filter(|s| !s.is_empty()) else { return };
+            let Some(file) = d1_mp::tutorial::marker(std::path::Path::new(&run), me.account.0, me.character.0) else { return };
+            std::fs::write(file, []).map_err(|e| e.to_string())
+        } else {
+            // A scripted world without the tutorial fixture grants through its own store.
+            let Some(grants) = crate::reward_forward::GrantForwarder::from_env() else { return };
+            let target = crate::reward_forward::GrantTarget::Identity(identity.to_vec());
+            crate::reward_forward::target_word(&target).and_then(|who| {
+                grants.send(format!("grant {who} 0x00000000 completed source=chest item=0x1cba8a98"))
+            })
+        };
+        match result {
+            Ok(()) => {
+                self.rifle_requested = true;
+                tracing::info!("tutorial: rifle requested at the weapon objective");
+            }
+            Err(e) => tracing::warn!("tutorial: rifle request failed: {e}"),
         }
     }
 
@@ -1571,7 +1679,8 @@ impl ActivityInstance {
                     if let Some((_, place)) = crate::gather::report(image) {
                         self.gathered.insert(place);
                     }
-                    self.pay_opened(o, image)
+                    self.pay_opened(o, image);
+                    self.keep_gold_chest(types);
                 }
                 crate::world_loot::Report::Again(o) => tracing::info!("gathered: {o:?}: this player opened it before; nothing is paid"),
             };
@@ -1597,6 +1706,26 @@ impl ActivityInstance {
             return tracing::info!("gathered: {opened:?} at {at:?}: paid before (or {} places paid already)", crate::gather::PLACES_MAX);
         }
         self.pay_opened(opened, image);
+        self.keep_gold_chest(types);
+    }
+
+    /// A gold chest this player opened is gone for their character from now on.
+    fn keep_gold_chest(&self, types: &[u32]) {
+        use crate::rewards::ActivityRewards;
+        let (Some(sub), Some(id)) = (crate::gather::gold_chest_sub(types), self.joined_identity().map(<[u8]>::to_vec)) else { return };
+        let who = crate::rewards::CharacterRef { identity: id };
+        let sent = if let Some(cfg) = &self.script_config {
+            cfg.rewards.lock().map(|mut r| r.discovered(&who, sub)).map_err(drop)
+        } else if let Some(forwarder) = &self.step_forwarder {
+            forwarder.lock().map(|mut r| r.discovered(&who, sub)).map_err(drop)
+        } else {
+            return;
+        };
+        match sent {
+            Ok(Ok(())) => tracing::info!("gathered: gold chest {sub}: gone for this character"),
+            Ok(Err(e)) => tracing::warn!("gathered: gold chest {sub}: {e}"),
+            Err(()) => tracing::warn!("gathered: gold chest {sub}: the rewards service lock is poisoned"),
+        }
     }
 
     /// `D1_AH_LIGHTHOUSE_*`: whatever the Lighthouse reports opened is its chest, which pays what
@@ -1621,11 +1750,9 @@ impl ActivityInstance {
         tracing::info!("⭐ gathered: the Lighthouse chest pays items {items:?}, stacks {stacks:?}");
         let who = crate::rewards::CharacterRef { identity: id };
         if let Some(cfg) = &self.script_config {
-            crate::script_bridge::pay_items(&cfg.rewards, &who, &items);
-            crate::script_bridge::pay_stacks(&cfg.rewards, &who, &stacks);
+            crate::script_bridge::pay_lighthouse(&cfg.rewards, &who, &items, &stacks);
         } else if let Some(forwarder) = &self.step_forwarder {
-            crate::script_bridge::pay_items(forwarder, &who, &items);
-            crate::script_bridge::pay_stacks(forwarder, &who, &stacks);
+            crate::script_bridge::pay_lighthouse(forwarder, &who, &items, &stacks);
         } else {
             tracing::warn!("gathered: no way to the player store (D1_REWARDS, D1_STORE, D1_STORE_CONTROL); nothing is paid");
         }
@@ -1713,8 +1840,14 @@ impl ActivityInstance {
     /// host's own connection is the bridge's business (`ScriptBridge::on_incidents`).
     fn forward_interaction(&mut self, image: &[u8]) {
         let Some(mh) = self.public.as_ref().and_then(|p| p.mission_host()) else { return };
-        let Some(hash) = interaction_identifier(image) else { return };
-        if crate::script_bridge::interaction_links().deliver(mh, hash) {
+        let report = crate::script_bridge::PublicInteraction {
+            hash: interaction_identifier(image),
+            player: incident_player(image),
+            at: interaction_place(image),
+        };
+        if report.hash.is_none() && report.at.is_none() { return; }
+        let hash = report.hash.unwrap_or(0);
+        if crate::script_bridge::interaction_links().deliver_use(mh, report) {
             tracing::info!("⭐ public instance {:#x}: interaction {hash:#010x} → mission host {mh:#x}", self.ah_id);
         } else if !self.interaction_drop_logged {
             self.interaction_drop_logged = true;
@@ -1801,9 +1934,6 @@ impl ActivityInstance {
             if let Some(link) = self.group.as_ref().filter(|g| g.hands_over()) {
                 if let (Some(&area), Some(slots)) = (struct_image.first(), crate::slot_handover::slots_of(struct_image)) {
                     link.let_go(usize::from(area), &slots, now);
-                    if slots.count() > 0 {
-                        tracing::info!("⭐ shared instance {:#018x}: peer slot {:?} lets go of {} entities in area {area}: {slots}", self.ah_id, link.slot(), slots.count());
-                    }
                 }
             }
         }
@@ -1820,6 +1950,9 @@ impl ActivityInstance {
             if own != self.client_restart {
                 tracing::info!("the client's world restart: {:?} -> {own:?}", self.client_restart);
                 self.client_restart = own;
+                if let Some(c) = self.crucible.as_mut() {
+                    c.client_restart(own, now);
+                }
             }
             let token = struct_image.get(ReplicateMembership::MEMBER_REQUEST_TOKEN).copied().unwrap_or(0);
             if token != self.request_token && self.restart_sent.is_some() {
@@ -1873,7 +2006,7 @@ impl ActivityInstance {
         if let ClientMessage::Other { user_defined_type: 18, struct_image } = msg {
             if let Some(n) = struct_image.get(0..4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) {
                 let mut types = Vec::new();
-                for k in 0..n.min(8) as usize {
+                for k in 0..n.min(INCIDENT_CAPACITY) as usize {
                     if let Some(b) = struct_image.get(4 + 4 * k..8 + 4 * k) {
                         let t = u32::from_le_bytes(b.try_into().unwrap());
                         types.push(t);
@@ -1884,6 +2017,11 @@ impl ActivityInstance {
                         }
                         if t == 3403 {
                             if let Some(name) = trigger_report(struct_image) {
+                                if self.activity_index == 164 && name == (0x992b_b471, 0x1d, 35)
+                                    && self.script_bridge.as_ref().is_some_and(|b| b.scripted())
+                                {
+                                    self.request_rifle();
+                                }
                                 if !self.trigger_reports.iter().any(|(n, used)| *n == name && !used) {
                                     tracing::info!("⭐ player trigger {:#010x}/{:#x}/{} reported", name.0, name.1, name.2);
                                     self.trigger_reports.push((name, false));
@@ -1951,6 +2089,10 @@ impl ActivityInstance {
                     c.launched = self.match_launched.clone();
                 }
                 c.on_client_message(msg, host, index, slot, physics, now);
+                if let (Some(link), Some((seats, fill))) = (&self.group, c.automatic_seats(physics)) {
+                    if physics { link.pvp_seats(seats); }
+                    if let Some(p) = &self.presence { p.pvp_fill(fill); }
+                }
             }
         }
         // ⭐⭐ THE HOST HEARTBEAT. If this turn produced nothing to say, and we have been silent
@@ -1976,7 +2118,7 @@ impl ActivityInstance {
         }
         // ⭐⭐ The udt-5 sensor frame rides after the reply, once the instance is Live. It is armed
         // only when the run set `D1_AH_SENSOR_PHASE`, and it goes out exactly once.
-        out.extend(self.slot_orders());
+        out.extend(self.slot_orders(now));
         out.extend(self.sensor_due(now));
         if !out.is_empty() {
             self.last_pushed = now;
@@ -2739,6 +2881,9 @@ impl ActivityInstance {
                 self.control_builds.clear();
                 self.step_score = Default::default();
                 self.step_special_weapon_granted = false;
+                self.member_progress.clear();
+                self.rifle_requested = false;
+                self.trigger_reports.clear();
                 self.gathered.clear();
                 (self.in_world, self.list_sends, self.list_answered) = (false, (0, 0), None);
                 let mission = match crate::public_host::role_of_join(struct_image) {
@@ -2827,10 +2972,12 @@ impl ActivityInstance {
                         let bare = c.personal.as_ref().and_then(|p| (p.0)(identity)).unwrap_or((c.team0, c.team_minus1));
                         (c.authority, bare)
                     });
-                    let (w_team0, w_team_minus1) = match &w.personal {
-                        Some(p) => (p.0)(identity).unwrap_or((w.team0, w.team_minus1)),
-                        None => (w.team0, w.team_minus1),
-                    };
+                    let waits = followed.is_some_and(|(h, _)| self.crucible.as_ref().is_some_and(|c| c.waits_for_players(host, h, &self.match_launched)));
+                    let pregame = w.pregame.as_ref().filter(|_| waits).and_then(|p| (p.0)(identity));
+                    if waits {
+                        tracing::info!("⭐ crucible: a mode nobody comes back in: the map is served before play (lifetime 1){}", if pregame.is_none() { "; ⚠ it has no such frame" } else { "" });
+                    }
+                    let (w_team0, w_team_minus1) = pregame.or_else(|| w.personal.as_ref().and_then(|p| (p.0)(identity))).unwrap_or((w.team0, w.team_minus1));
                     self.sensor_payload = Some(w_team_minus1.clone());
                     self.frames_installed += 1;
                     let set = self.sensor_team_frames.take().map(|(_, _, set)| set).unwrap_or_default();
@@ -2992,7 +3139,7 @@ impl ActivityInstance {
                     // ⭐⭐ Built by [`Self::build_membership`], which is ALSO what the `udt 17`
                     // refresh arm below calls. Do not apply a membership field here - the refresh
                     // rebuilds this object 0.37 s later and would zero it. See that function.
-                    self.restart_sent = self.script_bridge.as_ref().and_then(|b| b.world_restart());
+                    self.restart_sent = self.world_restart();
                     if self.restart_sent.is_none() {
                         self.request_token = 0; // a new run counts its epochs from the first again
                     }
@@ -3476,10 +3623,11 @@ impl ActivityInstance {
         if self.group.as_mut().is_some_and(|g| g.take_changed()) {
             self.membership_dirty = true;
         }
-        // Under a raid's own rules nobody stands up but by the restart's last step: it waits for each player's game. Everywhere
-        // else a wipe goes by the clock, as recorded.
-        let own = if self.script_bridge.as_ref().is_some_and(|b| b.raid_rules()) { self.client_restart } else { Default::default() };
-        let restart = self.script_bridge.as_ref().and_then(|b| b.world_restart()).map(|r| r.next_after(self.restart_sent, self.request_token, self.teleport_state, own));
+        // A round, and a wipe under a raid's own rules, wait for each player's game with the restart's last step: nobody stands up but by
+        // that. Everywhere else a wipe goes by the clock, as recorded.
+        let clock = self.script_bridge.as_ref().is_some_and(|b| b.world_restart().is_some() && !b.raid_rules());
+        let own = if clock { Default::default() } else { self.client_restart };
+        let restart = self.world_restart().map(|r| r.next_after(self.restart_sent, self.request_token, self.teleport_state, own));
         if restart != self.restart_sent {
             // This one takes the request away: only then does the game leave its black screen.
             let arrived = restart.filter(|r| r.request == 0 && self.restart_sent.is_some_and(|s| s.epoch == r.epoch && s.request != 0));
@@ -3487,6 +3635,9 @@ impl ActivityInstance {
             self.membership_dirty = true;
             if let (Some(r), Some(b)) = (arrived, self.script_bridge.as_mut()) {
                 b.restart_arrived(r.epoch, now);
+            }
+            if let (Some(r), Some(c)) = (arrived, self.crucible.as_mut()) {
+                c.restart_arrived(r.epoch, now);
             }
         }
         if !self.membership_dirty || !matches!(self.state, InstanceState::Live) {
@@ -3568,6 +3719,12 @@ impl ActivityInstance {
                                  |r, c| r.activity_hand_off(c, from_hash, index, hash));
     }
 
+    /// The world's last restart: a raid's wipe, or a round of the Crucible.
+    fn world_restart(&self) -> Option<crate::script_bridge::WorldRestart> {
+        let round = || self.crucible.as_ref().filter(|c| c.active()).and_then(|c| c.world_restart());
+        self.script_bridge.as_ref().and_then(|b| b.world_restart()).or_else(round)
+    }
+
     fn completion_body(&self, c: StepCompletion) -> Result<crate::completion::CompletionBody, String> {
         use d1_oracle::activity_host::replicate_membership::JOIN_REQUEST_IDENTITY;
         let player = self.join_request_image.as_ref()
@@ -3589,6 +3746,9 @@ impl ActivityInstance {
         // (a chain of incidents and one body), once Live.
         if matches!(self.state, InstanceState::Live) {
             if let Some(image) = self.script_bridge.as_mut().and_then(|b| b.take_incident()) {
+                return Some(AhPush::new(self.ah_id, AhMessage::Opaque { user_defined_type: 18, bytes: image }));
+            }
+            if let Some(image) = self.crucible.as_mut().and_then(|c| c.take_incident()) {
                 return Some(AhPush::new(self.ah_id, AhMessage::Opaque { user_defined_type: 18, bytes: image }));
             }
             if !self.pending_envelopes.is_empty() {
@@ -3928,6 +4088,16 @@ impl ActivityInstance {
 
     pub fn on_sense_update(&mut self, update: crate::sense::SenseUpdate) {
         if update.epoch == self.squad_live.epoch() {
+            if self.mission_steps.contains_key(&self.activity_index) {
+                for row in update.rows.iter().filter(|r| r.kind == 2) {
+                    let key = (row.group, row.index);
+                    if let Some(progress) = MemberProgress::read(update.epoch, &row.image) {
+                        self.member_progress.insert(key, progress);
+                    } else {
+                        self.member_progress.remove(&key);
+                    }
+                }
+            }
             self.player_team_sensed(&update.player_rows);
             self.player_rows_sensed(&update.player_rows);
             if let Some(p) = self.public.as_mut() {
@@ -4025,13 +4195,25 @@ impl ActivityInstance {
     fn past_trigger(&self, steps: &[MissionStep]) -> bool {
         let mut triggers = 0;
         steps.iter().any(|step| match step.when {
-            StepWhen::OnTrigger { group, kind, index, .. } => {
+            StepWhen::OnTrigger { ref alternatives, group, kind, index, .. } => {
                 triggers += 1;
-                self.trigger_reports.iter().any(|(n, used)| *n == (group, kind, index) && !used)
+                self.trigger_reports.iter().any(|(n, used)| !used && (*n == (group, kind, index) || alternatives.contains(n)))
             }
             StepWhen::OnSlice { slice, .. } => triggers < 2 && self.current_slice == Some(slice),
             _ => false,
         })
+    }
+
+    /// A run of encounter triggers may be marked with the area beyond it.
+    /// On confirmed arrival skip the stale waves together, never replay them
+    /// in the new area. The slice step itself still sends its normal payload.
+    fn past_waves(&self, steps: &[MissionStep], first: usize) -> usize {
+        let Some(slice) = self.current_slice else { return first };
+        let n = steps[first..].iter().take_while(|s| matches!(s.when,
+            StepWhen::OnTrigger { until: Some(end), .. } if end == slice)).count();
+        if matches!(steps.get(first + n).map(|s| &s.when), Some(StepWhen::OnSlice { slice: end, .. }) if *end == slice) {
+            first + n
+        } else { first }
     }
 
     /// Move to the latest mission step that is due. Returns true when the step changed, so the
@@ -4043,6 +4225,18 @@ impl ActivityInstance {
         let t0 = *self.mission_t0.get_or_insert(now);
         let elapsed = now.saturating_duration_since(t0);
         let mut i = self.mission_step.map_or(0, |s| s + 1);
+        if i < steps.len() {
+            i = self.past_waves(steps, i);
+        }
+        // A player can leave a non-blocking flight behind. Retire only the
+        // scenic steps preceding the reported exit, never a combat gate.
+        if matches!(steps.get(i).map(|s| &s.when), Some(StepWhen::OnMembers { .. })) {
+            let end = i + steps[i..].iter().take_while(|s| matches!(s.when,
+                StepWhen::OnMembers { .. } | StepWhen::AfterPrevious(_) | StepWhen::IfWaiting(_))).count();
+            if matches!(steps.get(end).map(|s| &s.when), Some(StepWhen::OnTrigger { .. })) && self.past_trigger(&steps[end..]) {
+                i = end;
+            }
+        }
         if matches!(steps.get(i), Some(MissionStep { when: StepWhen::IfWaiting(_), .. })) && self.past_trigger(&steps[i + 1..]) {
             tracing::info!("⭐ mission step {i}: left out, the client is past the next step's trigger");
             i += 1;
@@ -4058,8 +4252,8 @@ impl ActivityInstance {
         let due = self.held_step == Some(i) || match step.when {
             StepWhen::At(d) => elapsed >= d,
             StepWhen::AfterPrevious(d) | StepWhen::IfWaiting(d) => now.saturating_duration_since(prev) >= d,
-            StepWhen::OnTrigger { group, kind, index, timeout } => {
-                let hit = self.trigger_reports.iter_mut().find(|(n, used)| *n == (group, kind, index) && !used);
+            StepWhen::OnTrigger { ref alternatives, group, kind, index, timeout, .. } => {
+                let hit = self.trigger_reports.iter_mut().find(|(n, used)| !used && (*n == (group, kind, index) || alternatives.contains(n)));
                 let reported = hit.is_some();
                 if let Some((_, used)) = hit {
                     *used = true;
@@ -4070,10 +4264,23 @@ impl ActivityInstance {
                 if beyond {
                     tracing::info!("⭐ mission step {i}: the client is past player trigger {group:#010x}/{kind:#x}/{index}");
                 }
-                reported || beyond || now.saturating_duration_since(prev) >= timeout
+                reported || (beyond && (group, kind, index) != (0x992b_b471, 0x1d, 35))
+                    || now.saturating_duration_since(prev) >= timeout
             }
-            StepWhen::OnSquadsCleared { group, ref cohort, timeout } => {
-                let cleared = self.squad_live.cleared(group, cohort);
+            StepWhen::OnMembers { group, ref members, minimum } => {
+                now.saturating_duration_since(prev) >= minimum && members.iter().all(|&(index, cookie, atoms, drop)| {
+                    // The exit ability may dispose the pilot before it can send a final PC.
+                    // Only a previously live, now empty Skiff may satisfy an exit this way.
+                    let departed = group == 0x9243_dffb && matches!(index, 5 | 7 | 9 | 11)
+                        && cookie == 2 && drop == 0 && self.squad_live.cleared(group, &[index - 1]);
+                    departed || self.member_progress.get(&(group, index)).is_some_and(|p| p.finished(self.squad_epoch(), cookie, atoms, drop))
+                })
+            }
+            StepWhen::OnSquadsSeen { group, ref cohort, minimum } => {
+                now.saturating_duration_since(prev) >= minimum && self.squad_live.seen_alive(group, cohort)
+            }
+            StepWhen::OnSquadsCleared { group, ref cohort, ref waves, timeout } => {
+                let cleared = self.squad_live.cleared(group, cohort) && self.squad_live.no_active_waves(group, waves);
                 if cleared {
                     tracing::info!("⭐ mission step {i}: cohort {group:#010x}:{cohort:?} is exactly zero in epoch {}", self.squad_epoch());
                 } else if now.saturating_duration_since(prev) >= timeout && self.squad_hold_logged != Some(i) {
@@ -4142,6 +4349,12 @@ impl ActivityInstance {
         }
         if self.held_step.take() == Some(i) {
             tracing::info!("⭐ released held mission step {i}");
+        }
+        // A buffered report cannot equip the player before the rifle objective.
+        if self.activity_index == 164 && matches!(step.when,
+            StepWhen::OnTrigger { group: 0x992b_b471, kind: 0x1d, index: 35, timeout: Duration::MAX, .. })
+        {
+            self.request_rifle();
         }
         let team0 = matches!(&self.sensor_team_frames, Some((_, _, set)) if set.contains(&self.activity_index));
         if let Some((t, mut body)) = step.incident.clone() {
@@ -4292,19 +4505,30 @@ impl ActivityInstance {
     /// Two or more players share the enemies of this instance: a mission's or a public area's, not a match (one area that
     /// nobody leaves) and not a social space.
     fn shares_a_fight(&self) -> bool {
-        self.group.as_ref().is_some_and(|g| g.peers().len() > 1)
-            && !self.crucible.as_ref().is_some_and(|c| c.active())
+        self.group.as_ref().is_some_and(|g| g.peers().len() > 1) && self.has_a_fight()
+    }
+
+    /// A public area, or the patrol that its players came with.
+    fn is_patrol_ground(&self) -> bool {
+        self.public.as_ref().is_some_and(|p| p.is_public_instance()) || self.activity_name.contains("patrol")
+    }
+
+    fn has_a_fight(&self) -> bool {
+        !self.crucible.as_ref().is_some_and(|c| c.active())
             && crate::open_world::SocialSpace::from_world_name(&self.activity_name).is_none()
     }
 
     /// The slot handover's steps this connection has to send. Before any grant of authority: a game that is granted an area
     /// makes the enemies it does not have.
-    pub fn slot_orders(&mut self) -> Vec<AhPush> {
+    pub fn slot_orders(&mut self, now: Instant) -> Vec<AhPush> {
         let Some(link) = self.group.as_ref() else { return Vec::new() };
-        // For good: the last one of a fireteam still has what the others left him.
-        if link.peers().len() > 1 {
-            link.set_hands_over(self.shares_a_fight());
+        // For good: the last one of a fireteam still has what the others left him. On patrol also for a lone player, who walks in
+        // and out of the same areas.
+        let patrol = self.is_patrol_ground() && self.has_a_fight();
+        if link.peers().len() > 1 || patrol {
+            link.set_hands_over(patrol || self.shares_a_fight());
         }
+        link.tick(now);
         let orders = link.take_slot_orders();
         orders
             .into_iter()
@@ -4409,7 +4633,10 @@ impl ActivityInstance {
         let target_hash = image.get(TARGET + 4..TARGET + 8).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         // The empty-name hash is "unset" only on index 0 when D1_AH_FOLLOW_PRIVATE_TARGET is on
         // (a private slice set's record carries it on its real index); without it, it is always unset.
-        let unset_name = target_hash == Some(0x811C_9DC5) && (!self.follow_private_target || target == 0);
+        // But for the area a restart of the world sends it to: a Crucible map has one, on index 0 and without a name. Left
+        // unanswered, the client waits for it until the wipe times out (120 s) and goes to orbit.
+        let sent_there = self.restart_sent.is_some_and(|r| r.step > 0 && r.area == Some((target, 0x811C_9DC5)));
+        let unset_name = target_hash == Some(0x811C_9DC5) && (!self.follow_private_target || target == 0) && !sent_there;
         if matches!(target_hash, None | Some(0)) || unset_name || target == 0x3FF || client_token == 0 {
             return false;
         }
@@ -4805,6 +5032,22 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), [who, b"glimmer".to_vec()], "a second report is the same opening");
     }
 
+    #[test]
+    fn late_kill_in_a_super_chain_is_credited_once() {
+        let catalog = crate::incident_catalog::IncidentCatalog::built_in().unwrap();
+        let mut image = vec![0u8; 0xD8];
+        let ids = [993u32, 1423, 2389, 812, 2793, 3856, 3072, 3336, ANY_KILL, KILL];
+        image[..4].copy_from_slice(&(ids.len() as u32).to_le_bytes());
+        for (field, id) in image[4..].chunks_exact_mut(4).zip(ids) {
+            field.copy_from_slice(&id.to_le_bytes());
+        }
+        assert_eq!(crate::script_bridge::pve_counts(&catalog, &image, ids.len() as u32).kills, 1);
+        assert_eq!(kill_facts(&image), ids[..8]);
+        image[4..0xD4].fill(0);
+        image[0xD4..].copy_from_slice(&KILL.to_le_bytes());
+        assert_eq!(crate::script_bridge::pve_counts(&catalog, &image, u32::MAX).kills, 0);
+    }
+
     /// #1389: a kill chain on a step-driven instance pays its own player, for its own kills only.
     #[test]
     fn step_kills_pay_the_instances_own_player_only_with_the_knob() {
@@ -5051,12 +5294,13 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(5);
         let text = loop {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if text.matches('\n').count() == 2 { break text; }
+            if text.matches('\n').count() == 3 { break text; }
             assert!(Instant::now() < until, "{text:?}");
             std::thread::sleep(Duration::from_millis(5));
         };
         std::fs::remove_file(path).unwrap();
-        let (chest, node) = text.trim().split_once('\n').unwrap();
+        let [chest, gone, node] = text.trim().lines().collect::<Vec<_>>()[..] else { panic!("{text}") };
+        assert!(gone.ends_with(" discovered 276"), "{gone}");
         assert!(chest.contains(" 0x00000000 completed stacks=3159615086:") && chest.contains(",2882093969:"), "{chest}");
         assert!(node.ends_with(" stacks=2882093969:1 source=gathered"), "{node}");
     }
@@ -5092,8 +5336,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
-        assert!(lines[0].ends_with(" completed items=111,222,333 source=chest"), "{text}");
-        assert!(lines[1].ends_with(" stacks=444:5 source=gathered"), "{text}");
+        assert!(lines[0].ends_with(" completed items=111,222,333 source=lighthouse"), "{text}");
+        assert!(lines[1].ends_with(" stacks=444:5 source=lighthouse"), "{text}");
     }
 
     #[test]
@@ -5621,6 +5865,7 @@ mod tests {
             registry: crate::pvp_driver::MatchRegistry::shared(crate::pvp_driver::Shared::new(data, Default::default(), None)),
             activities: Default::default(),
             hash_of_index: Default::default(),
+            round_columns: crate::scoreboard_rows::Columns::rounds(),
             columns: Default::default(),
             codec: crate::script_bridge::ScriptConfig::host_codec(),
             catalog: std::sync::Arc::new(crate::incident_catalog::IncidentCatalog::built_in().unwrap()),
@@ -5631,6 +5876,30 @@ mod tests {
             epoch: Instant::now(),
             zones: Default::default(),
         })
+    }
+
+    /// A mode nobody comes back in is served before play (lifetime 1), so that its players are in the world when it begins.
+    #[test]
+    fn an_elimination_is_served_before_play() {
+        let data = crate::pvp_driver::tests::data();
+        let of = |mode| crate::pvp_driver::tests::playlist_of(&data, mode, None);
+        let (elimination, control) = (of("elimination"), of("control"));
+        let file = std::env::temp_dir().join(format!("d1ah-rounds-{}.txt", std::process::id()));
+        let config = crucible_config(data.clone());
+        let world = |pregame: bool| ServedWorld {
+            pregame: pregame.then(|| PersonalFrames(std::sync::Arc::new(|_: &[u8]| Some((vec![0xB0], vec![0xB1]))))),
+            ..served_world(None)
+        };
+        for (hash, pregame, want) in [(elimination, true, 0xB1), (elimination, false, 0xA1), (control, true, 0xA1)] {
+            std::fs::write(&file, hash.to_string()).unwrap();
+            let (mut i, now) = instance();
+            i.set_activity_follow(file.clone(), [(hash, 416u16)].into_iter().collect());
+            i.set_world_table([(416, world(pregame))].into_iter().collect());
+            i.set_crucible(config.clone());
+            i.on_client_message(&join_request([0; 4]), now);
+            assert_eq!(i.sensor_payload.as_deref(), Some(&[want][..]), "{hash:#x}");
+        }
+        let _ = std::fs::remove_file(&file);
     }
 
     /// D1_AH_CRUCIBLE_IS_FFA: the join's udt 1 carries `is_ffa` for a free-for-all launch only.
@@ -5932,6 +6201,26 @@ mod tests {
         img[0x1F8] = 4;
         i.on_client_message(&ClientMessage::ClientAuthoritativeDataUpdate { struct_image: img.clone() }, now);
         assert_eq!(i.pah_region(), Some((24, 0, 4)), "a same-target retry follows the client's token");
+    }
+
+    /// A Crucible map's only area is index 0 and has no name, which otherwise means "no target". After a round's restart the client asks
+    /// for it with a new token; without the answer it hung on the round's result until its wipe timed out (30 December 2026).
+    #[test]
+    fn the_unnamed_area_a_restart_sends_the_client_to_is_followed() {
+        let (mut i, now) = instance();
+        i.set_pah_region(0, 0, 1);
+        let mut img = vec![0u8; 0x220];
+        img[0x15C..0x160].copy_from_slice(&0x811C_9DC5u32.to_le_bytes());
+        img[0x1F8] = 2;
+        assert!(!i.follow_slice_target(&img, now), "no restart: that is no target");
+        let restart = crate::script_bridge::WorldRestart { epoch: 1, step: 0, tick: 0, area: Some((0, 0x811C_9DC5)), request: 0 };
+        i.restart_sent = Some(restart);
+        assert!(!i.follow_slice_target(&img, now), "nor before the client was sent there");
+        i.restart_sent = Some(crate::script_bridge::WorldRestart { step: 1, request: 2, ..restart });
+        assert!(i.follow_slice_target(&img, now) && i.pah_region() == Some((0, 0, 2)));
+        i.restart_sent = Some(crate::script_bridge::WorldRestart { step: 1, area: Some((8, 0x811C_9DC5)), ..restart });
+        img[0x1F8] = 3;
+        assert!(!i.follow_slice_target(&img, now), "nor for another area");
     }
 
     #[test]
@@ -6301,23 +6590,23 @@ mod tests {
         in_area(&mut b, 13);
         assert_eq!(steps(a.on_client_message(&says(25, 13), now)), [(23, 1, 0)]);
         in_area(&mut a, 7);
-        assert_eq!(steps(b.slot_orders()), [(23, 1, 3)], "the one who stayed carries on with them");
+        assert_eq!(steps(b.slot_orders(now)), [(23, 1, 3)], "the one who stayed carries on with them");
         assert_eq!(steps(b.on_client_message(&says(26, 4), now)), [(24, 2, 3)]);
-        assert_eq!(steps(a.slot_orders()), [(24, 2, 3)]);
-        assert!(b.slot_orders().is_empty() && a.slot_orders().is_empty());
+        assert_eq!(steps(a.slot_orders(now)), [(24, 2, 3)]);
+        assert!(b.slot_orders(now).is_empty() && a.slot_orders(now).is_empty());
         // One of them keeps living there; who comes in now starts where the others are, without its slots.
         in_area(&mut a, 13);
         assert_eq!(steps(a.on_client_message(&says(25, 13), now)), [(23, 3, 0)]);
         drop(a);
         let (mut a, epoch, own) = member(2);
         assert_eq!((epoch, own.count(), own.get(0), own.get(3)), (4, 500, false, false), "none of what the first one had");
-        assert!(a.slot_orders().is_empty());
-        assert_eq!(steps(b.slot_orders()), [(23, 3, 3), (23, 4, 497)], "whoever leaves: the other carries on");
+        assert!(a.slot_orders(now).is_empty());
+        assert_eq!(steps(b.slot_orders(now)), [(23, 3, 3), (23, 4, 497)], "whoever leaves: the other carries on");
         // The enemies come with the area (32), before the leaver's game says that its player is out of it.
         in_area(&mut a, 13);
-        assert!(steps(b.on_client_message(&says(32, 13), now)).is_empty() && a.slot_orders().is_empty());
+        assert!(steps(b.on_client_message(&says(32, 13), now)).is_empty() && a.slot_orders(now).is_empty());
         in_area(&mut b, 7);
-        assert_eq!(steps(a.slot_orders()), [(23, 5, 3)]);
+        assert_eq!(steps(a.slot_orders(now)), [(23, 5, 3)]);
     }
 
     /// ⭐ A changed membership carries the next update number, or the client never re-reads the
@@ -6370,10 +6659,10 @@ mod tests {
         assert_eq!(&img[0xD4..0xDA], &[2, 0, 0, 0, 0xAA, 0xBB]);
     }
 
-    /// The starter rifle's drop (agr-steps-hand-played.txt) names the instance's own host.
+    /// An older lab list with a world drop still addresses its own host.
     #[test]
     fn a_steps_drop_names_the_instances_own_host() {
-        let steps = include_str!("../../../../fixtures/56578/mission/agr-steps-hand-played.txt");
+        let steps = include_str!("../../../../fixtures/56578/mission/agr-steps-divide.txt");
         let hex = steps.split("incident=1851:").nth(1).unwrap().split_whitespace().next().unwrap();
         let (first, other) = (crate::registry::FIRST_ACTIVITY_HOST_ID, 0xD1A0_0000_0000_001C);
         let written = hex_bytes(hex);
@@ -6396,7 +6685,7 @@ mod tests {
         assert_eq!(trigger_report(&img), Some((0x992B_B471, 0x1D, 34)));
         assert_eq!(
             StepWhen::parse("^0x992bb471/0x1d/34|900"),
-            Some(StepWhen::OnTrigger { group: 0x992B_B471, kind: 0x1D, index: 34, timeout: Duration::from_secs(900) })
+            Some(StepWhen::OnTrigger { alternatives: vec![], until: None, group: 0x992B_B471, kind: 0x1D, index: 34, timeout: Duration::from_secs(900) })
         );
     }
 
@@ -6453,11 +6742,38 @@ mod tests {
     #[test]
     fn cohort_parser_requires_explicit_unique_nonnegative_members_and_finite_deadline() {
         assert_eq!(StepWhen::parse("!0x062dd95d:6,5|600"), Some(StepWhen::OnSquadsCleared {
-            group: 0x062D_D95D, cohort: vec![5,6], timeout: Duration::from_secs(600),
+            group: 0x062D_D95D, cohort: vec![5,6], waves: vec![], timeout: Duration::from_secs(600),
         }));
-        for bad in ["!0x062dd95d|600", "!0x062dd95d:|600", "!1:5,5|2", "!1:-1|2",
+        for bad in ["!1:1+1|2", "!1:1+|2", "!1:1+2,2|2", "!1:1+-2|2", "!0x062dd95d|600", "!0x062dd95d:|600", "!1:5,5|2", "!1:-1|2",
                     "!1:32768|2", "!1:5,|2", "!1:5|NaN", "!1:5|inf", "!1:5|-1", "!0:5|2"] {
             assert!(StepWhen::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn dock_clear_handles_either_wave_without_requiring_both() {
+        use crate::sense::{SquadCount, SenseUpdate};
+        for wave in [11, 12] {
+            let step = StepWhen::parse("!0x062dd95d:8,9,10+11,12|600").unwrap();
+            let (mut i, now) = hold_fixture(false, &[step]);
+            let report = |i: &mut ActivityInstance, index, live| {
+                i.on_sense_update(SenseUpdate { epoch: i.squad_epoch(), generation: 1,
+                    counts: vec![SquadCount { group: 0x062d_d95d, kind: 1, index, live }],
+                    squads: vec![], player_rows: vec![], rows: vec![], tallies: vec![] });
+                i.set_sense_ready(true);
+            };
+            let late = now + Duration::from_secs(700);
+            for index in 8..=10 {
+                assert!(!i.advance_mission(late));
+                report(&mut i, index, 1);
+                report(&mut i, index, 0);
+            }
+            report(&mut i, wave, 1);
+            assert!(!i.advance_mission(late));
+            report(&mut i, wave, -1);
+            assert!(!i.advance_mission(late));
+            report(&mut i, wave, 0);
+            assert!(i.advance_mission(late));
         }
     }
 
@@ -6871,7 +7187,19 @@ mod tests {
     }
 
     fn on_trigger(t: (u32, u8, u16)) -> StepWhen {
-        StepWhen::OnTrigger { group: t.0, kind: t.1, index: t.2, timeout: Duration::from_secs(900) }
+        StepWhen::OnTrigger { alternatives: vec![], until: None, group: t.0, kind: t.1, index: t.2, timeout: Duration::from_secs(900) }
+    }
+
+    #[test]
+    fn confirmed_arrival_skips_only_marked_waves_and_serves_the_next_area() {
+        let wave = StepWhen::parse("^0x123/29/1>96|900").unwrap();
+        let there = StepWhen::OnSlice { slice: 96, timeout: Duration::from_secs(900) };
+        let (mut i, now) = hold_fixture(false, &[wave.clone(), wave, there]);
+        i.on_client_message(&slice_image(Some(10), Some((96, 2))), now);
+        assert!(!i.advance_mission(now), "request alone does not count");
+        i.on_client_message(&slice_image(Some(96), None), now);
+        assert!(i.advance_mission(now + Duration::from_secs(1)));
+        assert_eq!(payload(&i), Some(3));
     }
 
     /// Knob off: a trigger due mid-load fires at once, as before.
@@ -6977,7 +7305,7 @@ mod tests {
     fn hand_played_outro_uses_current_slice_and_has_a_fallback() {
         let file = include_str!("../../../../fixtures/56578/mission/agr-steps-hand-played.txt");
         let mut lines = file.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
-        let request = lines.find(|l| l.contains("agr-outro104-clear26-request105.draft.txt")).unwrap();
+        let request = lines.find(|l| l.contains("agr-hangar-outro.txt")).unwrap();
         let slice = request.split_whitespace().last().unwrap().parse::<u32>().unwrap();
         let register = lines.next().unwrap();
         assert!(register.ends_with("agr-outro105-register.draft.txt"));
@@ -7032,6 +7360,133 @@ mod tests {
         assert!(i.advance_mission(at(4)));
         assert!(i.advance_mission(at(4)), "and the later trigger's own step still has its report");
         assert!(!i.advance_mission(at(5)));
+    }
+
+    /// Exercise the hand-played schedule itself, including the alternate garage and
+    /// hangar volumes. Events are synthetic and use the host's actual step evaluator.
+    #[test]
+    fn hand_played_story_reaches_results_without_deadline_fallbacks() {
+        use crate::sense::{SenseUpdate, SquadCount};
+        let file = include_str!("../../../../fixtures/56578/mission/agr-steps-hand-played.txt");
+        let route: Vec<_> = file.lines().filter(|l| l.starts_with("164 ")).map(|l| {
+            let fields: Vec<_> = l.split_whitespace().collect();
+            (StepWhen::parse(fields[1]).unwrap(), fields[3])
+        }).collect();
+        let whens: Vec<_> = route.iter().skip(1).map(|(w, _)| w.clone()).collect();
+        let (mut i, mut now) = hold_fixture(false, &whens);
+        for (pos, (when, name)) in route.iter().enumerate().skip(1) {
+            let sec = Duration::from_secs;
+            match when {
+                StepWhen::At(_) => panic!("unexpected absolute step {name}"),
+                StepWhen::AfterPrevious(d) | StepWhen::IfWaiting(d) => now += *d,
+                StepWhen::OnReport { .. } => {
+                    now += sec(1);
+                    i.on_sense_payload(now);
+                }
+                StepWhen::OnSlice { slice, .. } => {
+                    now += sec(1);
+                    i.on_client_message(&slice_image(Some(*slice), None), now);
+                }
+                StepWhen::OnIncident { incidents, .. } => {
+                    now += sec(3);
+                    i.incidents.push((incidents[0], now));
+                }
+                StepWhen::OnTrigger { group, kind, index, alternatives, .. } => {
+                    now += sec(1);
+                    let trigger = alternatives.first().copied().unwrap_or((*group, *kind, *index));
+                    i.trigger_reports.push((trigger, false));
+                }
+                StepWhen::OnMembers { group, members, minimum } => {
+                    now += *minimum;
+                    assert!(!i.advance_mission(now), "no completion without the pilot");
+                    for &(index, cookie, atoms, drop) in members {
+                        i.member_progress.insert((*group, index), MemberProgress {
+                            epoch: i.squad_epoch(), cookie, pc: atoms, drop, dropping: false,
+                        });
+                    }
+                }
+                StepWhen::OnSquadsSeen { group, cohort, minimum } => {
+                    now += *minimum + sec(60);
+                    for &index in cohort {
+                        assert!(!i.advance_mission(now), "missing reinforcements cannot be withdrawn");
+                        i.on_sense_update(SenseUpdate { epoch: i.squad_epoch(), generation: 1,
+                            counts: vec![SquadCount { group: *group, kind: 1, index, live: 1 }],
+                            squads: vec![], player_rows: vec![], rows: vec![], tallies: vec![] });
+                        i.set_sense_ready(true);
+                    }
+                }
+                StepWhen::OnSquadsCleared { group, cohort, .. } => {
+                    for live in [1, 0] {
+                        let counts = cohort.iter().map(|&index| SquadCount { group: *group, kind: 1, index, live }).collect();
+                        i.on_sense_update(SenseUpdate { epoch: i.squad_epoch(), generation: 1, counts,
+                            squads: vec![], player_rows: vec![], rows: vec![], tallies: vec![] });
+                        i.set_sense_ready(true);
+                        if live > 0 {
+                            assert!(!i.advance_mission(now), "cannot skip the last fight");
+                        }
+                    }
+                }
+            }
+            assert!(i.advance_mission(now), "stalled before {name}");
+            assert_eq!(i.mission_step, Some(pos), "unexpected jump at {name}");
+        }
+        assert_eq!(route.last().unwrap().1, "agr-postgame-phase7.draft.txt");
+        assert!(!i.advance_mission(now + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn a_despawned_skiff_finishes_only_its_own_departure() {
+        use crate::sense::{SenseUpdate, SquadCount};
+        let group = 0x9243_dffb;
+        for (order, accepted) in [("5/2/3/0", true), ("7/2/3/0", false), ("5/1/4/1", false)] {
+            let step = StepWhen::parse(&format!("&0x9243dffb:{order}|0")).unwrap();
+            let (mut i, now) = hold_fixture(false, &[step]);
+            i.set_sense_ready(true);
+            for live in [0, 1, 0] {
+                i.on_sense_update(SenseUpdate { epoch: i.squad_epoch(), generation: 1,
+                    counts: vec![SquadCount { group, kind: 1, index: 4, live }],
+                    squads: vec![], player_rows: vec![], rows: vec![], tallies: vec![] });
+                if live == 1 { assert!(!i.advance_mission(now)); }
+            }
+            assert_eq!(i.advance_mission(now), accepted);
+        }
+    }
+
+    #[test]
+    fn a_pilot_must_finish_its_current_orders_and_release_the_load() {
+        let step = StepWhen::parse("&0x9243dffb:5/1/4/1|2").unwrap();
+        let (mut i, now) = hold_fixture(false, &[step]);
+        let epoch = i.squad_epoch();
+        for (cookie, pc, drop, busy, failed, done) in [
+            (2,4,1,0,0,false), (1,3,1,0,0,false), (1,4,0,0,0,false),
+            (1,4,1,1,0,false), (1,4,1,0,1,false), (1,4,1,0,0,true),
+        ] {
+            let mut image = vec![0; 72];
+            image[0] = 1;
+            image[12] = pc;
+            image[16] = cookie;
+            image[48] = drop;
+            image[52] = busy;
+            image[68] = failed;
+            let row = crate::sense::RowStateSense { group: 0x9243_dffb, kind: 2, index: 5, image };
+            i.on_sense_update(crate::sense::SenseUpdate { epoch, generation: 1, counts: vec![], squads: vec![],
+                player_rows: vec![], rows: vec![row], tallies: vec![] });
+            assert_eq!(i.advance_mission(now + Duration::from_secs(600)), done);
+        }
+    }
+
+    #[test]
+    fn either_room_volume_can_recover_a_missed_waypoint() {
+        let step = StepWhen::parse("^1/29/40,2/29/16,2/29/17|120").unwrap();
+        assert!(StepWhen::parse("^1/29/40,2/29|120").is_none());
+        for key in [(1, 29, 40), (2, 29, 16), (2, 29, 17)] {
+            let (mut i, now) = hold_fixture(false, &[step.clone(), step.clone()]);
+            i.trigger_reports.push(((2, 29, 15), false));
+            assert!(!i.advance_mission(now));
+            i.trigger_reports.push((key, false));
+            assert!(i.advance_mission(now));
+            assert!(!i.advance_mission(now));
+        }
     }
 
     /// `~N`: words for a player who dawdles are said once, and not to one who has gone on.
@@ -7575,7 +8030,11 @@ mod tests {
         let (mut i, now) = public_instance(MISSION);
         i.on_client_message(&report(0x1357_9BDF), now);
         i.on_client_message(&report(0x811C_9DC5), now);
-        assert_eq!(queue.lock().unwrap().drain(..).collect::<Vec<_>>(), vec![0x1357_9BDF]);
+        let reports: Vec<_> = queue.lock().unwrap().drain(..).collect();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].hash, Some(0x1357_9BDF));
+        assert_eq!(reports[1].hash, None);
+        assert_eq!(reports[1].at, Some([0.0; 3]));
         // Knob off here: nothing is delivered.
         i.set_interactable(false);
         i.on_client_message(&report(0x2468_ACE0), now);
@@ -7879,6 +8338,7 @@ mod tests {
             team_minus1: vec![0xA1],
             personal,
             cast: None,
+            pregame: None,
         }
     }
 
@@ -8028,6 +8488,7 @@ mod tests {
             i.set_sensor_stamp();
             i.set_sensor_payload(full.clone());
             let world = ServedWorld {
+                name: "social_landing".into(),
                 team0: full.clone(),
                 team_minus1: full.clone(),
                 cast: shareable.then(|| CastFrames { authority: base.clone(), team0: bare.clone(), team_minus1: bare.clone(), personal: None }),

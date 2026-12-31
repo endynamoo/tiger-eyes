@@ -159,11 +159,15 @@ pub struct Tables {
     /// The manifest sourceHashes of an item (absent: none), by content index.
     pub sources: HashMap<u16, Vec<u32>>,
     pub bounties: HashMap<u16, BountyRow>,
+    /// The Gunsmith's Field Test Weapons: `(objective, completion value)` by content index.
+    pub field_tests: HashMap<u16, Vec<(u32, u32)>>,
     /// Bounty content -> the gear the live server chose for it (`bounty-gear.tsv`).
     pub bounty_gear: HashMap<u16, Vec<BountyGear>>,
     /// Reward pseudo-item content -> (its hash, its name).
     pub reward_items: HashMap<u16, (u32, String)>,
     pub progressions: HashMap<u32, Progression>,
+    /// A faction's donation sale `(vendor, sale)` -> `(progression, points)`.
+    pub donations: HashMap<(u8, u16), (u32, u32)>,
     /// By engram content index.
     pub engrams: HashMap<u16, EngramRow>,
     pub decode_sales: HashMap<(u8, u16), u16>,
@@ -264,6 +268,9 @@ impl Tables {
                 questline: opt(r[5]),
             });
         }
+        for r in rows(include_str!("../data/social/field-tests.tsv")) {
+            t.field_tests.insert(n(r[0]), pairs(r[1]).into_iter().map(|(a, b)| (a as u32, b as u32)).collect());
+        }
         for r in rows(include_str!("../data/social/bounty-gear.tsv")) {
             t.bounty_gear.entry(n(r[0])).or_default().push(BountyGear {
                 pick: n(r[1]), chance: n(r[2]), weight: n(r[3]), min: n(r[4]), max: n(r[5]),
@@ -274,6 +281,9 @@ impl Tables {
             if r.len() >= 3 {
                 t.reward_items.insert(n(r[0]), (n(r[1]), r[2].to_string()));
             }
+        }
+        for r in rows(include_str!("../data/social/donations.tsv")) {
+            t.donations.insert((n(r[0]), n(r[1])), (n(r[2]), n(r[3])));
         }
         for r in rows(include_str!("../data/social/progressions.tsv")) {
             if r.len() >= 5 {

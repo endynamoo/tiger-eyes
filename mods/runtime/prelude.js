@@ -106,6 +106,16 @@
                 if (on !== undefined && typeof on !== 'boolean') throw new Error('sprintCooldown needs true or false');
                 host.sprintCooldown(on !== false);
             },
+            damage(dealt, taken) {
+                const percent = n => Number.isInteger(n) && n >= 10 && n <= 1000;
+                if (!percent(dealt) || !percent(taken)) throw new Error('damage needs two percentages from 10 to 1000');
+                host.damage(dealt, taken);
+            },
+        },
+        camera: {
+            free: on => host.camera(0, on === false ? 0 : 1, 0, 0),
+            fly: (ahead, right, up) => host.camera(1, ahead || 0, right || 0, up || 0),
+            panorama: () => host.camera(2, 0, 0, 0) === 1,
         },
         travel: {
             here: () => host.travel(0, 0),
