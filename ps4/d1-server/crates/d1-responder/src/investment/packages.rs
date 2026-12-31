@@ -29,6 +29,8 @@
 //!   `package.motes` stand-in). The capture's "+4 of material slot 6" is not named, so not given.
 //! - the push, as live: account (Glimmer), profile (Motes, the item's slot), the new item.
 //!
+//! - the offer: the client shows a package's interaction only while its vendor's flag is on ([`OFFERS`]).
+//!
 //! The **Gunsmith's package** names no contents: one of his "Armsday Delivery" weapons, 4 Motes and 4 Strange Coins
 //! (a community guide's list, by way of Project Golden Age).
 //!
@@ -39,7 +41,7 @@
 
 use serde_json::json;
 
-use super::snapshot::Snapshot;
+use super::snapshot::{Snapshot, Touch};
 use super::{Refusal, Status};
 use crate::rewards::currencies::{GLIMMER, MOTE_OF_LIGHT, STRANGE_COIN};
 
@@ -338,6 +340,48 @@ fn open_in(s: &mut Snapshot, content: u16, template: &[u8]) -> Result<String, Re
     Ok(format!("package {content} opened: {} [package.pick]", given.join(", ")))
 }
 
+/// The progressions whose packages a vendor hands over, and the completion byte of the flag his offer asks for: 4915 to 4922 in
+/// this order (56578, the vendors' definitions: each is the only condition of an interaction that gives the free Package
+/// sales; the live claim `{13, 5, 0, 114}` is Dead Orbit's). Kind 3: only the server writes them.
+const OFFERS: [(u32, usize); 8] = [
+    (529_303_302, 1170),   // Cryptarch
+    (2_778_795_080, 1171), // Dead Orbit
+    (174_528_503, 1172),   // Eris Morn
+    (1_424_722_124, 1173), // Future War Cult
+    (2_335_631_936, 1174), // Gunsmith
+    (3_871_980_777, 1175), // New Monarchy
+    (3_233_510_749, 1176), // Vanguard
+    (1_357_277_120, 1177), // Crucible
+];
+
+/// The completion byte of flag 303. The Tower's node on the Director has its rewards marker while flag 2820 is on or 303 is off
+/// (56578, the Director's books), and nothing but the server writes 303: left off, everybody was told of rewards (#2173).
+/// Ours: what the original set it for is not known, so it is on for everybody.
+const TOLD_OF_REWARDS: usize = 154;
+
+/// The completion bytes the vendors' offers and the Director's note read, `(byte, on)`: whether a package waits at each vendor of
+/// [`OFFERS`], by the rank and what `attributes` says is claimed.
+pub(crate) fn waiting(attributes: &std::collections::BTreeMap<String, serde_json::Value>, rank: impl Fn(&str) -> Option<u32>) -> Vec<(usize, bool)> {
+    let offers = OFFERS.iter().map(|&(progression, sub)| {
+        let claimed = attributes.get(&claimed_key(progression)).and_then(|x| x.as_u64()).unwrap_or(0);
+        let rank = crate::tables::tables().progressions.get(&progression).and_then(|p| rank(&p.name)).unwrap_or(0);
+        (sub, u64::from(rank) > claimed)
+    });
+    offers.chain([(TOLD_OF_REWARDS, true)]).collect()
+}
+
+/// Turn the offers on and off in a profile. Whether one changed.
+pub(crate) fn offer(profile: &mut [u8], waiting: &[(usize, bool)]) -> bool {
+    let mut changed = false;
+    for &(sub, waits) in waiting {
+        if let Some(b) = profile.get_mut(crate::progression::layout::COMPLETIONS + sub) {
+            let to = if waits { 2 } else { 0 };
+            changed |= std::mem::replace(b, to) != to;
+        }
+    }
+    changed
+}
+
 fn claimed_key(progression: u32) -> String {
     format!("investment.packages.{progression}")
 }
@@ -480,6 +524,10 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
             given.push(give_prize(s, p, template).unwrap_or_else(|e| format!("not {}: {}", p.0, e.why)));
         }
         s.set_attribute(&claimed_key(v.progression), json!(claimed + 1));
+        let now = waiting(&s.attributes, |name| s.reputation.get(name).map(|r| r.1));
+        if offer(&mut s.profile, &now) {
+            s.touch(Touch::Profile);
+        }
         return Ok(format!("{name} package {} (rank {rank}, interaction {a}/{b}): {} [{}]", claimed + 1, given.join(", "), c.rules.join(", ")));
     }
     // Any other free sale: its item, at its level (rewards are not held back).
@@ -497,7 +545,6 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
 mod tests {
     use super::*;
     use crate::investment::snapshot::tests::snapshot;
-    use crate::investment::snapshot::Touch;
     const T: [u8; crate::investment::snapshot::element::BYTES] = [0; crate::investment::snapshot::element::BYTES];
 
     #[test]
@@ -618,6 +665,31 @@ mod tests {
         assert_eq!(s.log, order, "the live order; a possible item comes after the guaranteed one");
         // One package a rank.
         assert_eq!(interact(&mut s, 13, 5, 0, 114, &[0; 0xB8]).unwrap_err().status, Status::NotAvailable);
+    }
+
+    #[test]
+    fn a_package_is_offered_while_one_waits() {
+        let offered = |s: &Snapshot| s.profile[crate::progression::layout::COMPLETIONS + 1171];
+        let mut s = dead_orbit();
+        s.reputation.values_mut().for_each(|r| r.1 = 2);
+        let now = waiting(&s.attributes, |n| s.reputation.get(n).map(|r| r.1));
+        assert_eq!(now.iter().filter(|w| w.1).map(|w| w.0).collect::<Vec<_>>(), [1171, TOLD_OF_REWARDS], "Dead Orbit's alone");
+        assert!(offer(&mut s.profile, &now) && !offer(&mut s.profile, &now), "changed once");
+        assert_eq!(offered(&s), 2);
+        interact(&mut s, 13, 5, 0, 114, &[0; 0xB8]).unwrap();
+        assert_eq!(offered(&s), 2, "a second rank's still waits");
+        s.minted = vec![0xD100_0000_0000_0903];
+        interact(&mut s, 13, 5, 0, 114, &[0; 0xB8]).unwrap();
+        assert_eq!(offered(&s), 0);
+    }
+
+    #[test]
+    fn every_vendor_with_a_package_has_an_offer() {
+        let t = crate::tables::tables();
+        let packages: std::collections::BTreeSet<u32> = sales().iter().filter(|(_, r)| r.bucket == TEMPORARY && !r.instanced && r.costs.is_empty())
+            .filter_map(|(k, _)| t.vendors.get(&k.0)).filter(|v| OFFERS.iter().any(|o| o.0 == v.progression)).map(|v| v.progression).collect();
+        assert_eq!(packages.len(), OFFERS.len());
+        assert!(OFFERS.iter().all(|o| t.progressions.contains_key(&o.0)));
     }
 
     #[test]
