@@ -2373,6 +2373,11 @@ strike_reliquary	43d0e587	russian_music_1	start	report	device_hive_shore_door	0.
 strike_reliquary	43d0e587	russian_music_1	stop	objective_done	access_minda_phase.destructible_objective_mind_a._player_objective	0.0	1	nothing here starts the piece
 strike_reliquary	43d0e587	russian_music_2	start	objective_up	fodder_crypt_phase.trigger_volume_objective_crypt._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
 strike_reliquary	43d0e587	russian_music_2	stop	report	device_crypt_lights_arenaright_floor	0.3	1	nothing here starts the piece
+# strike_starfish has no recording, and these are the only two pieces its content has. Inferred: both have the names of cosmo_portal_1's, the strike in the same
+# places, whose recording starts music_intro01 as its first objective comes up and seq_music_ascent after its last. Here that one starts with the results, as recorded
+# in mars_portal_1, mars_portal_2 and moon_portal_2: it loops, and nothing stops it.
+strike_starfish	85ecd423	music_intro01	start	objective_up	phase00.obj_s1_phase00_m1._player_objective	0.0	0	-
+strike_starfish	85ecd423	seq_music_ascent	start	lifetime6	lifetime	0.0	0	-
 strike_tracker	726e51de	seq_ambient_music	start	created	vex_infinity_portal_gate	0.0	2	cued by an object appearing: no question on our host
 strike_tracker	de6a20d5	vns_trk_010_020_seq	start	start	lifetime	0.0	2	-
 strike_tracker	de6a20d5	vns_trk_020_010_seq	start	objective_done	goto_southerntides_phase.pf_obj_goto_southerntides._player_objective	4.8	2	nothing recorded within 3 s before it

@@ -77,7 +77,7 @@ describe("recorded sequences in the scripts", () => {
   });
 
   // strikes no recording exists of, and the recorded one each takes its music's moments from
-  const LIKE = { strike_oyster: "strike_vampire" };
+  const LIKE = { strike_oyster: "strike_vampire", strike_starfish: "cosmo_portal_1" };
 
   it("a strike with no recording has its music at the moments of the strike it is like", () => {
     const moment = (l) => [l.row, l.op, l.event, l.event_row.replace(/^[0-9a-f]{8}:/, "")].join(" ");
@@ -86,6 +86,8 @@ describe("recorded sequences in the scripts", () => {
       assert.ok(ours.length > 0, world);
       assert.deepEqual(ours.filter((l) => l.recordings !== "0").map((l) => `${l.world} ${l.row} ${l.op}`), [], "it has no recording");
       const known = new Set(theirs.map(moment));
+      // cosmo_portal_1's end piece came right after its last objective; in the other strikes one of that name starts with the results
+      if (world === "strike_starfish") known.add("seq_music_ascent start lifetime6 lifetime");
       assert.deepEqual(ours.map(moment).filter((m) => !known.has(m)), [], `${world}, as ${model}`);
     }
   });
@@ -494,6 +496,16 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
       const { parts } = await replay(world, { seconds: 100, kinds: ["ready"], at: [[10, alive(1)], [20, alive(0)]] });
       assert.deepEqual(parts.filter((p) => p[0] === "music_cue1").map((p) => p[1]), [1, 4095]);
       assert.ok(Math.abs(parts.at(-1)[2] - 92) < 1, `${parts.at(-1)[2]} s`);
+    });
+  }
+
+  for (const [world, intro] of [["strike_starfish", "music_intro01"]]) {
+    it(`replay: ${world} begins with its opening piece, and its end piece waits for the results`, async () => {
+      const { seen, plays, completeAt } = await replay(world, { seconds: 900 });
+      assert.ok(completeAt, "the strike completes");
+      assert.deepEqual(seen.filter((s) => [intro, "seq_music_ascent"].includes(s[0])).map((s) => `${s[0]} ${s[1]}`), [`${intro} play`, "seq_music_ascent play"]);
+      assert.ok(plays(intro)[0][3] < 10, `${plays(intro)[0][3]} s`);
+      assert.ok(plays("seq_music_ascent")[0][3] >= completeAt, `${plays("seq_music_ascent")[0][3]} s, complete at ${completeAt} s`);
     });
   }
 
