@@ -1537,6 +1537,13 @@ mod tests {
         let foe = *[1, 2, 3, 4].iter().find(|p| m.team_of(**p) == Some(1)).unwrap();
         assert_eq!(won(&m.handle(MatchEvent::Kill { killer: None, victim: foe, assists: vec![] })), None);
         assert_eq!(won(&m.handle(MatchEvent::Tick(end + 30_000))), Some(Some(0)), "more of them stand");
+        // Who joins while the zone is open waits for the next round, and doesn't tip a level one.
+        let mut m = started(Arc::new(ModeDef { tie: TieRule::Zone, max_players: 6, ..(*elimination()).clone() }), &[1, 2, 3, 4]);
+        let MatchPhase::Playing { ends_at: Some(end), .. } = *m.phase() else { panic!("{:?}", m.phase()) };
+        m.handle(MatchEvent::Tick(end));
+        m.handle(MatchEvent::Join { player: 5, team: Some(1) });
+        assert_eq!(m.team_of(5), Some(1));
+        assert_eq!(won(&m.handle(MatchEvent::Tick(end + 30_000))), Some(None), "still level");
         // Without a zone to open the round is over with its time.
         let mode = Arc::new(ModeDef { tie: TieRule::Zone, ..(*elimination()).clone() });
         let mut m = CrucibleMatch::new(mode, Timings { tiebreaker_ms: 0, ..Timings::default() }, 0);
