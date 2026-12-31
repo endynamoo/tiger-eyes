@@ -262,12 +262,13 @@ act_cosmo_m6_rasputin	ef78ad7a	seq_light_event_sound	start	report	o_core_lights	
 act_cosmo_m6_rasputin	ef78ad7a	seq_music_delta	mask:1	with_start	seq_music_delta	0.0	1	-
 act_cosmo_m6_rasputin	ef78ad7a	seq_music_delta	start	objective_up	phase_rasputin_vendor_main.sp_objective_goto._player_objective	0.0	1	-
 act_cosmo_m6_rasputin	ef78ad7a	seq_music_outro	start	lifetime6	lifetime	0.0	1	-
-act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:1	with_start	seq_music_rasputin	0.0	1	its start is not written
-act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:13	report	o_wizard_spawn	2.3	1	nothing here starts the piece
-act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:29	monitor	vestige.pf_vestige[8].pm_vestige	2.7	1	nothing here starts the piece
-act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:9	objective_up	phase_rasputin_boss.sp_objective_kill._player_objective	0.0	1	nothing here starts the piece
-act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	start	objective_up	phase_rasputin_vendor_main.sp_objective_goto._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:1	with_start	seq_music_rasputin	0.0	1	-
+act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:13	report	o_wizard_spawn	2.3	1	a report our scripts do not wait for
+act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:29	monitor	vestige.pf_vestige[8].pm_vestige	2.7	1	a report our scripts do not wait for
+act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	mask:9	objective_up	phase_rasputin_boss.sp_objective_kill._player_objective	0.0	1	-
+act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	start	objective_up	phase_rasputin_vendor_main.sp_objective_goto._player_objective	0.0	1	-
 act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	stop	report	o_ogre_right	20.0	1	nothing recorded within 3 s before it
+act_cosmo_m6_rasputin	ef78ad7a	seq_music_rasputin	stop	objective_done	phase_rasputin_boss.sp_objective_kill._player_objective	0.0	0	-
 act_mars_m01_valley	11b7a83e	seq_dialog_battleground	start	report	o_door	0.0	1	a report our scripts do not wait for
 act_mars_m01_valley	11b7a83e	seq_dialog_battleground_checkpoint_transition	start	report	o_door	0.0	1	a report our scripts do not wait for
 act_mars_m01_valley	11b7a83e	seq_dialog_battleground_checkpoint_transition	stop	objective_done	phase_checkpoint.sp_objective_goto._player_objective	0.0	1	nothing here starts the piece
