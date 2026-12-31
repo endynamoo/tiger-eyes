@@ -12,6 +12,7 @@ import { loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
+import { openWorld } from "../tools/sandbox.mjs";
 import { atTheEnd, variantsOf } from "../tools/strike-gen/sequences.mjs";
 
 const SCRIPTS = fileURLToPath(new URL("../../../ps4/scripts/56578", import.meta.url));
@@ -73,7 +74,7 @@ async function loops(world, used = []) {
 }
 
 // [mission, its music in order (a looping piece: its parts), the piece over the results, the consoles used]. The parts a replay does not reach
-// (a boss that falls at once) are not in it.
+// (a boss that falls at once) are not in it: FOUGHT has those.
 const MISSIONS = [
   ["act_cosmo_m0_highway", { seq_m_cue1: [1, 3], seq_m_cue2: [3, 7] }, "seq_m_ascent"],
   ["act_cosmo_m2_dome_c", { seq_m_cue2: [1, 3] }],
@@ -96,7 +97,7 @@ const MISSIONS = [
   ["mars_portal_2", { cue1: [2] }, "seq_music_ascent"],
   ["mars_portal_2_com01", { cue1: [2] }, "seq_music_ascent"],
   ["mars_portal_3", { seq_mars_portal3_cue1: [] }, "seq_music_ascent"],
-  ["mars_portal_3_com01", { seq_mars_portal3_cue1: [], seq_mars_portal3_cue2: [] }, "seq_music_ascent"],
+  ["mars_portal_3_com01", { seq_mars_portal3_cue1: [], seq_mars_portal3_cue2: [2] }, "seq_music_ascent"],
   ["mission_pursuit", { music_cue1: [1, 3], music_cue2: [1], music_cue3: [1, 3, 7] }, "music_outro"],
   ["mission_traitor", { music_cue1: [1, 3, 7, 31] }, "music_outro"],
   ["moon_portal_2", { cue1: [2, 6, 14], cue2: [14] }, "seq_music_ascent"],
@@ -105,9 +106,49 @@ const MISSIONS = [
   ["quest_safari", { music_cue1: [1, 3, 7] }, "music_outro"],
   ["strike_reliquary", { russian_music_2: [] }],
   ["venus_portal_1", { music01: [1] }, "ascent"],
-  ["venus_portal_2", { venus_portal2_music_cue2: [1, 15] }, "venus_portal2_outro_music"],
+  ["venus_portal_2", { venus_portal2_music_cue2: [1, 3, 15] }, "venus_portal2_outro_music"],
   ["venus_portal_2_redux", { venus_portal2_music_cue1: [1, 5], venus_portal2_music_cue2: [1, 57] }, "venus_portal2_outro_music"],
 ];
+
+// The parts that follow a squad, played by the sandbox's own player, whose squads stand, fight and fall: [mission, piece, what it is told, how long
+// its boss stands at the least]. The run ends as the mission is complete: a piece that stops with the results still plays then.
+const FOUGHT = [
+  ["mars_portal_2", "cue1", ["play", 2, 6, "stop"]],
+  ["mars_portal_2_com01", "cue1", ["play", 2, 6, "stop"]],
+  ["mars_portal_3_com01", "seq_mars_portal3_cue2", ["play", 2, "stop"]],
+  ["venus_portal_1", "music01", ["play", 1, 3, 7], 120],
+  ["venus_portal_2", "venus_portal2_music_cue2", ["play", 1, 3, 15]],
+];
+
+// What a row is told in such a run, from its start to its stop: "play", its parts, "stop".
+async function fought(world, name, stands = 0) {
+  const client = await openWorld({ world, scripts: SCRIPTS, maps: join(SCRIPTS, "no maps"), auto: true });
+  const row = client.session.bundles.flatMap((b) => b.rows.map((r) => ({ ...r, bundle: b.bundle }))).find((r) => r.typeId === 5 && r.name === name);
+  const hit = client.hit.bind(client);
+  let since;
+  client.hit = (key, ...rest) => {
+    if (!client.rows.get(key)?.row.name.endsWith("sq_boss") || client.t - (since ??= client.t) >= stands) hit(key, ...rest);
+  };
+  const told = [];
+  let part;
+  const handle = client.session.handle.bind(client.session);
+  client.session.handle = (message) => {
+    const out = handle(message);
+    for (const c of out.flatMap((m) => (m.type === "rows" ? m.changes : []))) {
+      if (c.kind !== "sequence" || c.item.bundle !== row.bundle || c.item.typeIndex !== row.typeIndex) continue;
+      const playing = c.state.playing !== undefined;
+      if (playing !== (told.length > 0 && told.at(-1) !== "stop")) told.push(playing ? "play" : "stop");
+      const now = c.state.pairs?.[0]?.name;
+      if (playing && now !== undefined && now !== part) told.push((part = now));
+    }
+    return out;
+  };
+  try {
+    return { outcome: client.run(1800), told };
+  } finally {
+    client.close();
+  }
+}
 
 describe("the missions' looping music", () => {
   it("a piece needs no stop when it starts with the last objective or the results, and only then", () => {
@@ -139,6 +180,15 @@ describe("the missions' looping music", () => {
         assert.ok(start >= end - 0.05, `${name} starts at ${start}, the piece before it stops at ${end}`);
         end = music.find((s) => s[0] === name && s[1] === "stop")?.[2] ?? Infinity;
       }
+    });
+  }
+
+  for (const [world, name, expected, stands] of FOUGHT) {
+    const skip = bundlesPathFor(world, process.env) ? false : "no content export (set D1_BUNDLES_DIR)";
+    it(`fought: ${world} gives ${name} every part that is written, in turn`, { skip }, async () => {
+      const { outcome, told } = await fought(world, name, stands);
+      assert.equal(outcome, "complete");
+      assert.deepEqual(told, expected);
     });
   }
 });

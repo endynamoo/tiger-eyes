@@ -192,8 +192,10 @@ export class Variant {
       // a squad named with its bundle is asked from the root when the cued row is the root's own, which that bundle's script cannot name
       const far = from && bundle === this.root.bundle && hit.file !== this.root;
       const squad = far ? `${hit.file.stem}.${hit.expr}` : hit.expr;
-      const wait = [`${squad}.was_reported_alive()`];
-      if (kind === "fallen") wait.push(`${squad}.alive_count() == 0`);
+      // was_reported_alive() is a squad's question: of a named member it is always false, so he is asked whether he stands
+      const member = hit.file.members.get(base(hit.expr))?.type === "squad_member";
+      const wait = [member ? `${squad}.is_alive()` : `${squad}.was_reported_alive()`];
+      if (kind === "fallen") wait.push(member ? `not ${squad}.is_alive()` : `${squad}.alive_count() == 0`);
       return far ? { file: this.root, wait, edits: [[this.root, `encounter_handle ${hit.file.stem}`]] } : { file: hit.file, wait };
     }
     if (kind === "order") {
