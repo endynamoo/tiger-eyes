@@ -93,10 +93,13 @@ act_cosmo_m0_highway	3c2f5ed5	seq_m_cue1	mask:7	report	o_breach_control	0.0	1	no
 act_cosmo_m0_highway	3c2f5ed5	seq_m_cue1	start	start	lifetime	0.4	1	-
 act_cosmo_m0_highway	3c2f5ed5	seq_m_cue1	stop	placed	sq_fallen_garage_exit	0.0	1	-
 act_cosmo_m0_highway	3c2f5ed5	seq_m_cue1	stop	objective_done	cosmo_m0_phase01b_breach.obj_goto_graveyard._player_objective	0.0	0	-
-act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	mask:3	with_start	seq_m_cue2	0.0	1	its start is not written
-act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	mask:7	objective_done	cosmo_m0_phase03_hangar.obj_m0_m04a._player_objective	0.0	1	nothing here starts the piece
-act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	start	order	cosmo_m0_phase04_outro.pf_105_cto._cinematic	0.0	1	loops, and no stop of it that is sure to come can be ordered
-act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	stop	fallen	sq_ch1_fallen_on_playership_1	1.5	1	nothing here starts the piece
+# seq_m_cue2 below: recorded with an order of the closing film, but its part changes as the hangar's first objective is done and it stops in the fight after that, so it starts
+# before either. Inferred: as the hangar's first objective comes up.
+act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	mask:3	with_start	seq_m_cue2	0.0	1	-
+act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	mask:7	objective_done	cosmo_m0_phase03_hangar.obj_m0_m04a._player_objective	0.0	1	-
+act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	start	objective_up	cosmo_m0_phase03_hangar.obj_m0_m04a._player_objective	0.0	1	-
+act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	stop	fallen	sq_ch1_fallen_on_playership_1	1.5	1	-
+act_cosmo_m0_highway	3c2f5ed5	seq_m_cue2	stop	objective_done	cosmo_m0_phase03_hangar.obj_m0_m04b._player_objective	0.0	0	-
 act_cosmo_m0_highway	fc0e45a3	seq_breach_fallen_drop	mask:4228793763	after	seq_d_o3_20	0.0	1	nothing here starts the piece
 act_cosmo_m0_highway	fc0e45a3	seq_breach_fallen_drop	start	placed	sq_fallen_dropdown_e	0.0	1	loops, and no stop of it that is sure to come can be ordered
 act_cosmo_m0_highway	fc0e45a3	seq_breach_fallen_grate_intro	start	after	seq_d_o3_40	2.9	1	loops, and no stop of it that is sure to come can be ordered
