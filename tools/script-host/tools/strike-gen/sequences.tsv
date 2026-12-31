@@ -393,7 +393,8 @@ act_mars_m05_warbase	3d68033c	seq_d_o3_s06	start	objective_done	phase_7_5_warbas
 act_mars_m05_warbase	3d68033c	seq_d_o3_s07	start	fallen	sq_preboss2	3.0	1	-
 act_mars_m05_warbase	3d68033c	seq_d_o3_s08	start	report	phase_8_warbase.pf_placement_button_c._object	2.6	1	-
 act_mars_m05_warbase	3d68033c	seq_d_o3_s12	start	objective_done	phase_8_warbase.pf_objective_button_c._player_objective	1.2	1	-
-act_mars_m05_warbase	3d68033c	seq_music_ascent	start	report	specops_warbase_key.o_minotaur_eye	1.9	1	loops, and no stop of it that is sure to come can be ordered
+# seq_music_ascent below: recorded 1.9 s after a report of the key's eye, after seq_music_warbase has stopped with the boss. It starts where the other missions' closing music starts: at the results (inferred).
+act_mars_m05_warbase	3d68033c	seq_music_ascent	start	lifetime6	lifetime	0.0	1	-
 act_mars_m05_warbase	3d68033c	seq_music_intro	start	start	lifetime	0.0	1	-
 act_mars_m05_warbase	3d68033c	seq_music_warbase	mask:1	with_start	seq_music_warbase	0.0	1	-
 act_mars_m05_warbase	3d68033c	seq_music_warbase	mask:3	report	phase_8_warbase.pf_placement_button_c._object	0.0	1	-
