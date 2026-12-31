@@ -805,7 +805,10 @@ impl CrucibleConn {
             match p {
                 Publish::Restart { n } => self.start_again(n, now),
                 Publish::Round => self.round_begins(now),
-                Publish::Tiebreaker => self.put_zones(),
+                Publish::Tiebreaker => {
+                    self.put_zones();
+                    self.match_clock_row(now);
+                }
                 Publish::Incident { index, team } => self.say(index, team),
                 Publish::Lifetime { state, score_to_win } => {
                     self.lifetime_now = (state, score_to_win);
@@ -1178,10 +1181,7 @@ impl CrucibleConn {
             return;
         };
         let ms = self.config.ms(now);
-        let ends = self.config.registry.lock().ok().and_then(|r| match r.get(host).map(|d| d.phase().clone()) {
-            Some(crate::pvp::MatchPhase::Playing { ends_at, .. }) => ends_at,
-            _ => None,
-        });
+        let ends = self.config.registry.lock().ok().and_then(|r| r.get(host)?.ends_at());
         let Some(ends) = ends else {
             tracing::info!("crucible: the match has no time limit: the timer row stays as it is");
             return;
@@ -1761,7 +1761,8 @@ mod tests {
         assert!(late.waits_for_players(HOST + 1, b.line.playlist.unwrap(), &Default::default()), "a match of its own would wait");
     }
 
-    /// When a round's time is over the map's own tiebreaker opens, not before, and who takes it takes the round. The reset list puts it away.
+    /// When a round's time is over the map's own tiebreaker opens, not before, the clock goes back to its 30 s and every client is told; who
+    /// takes the zone takes the round. The reset list puts it away.
     #[test]
     fn a_rounds_last_zone_is_put_out_when_its_time_is_over() {
         use crate::row_encoders as re;
@@ -1771,11 +1772,19 @@ mod tests {
         assert_eq!(map.tiebreaker, Some(key));
         let mut b = Bench::new("elimination", None, DriverConfig { countdown_ms: 1_000, round_break_ms: 2_000, ..DriverConfig::default() });
         b.line.world.rows.push((key, Row { has_a: true, has_b: true, a: None, b: None }));
+        let clock = RowKey { group: GROUP, kind: re::KIND_TIMER, index: 2 };
+        b.line.world.rows.push((clock, Row { has_a: true, has_b: false, a: None, b: None }));
         b.objects = HashMap::from([(b.line.world.world.clone(), map)]);
         let mut conns: Vec<CrucibleConn> = (0..2).map(|n| b.conn(n)).collect();
         for (n, c) in conns.iter_mut().enumerate() {
             c.on_client_message(&join_request(&identity(n as u64 + 1, 11 + n as u64), 11 + n as u64), HOST, 470, Some(n), n == 0, b.at(0));
         }
+        // Whether the clock runs and its seconds, and which incidents the client was told since it was last asked.
+        let timer = |c: &CrucibleConn| {
+            let image = &c.rows().get(&clock).unwrap().a.as_ref().unwrap().1;
+            (image[timer::RUNNING], (i32_at(image, timer::BASE) + 15) / 30)
+        };
+        let told = |c: &mut CrucibleConn| std::iter::from_fn(|| c.take_incident()).map(|i| i32_at(&i, 4)).collect::<Vec<_>>();
         let mut image = vec![0u8; 0x100];
         image[0x20] = 1;
         image[0x30..0x34].copy_from_slice(&0x8080_244Du32.to_le_bytes());
@@ -1785,13 +1794,22 @@ mod tests {
         run(&b, &mut conns, 0, 80_000);
         conns[0].row_states(&taken, b.at(80_100));
         assert_eq!((out(&conns[0]), b.registry.lock().unwrap().get(HOST).unwrap().round_wins(1)), (None, 0), "the round still has its time");
+        for c in &mut conns {
+            assert_eq!((timer(c), told(c)), ((1, 90), vec![]), "and its own clock");
+        }
         run(&b, &mut conns, 80_200, 95_000);
         let there = |c: &CrucibleConn| c.rows().get(&key).unwrap().a.as_ref().map(|(tag, i)| (*tag, i[0], i[8]));
         assert!(conns.iter().all(|c| there(c) == Some((re::TAG_OBJECT, 2, 1))));
+        for c in &mut conns {
+            assert_eq!((timer(c), told(c)), ((1, 30), vec![2720, 1882]), "the clock runs from 0:30 again, and it is said once");
+        }
         conns[0].row_states(&taken, b.at(95_100));
         assert_eq!(b.registry.lock().unwrap().get(HOST).unwrap().round_wins(1), 1);
         run(&b, &mut conns, 95_200, 99_000);
         assert!(conns.iter().all(|c| there(c) == Some((re::TAG_OBJECT, 3, 0)) && c.rows().generation() == 1), "gone with the round, and said so");
+        for c in &mut conns {
+            assert_eq!((timer(c).1, told(c)), (90, vec![2450, 1329]), "the next round has its own time");
+        }
         for turn in 1..4 {
             let number = |image: Vec<u8>| u32::from_le_bytes(image[..4].try_into().unwrap());
             assert!(number(re::tiebreaker_zone(turn, re::Turn::There)) < number(re::tiebreaker_zone(turn, re::Turn::Gone)));

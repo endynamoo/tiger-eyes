@@ -93,6 +93,10 @@ pub mod incidents {
     pub const ROUND_WON: (u32, u32) = (2450, 0x9EDC_1669);
     pub const ROUND_LOST: (u32, u32) = (1329, 0x5A55_5365);
     pub const ROUND_TIED: (u32, u32) = (164, 0x09FC_74E1);
+    /// What is said when a round's time is over and a zone decides it, both about nobody (0): `pvp_sudden_death`, whose text in the content
+    /// is "Overtime!", and one the catalogue has no name for, "Capture the Zone!".
+    pub const OVERTIME: (u32, u32) = (2720, 0xB1A2_03CA);
+    pub const CAPTURE_THE_ZONE: (u32, u32) = (1882, 0x7C85_275A);
 }
 
 /// What one client report says about the match.
@@ -464,7 +468,7 @@ pub enum Publish {
     Restart { n: u8 },
     /// The next round begins: everybody stands, its clock runs.
     Round,
-    /// The round's time is over: the zone that decides it opens.
+    /// The round's time is over: the zone that decides it opens, and the clock has its time.
     Tiebreaker,
     /// An incident of the game's by its index, and the side it names.
     Incident { index: u32, team: Option<i32> },
@@ -693,6 +697,11 @@ impl MatchDriver {
     /// The match has run its course (8 published).
     pub fn over(&self) -> bool {
         self.lifetime == 8
+    }
+
+    /// When the clock on the clients' screens is at 0:00 ([`CrucibleMatch::ends_at`]).
+    pub fn ends_at(&self) -> Option<Millis> {
+        self.m.ends_at()
     }
 
     /// When play started: every client's clock counts from here.
@@ -1291,6 +1300,9 @@ impl MatchDriver {
                                 tracing::info!("⭐ crucible: host {:#018x} round {round}: its time is over, the zone decides", self.setup.host);
                                 self.zones.clear(); // what it said before it was open does not count
                                 self.published.push(Publish::Tiebreaker);
+                                for (index, _) in [incidents::OVERTIME, incidents::CAPTURE_THE_ZONE] {
+                                    self.published.push(Publish::Incident { index, team: None });
+                                }
                             }
                             _ => {}
                         }
@@ -1679,6 +1691,10 @@ pub(crate) mod tests {
             assert_eq!(crate::pvp::fnv1(name), hash, "{name}");
             assert_eq!(cat.index_of_name(name), Some(index), "{name}");
             assert_eq!(cat.name_hash(index), Some(hash), "{name}");
+        }
+        assert_eq!(crate::pvp::fnv1("pvp_sudden_death"), OVERTIME.1);
+        for (index, hash) in [OVERTIME, CAPTURE_THE_ZONE] {
+            assert_eq!((cat.name_hash(index), cat.payload_selector(index)), (Some(hash), Some(0)), "{index}: about nobody");
         }
     }
 
