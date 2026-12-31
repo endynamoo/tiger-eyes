@@ -366,37 +366,61 @@ def ensure_mesh(world, key):
                 open(none_, 'w').write(time.strftime('%Y-%m-%d %H:%M:%S') + ' navscan found no nav mesh layers\n')
 
 
+# What the match's host writes into its log (ps4/d1-server: pvp_driver.rs, pvp_wire.rs): a new match, its play, and who of the bots is in it.
+def host_said(log, since=0):
+    """The log from that byte on."""
+    with open(log, 'rb') as f:
+        f.seek(since)
+        return f.read()
+
+
+def plays(said):
+    """Has the play of the log's last match begun?"""
+    return said.rfind(b'crucible: play started') > said.rfind(b' lifetime 0 -> 1') >= 0
+
+
+def all_joined(said, n):
+    """Has the host taken in bots 1 to n?"""
+    return n > 0 and all(b'crucible: bot %#x joins host' % (BOT_CHARACTER | i) in said for i in range(1, n + 1))
+
+
 def crucible_join_and_run(world, key, n, ffa, env, mode):
     # 14 Dec 21:20: the match starts (and you get a body) only once enough players joined, while bodylab waits for your
     # body before it adds bots - so it waited 3 min, added one bot and gave up. The bots join the host FIRST (as
     # brain.match_join writes it), then bodylab places them once you are in.
+    ah_, at_ = '', 0
     try:
         import lab
-        cf = lab.run_folder()[1]
+        run_, cf = lab.run_folder()
         import session
+        ah_ = next((f for f in (os.path.join(run_, 'boot', 'activity-host.log'), os.path.join(run_, 'activity-host.log')) if os.path.isfile(f)), '')
+        at_ = os.path.getsize(ah_) if ah_ else 0
         session.order(cf, ''.join(bot_join_lines(n, ffa)))
         say(f'{n} bots joined the match before placement (the match starts once they have)')
     except BaseException as e:  # noqa: BLE001
         say(f'early bot join failed ({e})')
     # the match starts a few seconds after the joins, and bodies built
     # before that were wiped with you at play start (the last body and "play started" came in the same second). Wait
-    # for the activity host's "play started" (up to 45 s) and build the bodies after it.
+    # for the activity host's "play started" (up to 45 s) and build the bodies after it. A Private Match starts with one player, so it
+    # may be under way when they join: then there is nothing to wait for.
     try:
-        import lab
-        run_ = lab.run_folder()[0]
-        ah_ = next((f for f in (os.path.join(run_, 'boot', 'activity-host.log'), os.path.join(run_, 'activity-host.log')) if os.path.isfile(f)), '')
-        n0_ = os.path.getsize(ah_)
         t0_ = time.time()
-        while time.time() - t0_ < 45:
-            with open(ah_, 'rb') as f_:
-                f_.seek(n0_)
-                if b'play started' in f_.read():
+        if plays(host_said(ah_)):
+            say('the match runs already: placing the bots now')
+        else:
+            while time.time() - t0_ < 45:
+                if plays(host_said(ah_)):
                     say(f'the match started ({time.time() - t0_:.0f} s after the joins): placing the bots now')
                     time.sleep(3)
                     break
-            time.sleep(1)
-        else:
-            say('no "play started" from the match host in 45 s: placing the bots anyway')
+                time.sleep(1)
+            else:
+                say('no "play started" from the match host in 45 s: placing the bots anyway')
+        t0_ = time.time()
+        while not all_joined(host_said(ah_, at_), n) and time.time() - t0_ < 3:
+            time.sleep(0.25)
+        if all_joined(host_said(ah_, at_), n):
+            env = dict(env, CB_JOINED='1')           # (brain.match_join)
     except BaseException as e:  # noqa: BLE001
         say(f'could not watch for the match start ({e}); placing the bots now')
     rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)

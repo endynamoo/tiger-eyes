@@ -5785,6 +5785,9 @@ def match_join(bots, say, raid=False):
     if PVE_ONLY and not raid:
         # (in a mission the host gives whoever joins a player bundle of his own; that is for bots with names of their own only: raid.py say_names)
         return
+    if not raid and os.environ.get('CB_JOINED') == '1':
+        # matchbots.py has done it, and the host has said so. In a round of Elimination whoever joins again comes in late, and counts as down until the next one.
+        return
     path = _control_file()
     if not path:
         return
