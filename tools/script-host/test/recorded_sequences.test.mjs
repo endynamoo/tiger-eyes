@@ -16,7 +16,7 @@ import { IncidentTable } from "../src/incidents.mjs";
 import { bindCues, installNatives56578 } from "../src/natives56578.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
-import { CLOSE, OPEN, applySequences, lines, scoreCall, sequenceMeta } from "../tools/strike-gen/sequences.mjs";
+import { CLOSE, OPEN, applySequences, atTheEnd, lines, scoreCall, sequenceMeta, variantsOf } from "../tools/strike-gen/sequences.mjs";
 import { fnv1 } from "../tools/strike-gen/h.mjs";
 
 const SCRIPTS = fileURLToPath(new URL("../../../ps4/scripts/56578", import.meta.url));
@@ -226,9 +226,9 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
     }
   });
 
-  it("starts a looping piece only with a stop that does not hang on a squad", () => {
+  it("starts a looping piece only with a stop that does not hang on a squad, or at the mission's end", () => {
     const meta = new Map();
-    const loops = written.filter((l) => l.op === "start" && l.event !== "lifetime6").filter((l) => {
+    const loops = written.filter((l) => l.op === "start" && !atTheEnd(variantsOf(SCRIPTS, l.world), l)).filter((l) => {
       if (!meta.has(l.world)) meta.set(l.world, sequenceMeta(process.env.D1_BUNDLES_DIR, l.world));
       return meta.get(l.world).get(`${parseInt(l.bundle, 16)}:${l.row}`)?.sequenceDurationSeconds === 0;
     });
