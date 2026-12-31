@@ -419,9 +419,11 @@ the mod is off. No code of the game is changed; if one of those functions isn't 
 
 A mod can also take the wait off the player's own Sparrow, through `src/d1sparrow.c` (the Instant Sparrow mod). In Nav Mode the button that calls
 the Sparrow has to be held for a second. How long, a small program in the Sparrow's content says: 1.0 minus an input, most likely the perk Fast Enter. The mod
-makes that constant 0, and puts the 1.0 back when it is off, in the Crucible and in the Tower. Nothing else is changed, so the prompt, the controller and the
-keys, the rules about where, the Ghost and the end of Nav Mode are the game's. If the code or the program there isn't the expected one, the log
-says so (`[sparrow]`) and the second stays. `[sparrow]` lines also say when it goes and when it is back.
+makes that constant 0, and puts the 1.0 back when it is off, in the Crucible and in the Tower. The game would still lose a quick tap: the call starts
+about a tenth of a second after the press, and is given up if the button is up by then. So while the mod is on, a press in Nav Mode counts as held until the
+Sparrow is there, for a second at most, and only as long as the game has no reason against it. That is done right before the ability's tick, through a hook
+that does nothing while the mod is off. The prompt, the controller and the keys, the rules about where, the Ghost and the end of Nav Mode are the game's. If the
+code or the program there isn't the expected one, the log says so (`[sparrow]`) and the second stays. `[sparrow]` lines also say when it goes and when it is back.
 
 A mod can also change how hard hits are, through `src/d1damage.c` (the Easier enemies mod). The game works out a factor for each hit from
 the power of both sides; it is multiplied where it comes out, for a player's hit on an enemy and an enemy's on a player only. A `[damage]`

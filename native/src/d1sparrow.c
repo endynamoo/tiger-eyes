@@ -8,13 +8,19 @@
 //
 // How long, is a small program in the ability's content (0x315E80 runs it): 1.0 minus an input. The input must be what the perk Fast Enter of
 // some racing helmets gives ("Reduces time needed to summon Sparrow"; inferred, the name of the input isn't known). The 1.0 is a constant beside
-// the program. While a mod wants no wait it is 0, and the first tick that counts makes the Sparrow. That constant is all that is changed. So
-// everything else is the game's: its prompt, the controller and the keys, where a Sparrow may come, the Ghost, the end of Nav Mode. And as the
-// layout of the buttons changes then (0x746C60), the game itself takes a button that is still held for nothing until it is let go: no
-// reload, no getting off.
+// the program. While a mod wants no wait it is 0, and the first tick that counts makes the Sparrow. That constant and a quick press (below) are
+// all that is changed. So everything else is the game's: its prompt, the controller and the keys, where a Sparrow may come, the Ghost, the end
+// of Nav Mode. And as the layout of the buttons changes then (0x746C60), the game itself takes a button that is still held for nothing until it
+// is let go: no reload, no getting off.
 //
 // The Ghost costs no wait: the ability only asks whether ghost_summon has begun (0x37BDB0), which is asked for in every tick of Nav Mode
 // (0x740D00), and not whether the Ghost is there to see.
+//
+// A QUICK PRESS. The press asks for an action, which starts the ability some ticks later, and the first tick that counts gives the call up if the
+// button isn't down any more (0x6172C6). A press before ghost_summon has begun asks for nothing unless it lasts until then. So a tap could be
+// lost. While a mod wants no wait, a press in Nav Mode counts as held until the Sparrow is made, for KEEP_MS at most: before each tick of
+// that ability its button is set in the player's controls, as the game's own code does for other abilities (0x5F7550). Any reason not to come
+// but the Ghost's ends it (no room, a place without Sparrows), and so does the end of Nav Mode.
 //
 // Only while the interface is that of missions, patrols, strikes and raids: never in the Crucible, in a social space or in orbit. And only
 // the PC that decides for a Guardian counts how long his button is held (0x6170CE), so other players' Guardians stay as they are.
@@ -35,6 +41,11 @@ enum {
     ABILITY_ENTITY = 0x2C, ABILITY_SLOT = 0x244, ABILITY_RECORD = 0xBF8, ABILITY_WAIT = 0xC00, ABILITY_WAIT_AT = 0xC08, ABILITY_SIZE = 0xC60,
     PROGRAM = 0x18,                                           // in what the ability names: how to work out a value
     EVERY_MS = 100,
+    TICK = 0x617090,                                          // the ability's tick: the ability, the player's controls, those of the tick before
+    CONTROLS_PRESSED = 4, PRESSED_BIT = 7, CONTROLS_DOWN = 0x34, CONTROLS_NAV = 0x3A,  // a bit and a byte for each ability's button; Nav Mode is open
+    ABILITY_USED = 0x248, ABILITY_STEP = 0x5E1, ABILITY_SAYS = 0xC30,  // this press has done its work; 1 started, 2 made; why no Sparrow can come
+    MADE = 2, SAYS_YES = 0, SAYS_NO_GHOST = 6, SAYS_NO_NAV = 7,
+    KEEP_MS = 1000,                                           // ours: as long as the button has to be held without a mod
 };
 
 // How a value is worked out (0x237710): steps and constants, each a count and how far on from here they lie, behind a header of 16 bytes
@@ -55,7 +66,10 @@ static const struct { u32 va, sum; } k_code[] = {
     {0x5A82E0, 0x307D74A5},
     {0x616AA0, 0x324E04C0},  // the ability takes the record
     {0x617090, 0xC2E55719},  // its tick
+    {0x6172C6, 0x68E6404D},  // the button let go
     {0x6173FA, 0x5B299931},  // the time held against the time to hold
+    {0x5AB3D8, 0x7A8F48BA},  // when a button that is down is a press
+    {0x73D650, 0xECCCCBA3},  // the bit of a press
     {0x315CC5, 0x454689D3},  // from the ability to the program
     {0x237749, 0x3B0D3DC2},  // the program's layout
     {0x238AAD, 0x65249556},  // a constant
@@ -63,8 +77,10 @@ static const struct { u32 va, sum; } k_code[] = {
 
 static u64 g_image = D1_EBOOT;  // the tests have their own
 static stage_fn g_stage;
-static int g_bound;             // 1: g_stage can be called, -1: this isn't the code it is made for (Game:Main)
+static int g_bound;             // 1: g_stage can be called, 0: this isn't the code it is made for (set before the game runs)
+static u32 g_other;             // where the code is another
 static atomic_int g_wait = 1;
+static _Atomic u64 g_quick;     // the ability for which a press is kept, or 0
 
 void d1_sparrow_wait(int on) { atomic_store_explicit(&g_wait, !!on, memory_order_relaxed); }
 
@@ -80,11 +96,45 @@ static u32 other_code(void) {
     return 0;
 }
 
-static void take_code(void) {
-    u32 other = other_code();
-    g_bound = other ? -1 : 1;
-    if (other) d1_log("[sparrow] unexpected code at eboot+0x%x: its button has to be held for a second", other);
-    else g_stage = (stage_fn)(uintptr_t)(g_image + k_code[0].va);
+static u64 now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (u64)t.tv_sec * 1000 + (u64)t.tv_nsec / 1000000;
+}
+
+// Before the tick of anybody's Sparrow ability
+static void on_tick(u64* regs, float* xmm) {
+    static u64 pressed;  // when the button was last down; 0, long ago, once that press is over
+    (void)xmm;
+    u64 quick = atomic_load_explicit(&g_quick, memory_order_relaxed);
+    if (!quick || regs[9] != quick) return;  // rdi
+    u8 *ability = (u8*)(uintptr_t)quick, *now = (u8*)(uintptr_t)regs[10], *before = (u8*)(uintptr_t)regs[13];  // rsi, rdx
+    u32 slot, bits;
+    memcpy(&slot, ability + ABILITY_SLOT, sizeof slot);
+    if (slot >= SLOTS) return;
+    u64 ms = now_ms();
+    if (now[CONTROLS_DOWN + slot]) {
+        pressed = ms;
+        return;
+    }
+    u8 step = ability[ABILITY_STEP], says = ability[ABILITY_SAYS];
+    if (!now[CONTROLS_NAV] || step == MADE || (says != SAYS_YES && says != SAYS_NO_GHOST && says != SAYS_NO_NAV) || ms - pressed >= KEEP_MS) {
+        pressed = 0;
+        return;
+    }
+    now[CONTROLS_DOWN + slot] = before[CONTROLS_DOWN + slot] = 1;
+    if (ability[ABILITY_USED]) return;  // 0x5AB1A0 has it so, and has set the bit already once the ability is started
+    memcpy(&bits, now + CONTROLS_PRESSED, sizeof bits);
+    bits |= 1u << (slot + PRESSED_BIT);
+    memcpy(now + CONTROLS_PRESSED, &bits, sizeof bits);
+}
+
+void d1_sparrow_install(void) {
+    static const u8 k_tick[6] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57};  // push rbp; mov rbp, rsp; push r15
+    g_other = other_code();
+    if (!g_other && !d1_detour(TICK, k_tick, sizeof k_tick, on_tick)) g_other = TICK;
+    g_bound = !g_other;
+    g_stage = (stage_fn)(uintptr_t)(g_image + k_code[0].va);
 }
 
 #define READ(at, v) d1_read((at), &(v), sizeof(v))
@@ -133,18 +183,20 @@ void d1_sparrow_frame(void) {
     static int unknown;      // said already
     int wait = atomic_load_explicit(&g_wait, memory_order_relaxed);
     if (wait && !changed) return;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    u64 now = (u64)t.tv_sec * 1000 + (u64)t.tv_nsec / 1000000;
+    u64 now = now_ms();
     if (now < look && !wait) return;
     look = now + EVERY_MS;
-    if (!g_bound) take_code();
-    if (g_bound < 0) return;
+    if (!g_bound) {
+        if (g_other) d1_log("[sparrow] unexpected code at eboot+0x%x: its button has to be held for a second", g_other);
+        g_other = 0;  // said once
+        return;
+    }
     if (!wait) {
-        u64 ability, base, at;
+        u64 ability, base, at, quick = 0;
         u32 entity, handle;
-        if (!find(&entity, &ability)) return;  // no Guardian in a world, and nobody to call a Sparrow
-        if (decided_here(entity) && D1_GAME(u32, g_stage) == STAGE_PVE) {
+        int there = find(&entity, &ability);
+        int may = there && decided_here(entity) && D1_GAME(u32, g_stage) == STAGE_PVE;
+        if (may) {
             u64 program = READ(ability + ABILITY_WAIT, handle) && READ(ability + ABILITY_WAIT_AT, at) && d1_content(g_image, handle, &base) ? base + at + PROGRAM : 0;
             if (program && change(program, &k_second, &k_nothing)) {
                 changed = program;
@@ -153,10 +205,12 @@ void d1_sparrow_frame(void) {
                 unknown = 1;
                 d1_log("[sparrow] the time to hold its button isn't what build 56578 has, and stays");
             }
-            return;
+            if (program && program == changed) quick = ability;
         }
-        if (!changed) return;
+        atomic_store_explicit(&g_quick, quick, memory_order_relaxed);
+        if (may || !there || !changed) return;  // not there: dead, or on the way to another place
     }
+    atomic_store_explicit(&g_quick, 0, memory_order_relaxed);
     // back to the game's own, if it is still there: content can be unloaded
     change(changed, &k_nothing, &k_second);
     changed = 0;

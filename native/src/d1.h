@@ -125,6 +125,7 @@ void d1_shot_square(void);          // vk.c: like the F12 screenshot, the square
 int d1_shot_busy(void);
 void d1_damage_install(void);       // d1damage.c: how hard the player hits enemies and they hit back, for the mods
 void d1_ammo_install(void);         // d1ammo.c: using an Ammo Synthesis fills that ammunition
+void d1_sparrow_install(void);      // d1sparrow.c: a quick press of the button that calls the Sparrow, for the mods
 int d1_local_entity(u32* entity);   // d1tele.c: the local Guardian's entity handle
 int d1_local_unit(u64* player, u64* unit);  // d1tele.c: where the local player's record and Guardian lie
 int d1_object(u32 handle, u64* at);  // d1tele.c: where the object with this handle lies

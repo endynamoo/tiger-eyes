@@ -56,7 +56,7 @@ the Test server.
 
 Your Sparrow comes as soon as you press its button, as in Destiny 2. Without the mod you hold that button for a second. All else is the game's
 own way: open Nav Mode (the touchpad, or Tab), then press what the game shows for your vehicle: square on the controller, your Interact or Reload
-key on the keyboard. The Sparrow is there, your Guardian gets on, and Nav Mode closes.
+key on the keyboard. The Sparrow is there, your Guardian gets on, and Nav Mode closes. A quick tap is enough, and keys you have changed work too.
 
 - The perk Fast Enter of some racing helmets does the same in part ("Reduces time needed to summon Sparrow").
 - Where a Sparrow may come, the game decides, as ever.
@@ -64,7 +64,7 @@ key on the keyboard. The Sparrow is there, your Guardian gets on, and Nav Mode c
 - Only your own calls. Switch the mod off and the second is back.
 - It runs on **This PC** and the **Test server**.
 
-Not seen in the game yet.
+Seen in the game on patrol in the Cosmodrome, with presses of 0.18 seconds and longer. That a quicker tap is enough too hasn't been seen in the game yet.
 
 ### Picture quality
 
