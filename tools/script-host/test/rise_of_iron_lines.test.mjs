@@ -73,6 +73,16 @@ const MISSIONS = [
       mission_mutt_tomb_enter_chamber_phase: [[50, "eff29b22:seraph_giant_door2_trigger"]],
     },
   },
+  {
+    world: "mission_pug", voice: "bundle_67755624", count: 16, slow: 60,
+    walk: {
+      phase_mountain_climb: [[20, "898e3eb8:phase_mountain_climb.pt_climb_050_30"]],
+      phase_boss_fight: [
+        [8, "85519f31:sq_sepiks_final", { type: "squad_alive", count: 1 }],
+        ...[0.75, 0.55, 0.35, 0.15].map((fraction, i) => [12 + 12 * i, "85519f31:sq_sepiks_final__sepiks", { type: "actor_health", fraction }]),
+      ],
+    },
+  },
 ];
 
 const read = (file) => readFileSync(file, "utf8").replace(/\r/g, "");

@@ -214,10 +214,17 @@ const MOUNTAIN = {
   spec: "pug.mjs",
   extraClass: "the cutscene class",
   encLayout: "| `es/mission_pug/mission_pug/bundle_85519f31.es` | the one other bundle that holds squads, named for its group id (no name found) |\n",
+  voice: {
+    bundle: "bundle_67755624",
+    rows: 39,
+    said: "16 of the 35 lines are said",
+    ours: "In the last fight both transcripts have only some of the calls; which of our four waves each goes with is ours, in the order of their numbers. Sepiks's line comes 20 s after he has appeared if nobody crosses its trigger. `seq_pug_040_25` has a trigger of its number out on the mountain, but both transcripts have it in the tram: they are followed.",
+    left: "`seq_pug_030_10`, `_030_20`, `_040_10`, `_060_15`, `_060_30` and `_060_40` (no speech in the content), `_050_40` (no sound), `_040_20`, `_040_40` and `_040_50` (several remarks and no length: whether they end by themselves is not known), `_040_31`, `_040_32`, `_040_33` and `_040_36` (which side a ship comes from, where the snipers are: in neither transcript, and nothing says when), `_070_25`, `_070_30`, `_070_60`, `_070_70` and `_070_75` (in neither transcript: nothing says when)",
+  },
   provenance: `${NOCAP("each phase's name says what it does (landing, intro to the gondola, the gondola, the mountain climb, the mountain top, the boss fight, the cave after the mountain is clear), the two cinematic phases are first and last by their names, and every phase that names a location names peak")}
 
 **The start slice is inferred:** slice set 8 (\`peak\`; the world's four slice sets, 0, 8, 9 and 10, serve the same bundles). **The squads are mostly rows of the phase bundle itself** (named \`<phase>.<squad>\`), declared by the phase files; the one other bundle of squads is served in every slice set of the world.`,
-  names: "The phase bundle is the world's own name; no name was found for the other bundle of squads, so it is a file named for its group id. The dialogue and music bundle (`0x67755624`) is not written.",
+  names: "The phase bundle is the world's own name; no name was found for the other bundle of squads, so it is a file named for its group id.",
   bundles: [
     ["`mission_pug`", "`0x898e3eb8`", "the phase rows (type 60), their objectives, triggers, squads and objects (289 rows)"],
     ["`bundle_85519f31`", "`0x85519f31`", "27 squads (dropships, Sepiks, worshippers, boss reinforcements, gondola), objects (the tram and its device row), three triggers (178 rows)"],
@@ -239,7 +246,7 @@ const MOUNTAIN = {
   openValues: "- 10 s: what completes the ride. Open value, placeholder of ours.\n- 11 s after the first player stands in the gondola, then a second look, before the tram leaves. Ours; not seen in game.\n- Which phase and objective each squad belongs to and that the steps are sequential are ours.\n",
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the gondola objectives; the conditions of every trigger; what the cinematics show.",
   notWritten: [
-    "The dialogue and music sequences (`0x67755624` and the phase bundle's own), the objectives' own incoming and completion lines beyond waiting on them.",
+    "The music (`0x67755624`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).",
     "What the mountain top's four skiffs bring (`sq_dropship_top_1` to `_4`): they fly in, wait and leave (`strike-gen/ships.mjs`). From the content: the ways and their markers. Inferred from the numbers in the names: which way is whose. Ours: the 12 s wait and at most 40 s for a flight; the squads placed beside them stay on the ground as before.",
     "The gondola's shoot objects, power box and AI objective, the three AI objectives of the mountain top, the swords and vandal-drop sequences, the siva clouds, the boss door and tower gate objects, the stim and signal objects.",
     "The boss-fight volumes and monitor.",

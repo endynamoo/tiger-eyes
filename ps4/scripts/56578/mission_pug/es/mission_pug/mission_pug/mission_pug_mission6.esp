@@ -13,6 +13,7 @@
 
 mission_pug_objective obj_kill_sepiks
 encounter_handle bundle_85519f31
+encounter_handle bundle_67755624
 trigger_volume tv_boss_fight
 player_trigger pt_boss_fight bind(tv_boss_fight)
 
@@ -24,4 +25,5 @@ script main():
     obj_kill_sepiks.announce()
     bundle_85519f31.begin_boss()
     sleep_until(bundle_85519f31.boss_cleared())
+    bundle_67755624.reach(15)
     obj_kill_sepiks.finish()
