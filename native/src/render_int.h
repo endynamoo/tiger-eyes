@@ -6,6 +6,33 @@
 #include "gcn_translate.h"
 
 enum { ST_OK, ST_GAPS, ST_FAIL };
+// Flattened loads through the same pointers: flat[first .. first + n) read bytes [lo, hi) of where the last pointer points.
+typedef struct { u16 first, n; u32 lo, hi; } FlatGroup;
+static inline int d1_same_pointers(const GcnRef* a, const GcnRef* b) {
+    if (a->user != b->user || a->nlevels != b->nlevels) return 0;
+    for (int l = 0; l + 1 < a->nlevels; l++) if (a->offs[l] != b->offs[l]) return 0;
+    return 1;
+}
+// The n loads of in (at most GCN_MAX_FLAT), in out ordered so that those through the same pointers are together. How many groups.
+static inline int d1_flat_group(const GcnFlat* in, int n, GcnFlat* out, FlatGroup* group) {
+    u8 taken[GCN_MAX_FLAT] = {0};
+    int ng = 0, no = 0;
+    for (int i = 0; i < n; i++) {
+        if (taken[i]) continue;
+        FlatGroup g = {(u16)no, 0, ~0u, 0};
+        for (int k = i; k < n; k++) {
+            if (taken[k] || !d1_same_pointers(&in[i].ref, &in[k].ref)) continue;
+            u32 at = in[k].ref.offs[in[k].ref.nlevels - 1], end = at + in[k].dwords * 4u;
+            if (at < g.lo) g.lo = at;
+            if (end > g.hi) g.hi = end;
+            taken[k] = 1;
+            g.n++;
+            out[no++] = in[k];
+        }
+        group[ng++] = g;
+    }
+    return ng;
+}
 typedef struct ShaderEnt {
     u64 addr, fetch;
     u64 key;  // ~0: the first translation; else the texture-type signature of a variant
@@ -21,8 +48,9 @@ typedef struct ShaderEnt {
     u32 outputs;
     int writes_depth, kills;
     // flattened scalar loads (GcnFlat): filled per draw by the renderer
-    GcnFlat* flat;
-    int nflat, nvsh, unflat;
+    GcnFlat* flat;  // ordered by group
+    FlatGroup* groups;  // behind flat, in the same block
+    int nflat, ngroups, nvsh, unflat;
     u32 flat_dwords;
     uint16_t vsh[GCN_MAX_FLAT_VSHARP];
     GcnVbufFmt* vbuf_fmts;  // formatted buffers' V# formats

@@ -231,6 +231,14 @@ static GcnShaderIn shader_in(int stage, const u32* code, u32 n, const u32* fetch
     }
     return in;
 }
+// Takes over the translator's list of flattened loads. 0: no memory for it.
+static int take_flat(ShaderEnt* e, const GcnFlat* flat, int n) {
+    if (!(e->flat = malloc(n * (sizeof *e->flat + sizeof *e->groups)))) return 0;
+    e->groups = (FlatGroup*)(e->flat + n);
+    e->nflat = n;
+    e->ngroups = d1_flat_group(flat, n, e->flat, e->groups);
+    return 1;
+}
 static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 ps_n_interp, u32 colf, int dual, const u32* extra, u64 key) {
     u64 link = ps_link(ps_ena, ps_addr, ps_cntl, ps_n_interp, colf, dual);
     u32 vs_out = stage == GCN_STAGE_VS && extra ? extra[0] & VS_OUT_BITS : 0;
@@ -317,11 +325,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
             if (e->vbuf_fmts) { memcpy(e->vbuf_fmts, out.vbuf_fmts, out.nvbuf_fmts * sizeof *e->vbuf_fmts); e->nvbuf_fmts = out.nvbuf_fmts; }
             else e->status = ST_FAIL;
         }
-        if (out.nflat) {
-            e->flat = malloc(out.nflat * sizeof *e->flat);
-            if (e->flat) { memcpy(e->flat, out.flat, out.nflat * sizeof *e->flat); e->nflat = out.nflat; }
-            else e->status = ST_FAIL;
-        }
+        if (out.nflat && !take_flat(e, out.flat, out.nflat)) e->status = ST_FAIL;
         // Only the translator needs room for GCN_MAX_RES of each. The table by content
         // keeps the populated descriptors alive even after the original address is swept.
         if (e->status != ST_FAIL && (out.nimages || out.nsamplers)) {
@@ -339,7 +343,7 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
         if (e->status == ST_FAIL) {
             // A failed translation is never shared. The sweep frees just the entry.
             free(e->spirv); e->spirv = NULL; e->spirv_words = 0;
-            free(e->flat); e->flat = NULL; e->nflat = 0;
+            free(e->flat); e->flat = NULL; e->groups = NULL; e->nflat = e->ngroups = 0;
             free(e->vbuf_fmts); e->vbuf_fmts = NULL; e->nvbuf_fmts = 0;
         }
         e->flat_dwords = out.flat_dwords;

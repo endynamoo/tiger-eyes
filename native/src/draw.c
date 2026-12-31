@@ -6126,18 +6126,64 @@ static void queue_clear(const VkClearAttachment* cl, const VkClearRect* cr) {
     queue_check();
 }
 
+// Whether table_read would only copy [a, a+len) from game memory: it is mapped, and no DMA copy into it is still to run.
+static int table_plain(u64 a, u64 len) {
+    return d1_mem_valid(a, len) && !(d1_split ? pend_hit(a, len) : dma_dst_overlap(a, len));
+}
+static inline void copy_dwords(u32* to, u64 from, u32 n) {
+    const void* p = (const void*)(uintptr_t)from;
+    switch (n) {  // what scalar loads read: a fixed size needs no call
+    case 1: memcpy(to, p, 4); break;
+    case 2: memcpy(to, p, 8); break;
+    case 4: memcpy(to, p, 16); break;
+    case 8: memcpy(to, p, 32); break;
+    default: memcpy(to, p, n * 4ull);
+    }
+}
+static void flat_read(const GcnFlat* f, u64 p, int ok, u32* out) {
+    u64 a = p + f->ref.offs[f->ref.nlevels - 1];
+    if (ok && d1_mem_valid(a, f->dwords * 4ull)) table_read(a, out, f->dwords * 4ull);
+    else memset(out, 0, f->dwords * 4u);  // the GPU would have read the zero page
+}
+// D1_FLAT_GROUPS=0: each load by itself, to compare.
+static int g_flat_groups = -1;
+static int flat_groups(void) {
+    if (g_flat_groups < 0) { const char* e = getenv("D1_FLAT_GROUPS"); g_flat_groups = !e || strcmp(e, "0"); }
+    return g_flat_groups;
+}
+// The loads of e into blk, a group at a time: its pointers are followed once and its memory is checked once. Where that
+// does not say yes for the whole group, each load goes its own way as without groups.
+static void flat_read_groups(const ShaderEnt* e, const u32* user, u32* blk) {
+    for (int i = 0; i < e->ngroups; i++) {
+        const FlatGroup* g = &e->groups[i];
+        const GcnFlat *f = &e->flat[g->first], *end = f + g->n;
+        int last = f->ref.nlevels - 1, ok = 1;
+        u64 p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
+        for (int l = 0; l < last; l++) {
+            u64 a = p + f->ref.offs[l], pv = 0;
+            if (!(ok = d1_mem_valid(a, 8))) break;
+            table_read(a, &pv, 8);
+            p = pv & 0xffffffffffull;
+        }
+        if (ok && table_plain(p + g->lo, g->hi - g->lo))
+            for (; f < end; f++) copy_dwords(blk + f->at, p + f->ref.offs[last], f->dwords);
+        else
+            for (; f < end; f++) flat_read(f, p, ok, blk + f->at);
+    }
+}
 static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     if (!e || !e->nflat || !D.sh_ok) return 0;
     u32 need = (e->flat_dwords * 4 + 63) & ~63u;
     if (e->flat_dwords > 4096) return 0;
     u32* blk = g_flat_tmp;  // the values are read here first
+    int grouped = e->ngroups && flat_groups();
+    if (grouped) flat_read_groups(e, user, blk);
     // Entries often reach different parts of the same table through the same pointers: the
     // pointers followed are remembered for the rest of this block (same memory, same moment).
     struct { const GcnFlat* f; u64 p; int ok; } chase[8];
     int nchase = 0;
-    for (int i = 0; i < e->nflat; i++) {
+    for (int i = 0; !grouped && i < e->nflat; i++) {
         const GcnFlat* f = &e->flat[i];
-        u32* out = blk + f->at;
         u64 p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
         int ok = 1;
         if (f->ref.nlevels > 1) {
@@ -6160,9 +6206,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
                 if (nchase < 8) chase[nchase++] = (typeof(chase[0])){f, p, ok};
             }
         }
-        u64 a = p + f->ref.offs[f->ref.nlevels - 1];
-        if (ok && d1_mem_valid(a, f->dwords * 4ull)) table_read(a, out, f->dwords * 4ull);
-        else memset(out, 0, f->dwords * 4u);  // the GPU would have read the zero page
+        flat_read(f, p, ok, blk + f->at);
     }
     u32 h = (u32)(((uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 52);
     if (d1_split) for (int i = 0; i < e->nvsh; i++) msg_buf(blk + e->vsh[i], BUF_WB);
