@@ -2285,6 +2285,15 @@ impl Store {
         true
     }
 
+    /// The sales without a price this character was given ([`crate::vendors::purchase::free_key`]).
+    pub fn free_taken(&self) -> std::collections::BTreeSet<(u8, u16)> {
+        let sale = |k: &String| {
+            let (vendor, sale) = k.strip_prefix(crate::vendors::purchase::FREE_KEY)?.split_once('.')?;
+            Some((vendor.parse().ok()?, sale.parse().ok()?))
+        };
+        self.chr().attributes.keys().filter_map(sale).collect()
+    }
+
     /// The rank of every progression by its hash: the higher of the store's total and what `profile` holds (none is
     /// rank 0). A progression without a profile index and without a total is left out: its rank is not known.
     pub fn ranks(&self, profile: &[u8]) -> BTreeMap<u32, u32> {

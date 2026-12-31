@@ -443,6 +443,9 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
         return Err(Refusal::new(Status::Invalid, format!("vendor {} interaction {a}/{b} with no sale: its table is open", v.index)));
     };
     let row = sales().get(&(v.index, sale)).ok_or_else(|| Refusal::new(Status::Invalid, format!("vendor {} has no sale {sale}", v.index)))?;
+    if v.inhibit_buying {
+        return Err(Refusal::new(Status::NotAvailable, format!("vendor {} is a package or preview: it gives nothing itself", v.index)));
+    }
     if is_allegiance(v.index, sale) {
         return pledge(s, v.index, sale, row);
     }
@@ -484,12 +487,20 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
     }
     // Any other free sale: its item, at its level (rewards are not held back).
     held_to_level(s, v.index, sale, row)?;
+    // What adds up is given once a character, by the same record as a purchase.
+    let once = crate::vendors::purchase::pays_out(row).then(|| crate::vendors::purchase::free_key(v.index, sale));
+    if once.as_ref().is_some_and(|k| s.attribute(k).is_some()) {
+        return Err(Refusal::new(Status::NotAvailable, format!("vendor {} sale {sale} costs nothing and was given already", v.index)));
+    }
     let what = if row.instanced {
         format!("{:#x}", s.give_instance(row.item, at_level(template, row.item, row.item_level)).map_err(|e| Refusal::new(Status::NoRoom, e))?)
     } else {
         let cap = crate::content::item_hash(row.item).map_or(u32::MAX, crate::rewards::currencies::cap);
         format!("{}", s.give(row.item, 1, cap).map_err(|e| Refusal::new(Status::NoRoom, e))?)
     };
+    if let Some(key) = once {
+        s.set_attribute(&key, json!(true));
+    }
     Ok(format!("vendor {} sale {sale} (interaction {a}/{b}): item {} ({what}); the turned-in item is open", v.index, row.item))
 }
 
@@ -566,6 +577,30 @@ mod tests {
         std::env::remove_var(q::VALUES_KNOB);
         assert!(answers > 400, "{answers}");
         assert!(given.is_empty(), "{} of {answers} answers: {:?}", given.len(), &given[..given.len().min(3)]);
+    }
+
+    /// Every sale without a price, asked for in the vendor's conversation: what adds up is given once, a preview's is not given.
+    #[test]
+    fn no_free_answer_can_be_repeated_for_materials() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var(super::super::starter_quest::VALUES_KNOB);
+        let t = crate::tables::tables();
+        let (mut once, mut previews) = (0, 0);
+        for (&(vendor, sale), row) in sales().iter().filter(|(_, r)| r.costs.iter().all(|c| c.1 == 0)) {
+            let Some(v) = t.vendors.get(&vendor) else { continue };
+            let mut s = snapshot();
+            let first = interact(&mut s, vendor as i8, 0, 0, sale.into(), &T);
+            if v.inhibit_buying {
+                previews += 1;
+                assert_eq!(first.map_err(|e| e.status), Err(Status::NotAvailable), "{vendor}.{sale}");
+            } else if first.is_ok() && crate::vendors::purchase::pays_out(row) {
+                once += 1;
+                let before = s.clone();
+                let e = interact(&mut s, vendor as i8, 0, 0, sale.into(), &T).unwrap_err();
+                assert!(e.why.contains("given already") && s == before, "{vendor}.{sale}: {}", e.why);
+            }
+        }
+        assert_eq!((once, previews), (191, 1659), "given once, in previews");
     }
 
     /// A reward comes at the level the vendor shows, not the template's.
