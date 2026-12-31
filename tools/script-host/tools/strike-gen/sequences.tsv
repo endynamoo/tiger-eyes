@@ -680,12 +680,15 @@ act_moon_m6_reactor	917e8c7e	seq_dialog_uppercitadel_tunnel	stop	fallen	sq_hall_
 act_moon_m6_reactor	917e8c7e	seq_dialog_wisdom_fallen	start	fallen	sq_drop_wisdom	13.7	1	a nudge after a long wait
 act_moon_m6_reactor	917e8c7e	seq_music_intro	start	start	lifetime	0.0	1	-
 act_moon_m6_reactor	917e8c7e	seq_music_outro	start	lifetime6	lifetime	0.0	1	-
-act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:1	with_start	seq_music_reactor	0.0	1	its start is not written
-act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:15	report	sp_placement_button._object	0.0	1	nothing here starts the piece
-act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:3	objective_done	phase_reactor.sp_objective_button._player_objective	0.0	1	nothing here starts the piece
-act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:7	report	o_door	1.6	1	nothing here starts the piece
-act_moon_m6_reactor	917e8c7e	seq_music_reactor	start	report	sp_placement_button._object	1.3	1	loops, and no stop of it that is sure to come can be ordered
-act_moon_m6_reactor	917e8c7e	seq_music_reactor	stop	report	sp_specops_reactor.o_reactor_machine	0.0	1	nothing here starts the piece
+# seq_music_reactor below: the button and the door are recorded as reports. Read as our orders of them (inferred): part 7 as the door opens for the boss, part 15 as the button's scan
+# ends with him dead. The recorded stop is a report of the reactor, which is the end of the next objective here (ours).
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:1	with_start	seq_music_reactor	0.0	1	-
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:15	order	sp_placement_button._object@1	0.0	1	-
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:3	objective_done	phase_reactor.sp_objective_button._player_objective	0.0	1	our objective is done as the button is used, before the piece starts
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	mask:7	order	879f48fa:o_door	1.6	1	-
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	start	report	sp_placement_button._object	1.3	1	-
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	stop	report	sp_specops_reactor.o_reactor_machine	0.0	1	a report our scripts do not wait for
+act_moon_m6_reactor	917e8c7e	seq_music_reactor	stop	objective_done	phase_reactor_final.sp_objective_destroy._player_objective	0.0	0	-
 act_moon_m7_selection	1bf75a33	hive_crota_thrall_spawn_1.seq	start	order	hive_crota_thrall_spawn_1.o_fx	4.0	1	nothing recorded within 3 s before it
 act_moon_m7_selection	1bf75a33	hive_crota_thrall_spawn_2.seq	start	order	hive_crota_thrall_spawn_2.o_fx	3.9	1	nothing recorded within 3 s before it
 act_moon_m7_selection	1bf75a33	hive_crota_thrall_spawn_3.seq	start	monitor	pm_ledge	1.5	1	loops, and no stop of it that is sure to come can be ordered
