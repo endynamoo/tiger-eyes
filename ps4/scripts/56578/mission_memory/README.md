@@ -44,9 +44,11 @@ Nothing is labelled capture: there is none.
 
 **The squads** are the four encounter bundles' (one per region, each served in its own slice set only): `0x82e0ce44` (the hangar: five squads), `0xdc87362c` (the graveyard: ten squads), `0xd04b35d2` (the breach: 25 squads written) and `0x3d46de1e` (the highway: 17 squads and two player triggers with volumes). Which squad belongs to which step is inferred from the names; the phases' own triggers (`pt_breach_*`, `pt_rail`) and the highway bundle's (`pt_dropship`, `pt_gangplank`) are waited on for the steps that carry their names. The order of the groups is ours.
 
+**The voice lines** are rows of the phases, all 17 are said. One thread of `mission_memory.es` says them in their order, each once, the next only after the one before has ended; a line whose moment has gone by is left out, and nothing waits on one. The phases report how far the mission is (`reach()`). Known: the rows and their lengths, and what a line says (the content's own subtitles, not repeated here). The order and the occasions are the transcript's; that our step is the occasion is inferred. Ours: the pause of 1 s between two lines, and `s_thankyou` as the last one, which the transcript does not have.
+
 The squad and object rows the scripts place are rows of the 56578 export, in bundles served in the world's own slice sets; the bundles the world shares with other worlds or serves publicly are not mission content and are not written.
 
-**One community source was consulted**, a transcript of the original (destinypedia, A Khvostov Rising), for the order of the steps in the Breach and on the highway. Every flow below is read from row names and is labelled ours or inferred.
+**One community source was consulted**, a transcript of the original (destinypedia, A Khvostov Rising), for the order of the steps in the Breach and on the highway, and for the voice lines. Every flow below is read from row names and is labelled ours or inferred.
 
 ## Bundle names
 
@@ -73,20 +75,20 @@ Order is inferred (above): the phase names, the objectives' names and the missio
 | 2 | `phase_hintgraveyard` | `graveyard` (56) | `pobj_gotograveyard`, `pobj_chasecaptain` | `bundle_dc87362c` | the ruins, the street and the captain in groups (ours) |
 | 3 | `phase_hintbreach` | `breach` (16) | `pobj_goto_breach`, `pobj_hintbreach` | `bundle_d04b35d2` | the cloud at the way in and its scan; the boss trigger (inferred); the fake boss and the servitors |
 | 4 | `phase_combatbreach` | `breach` | `pobj_combatbreach`, `pobj_stashbreach` | `bundle_d04b35d2` | the ambush in four waves and the captain; the stash and its trigger (inferred) |
-| 5 | `phase_hinthighway` | `highway` (88) | `pobj_storm_ketch`, `pobj_gotorail` | `bundle_3d46de1e` | the way to the ship; the reinforcements and the ketch on their triggers (inferred); the rail's prompt or trigger (inferred); a 3 s wait (open value, ours); `set_activity_complete()` and the lifetime's `end_game(30)` |
+| 5 | `phase_hinthighway` | `highway` (88) | `pobj_storm_ketch`, `pobj_gotorail` | `bundle_3d46de1e` | the way to the ship; the reinforcements and the ketch on their triggers (inferred); the rail's prompt or trigger (inferred); a 10 s wait (ours); `set_activity_complete()` and the lifetime's `end_game(30)` |
 
 Regions: the world has 26 slice sets; the phases use four of them.
 
 ## Offline replay against the content export (synthetic, the offline replay's assist release (20 s, ours, a test value); script seconds)
 
-`phase_hintgraveyard` begins at 133 s, `phase_hintbreach` 252, `phase_combatbreach` 328, `phase_hinthighway` 453, `activity_complete` at about 684 s with 31 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s). Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
-The test also checks that every declared member (105 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, that every squad and object the encounter scripts and the phase files declare is placed (its rows change in the replay; every element of an array and every member of a class instance), and that the objectives are announced in the order of the phase files.
+`phase_hintgraveyard` begins at 133 s, `phase_hintbreach` 252, `phase_combatbreach` 328, `phase_hinthighway` 453, `activity_complete` at about 691 s with 32 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s). Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
+The test also checks that every declared member (150 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, that every squad and object the encounter scripts and the phase files declare is placed (its rows change in the replay; every element of an array and every member of a class instance), and that the objectives are announced in the order of the phase files.
 
 ## Values that are not content rows
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- 3 s: the pause before the end. Open value, ours.
+- 10 s: the pause before the end, so that the last lines are over when the game ends. Ours.
 - The order of the squad groups, which trigger each step waits for, that the stash and the Siva scan follow the steps written, are ours.
 
 ## Not observable (open)
@@ -97,7 +99,7 @@ Everything the scripts do about them is ours and labelled so above. Where a sect
 
 ## Not written
 
-- The music bundle, the sequences of every phase (the Ghost's lines, the rail lean, the boss warnings), the objectives' own incoming and completion lines beyond waiting on them, the monitors and the nav points.
+- The music bundle, the objectives' own incoming and completion lines beyond waiting on them, the monitors and the nav points.
 - The highway barrier, the eleven Siva areas of denial, the enemy objectives, the captain's boss actor, the escape timer, the ketch door device, the nanite swarm hop-on, the pilots and the dropship path points, the two test squads and the two trickle respawn squads.
 - The firing areas and influencer sets, the squad groups (the rows list no children) and the globals.
 - Checkpoints and rewards: not in the rows.

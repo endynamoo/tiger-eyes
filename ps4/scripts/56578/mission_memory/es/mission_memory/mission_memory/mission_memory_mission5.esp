@@ -15,16 +15,22 @@
 # (the phase's trigger pt_rail; inferred; in game this wait would stall if neither is ever
 # reported). The activity is completed after it: the phase waits a short time and completes the
 # activity (ours; no end phase row is in the export). The lifetime then ends the game after the
-# results (30 follows the #506 scripts' usage, unverified). The sequences and the monitor are not
-# written.
+# results (30 follows the #506 scripts' usage, unverified). The monitor is not written.
 
 mission_memory_objective pobj_storm_ketch
 nav_point nav_ketch
 mission_memory_objective pobj_gotorail
 nav_point nav_rail
 object o_rail_lean_interactable
+sequence s_fragile_wall
+sequence s_phase_complete
+sequence s_rail_lean_start
+sequence s_rail_lean_mid
+sequence s_rail_lean_end
+sequence s_thankyou
 interactable _use_rail
 encounter_handle bundle_3d46de1e
+encounter_handle mission_memory
 trigger_volume tv_rail
 player_trigger pt_rail bind(tv_rail)
 
@@ -36,7 +42,12 @@ script complete():
 def user_import():
     _use_rail.import_only_bind(o_rail_lean_interactable)
 
+script sc_moments():
+    sleep_until(bundle_3d46de1e.sq_snowpit.area_entered())
+    mission_memory.reach(12)
+
 script main():
+    sc_moments.wake()
     pobj_storm_ketch.announce()
     pobj_storm_ketch._player_objective.nav_point_activate(nav_ketch)  # waypoint: by analogy (ours)
     bundle_3d46de1e.begin_approach()
@@ -45,6 +56,7 @@ script main():
     sleep_until(bundle_3d46de1e.reinforcements_cleared())
     bundle_3d46de1e.begin_ketch()
     sleep_until(bundle_3d46de1e.ketch_cleared())
+    mission_memory.reach(13)
     pobj_storm_ketch._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_storm_ketch.finish()
     pobj_gotorail.announce()
@@ -53,10 +65,11 @@ script main():
     _use_rail.enable_all_players()
     pt_rail.reset()
     sleep_until(_use_rail.is_active() or pt_rail.is_triggered())
+    mission_memory.reach(14)
     o_rail_lean_interactable.set_device_position(1)
     pobj_gotorail._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_gotorail.finish()
-    sleep(3)  # open value: ours
+    sleep(10)  # ours: the last lines take about 33 s, and the game ends 30 s after this
     set_activity_complete()
 
 # recorded sequences (tools/strike-gen/sequences.tsv)

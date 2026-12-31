@@ -15,15 +15,20 @@
 # second objective, which waits for the use of the Siva interactable (or 180 s, ours) and then
 # places the breach bundle's fake boss and its servitors, who stand behind bars and are not waited
 # on (bundle_d04b35d2, slice set 16; ours); it is done 6 s (ours) after pt_breach_bosstrigger has
-# fired. The sequences and the monitor are not written.
+# fired. The monitor is not written.
 
 mission_memory_objective pobj_goto_breach
 mission_memory_objective pobj_hintbreach
 nav_point nav_blood
 object o_siva_scan
 object o_siva_interactable
+sequence s_cloud_prompt
+sequence s_tracking_chatter
+sequence s_breach_room
+sequence s_boss_found
 interactable _use_siva
 encounter_handle bundle_d04b35d2
+encounter_handle mission_memory
 trigger_volume tv_breach_room
 player_trigger pt_breach_room bind(tv_breach_room)
 trigger_volume tv_breach_blood
@@ -38,7 +43,17 @@ script complete(): pass
 def user_import():
     _use_siva.import_only_bind(o_siva_interactable)
 
+script sc_moments():
+    sleep_until(bundle_d04b35d2.sq_captain_boss_fake.area_entered())
+    mission_memory.reach(7)
+
+script sc_room():
+    pt_breach_room.reset()
+    sleep_until(pt_breach_room.is_triggered())
+    mission_memory.reach(9)
+
 script main():
+    sc_moments.wake()
     pobj_goto_breach.announce()
     pt_breach_room.reset()
     pt_breach_blood.reset()
@@ -52,9 +67,12 @@ script main():
     sleep_until_timeout(_use_siva.is_active(), 180)
     sleep(6)  # ours: the scan's length is not observed
     o_siva_interactable.set_device_position(1)
+    mission_memory.reach(8)
+    sc_room.wake()
     bundle_d04b35d2.begin_fake()
     pt_breach_bosstrigger.reset()
     sleep_until(pt_breach_bosstrigger.is_triggered())
+    mission_memory.reach(10)
     sleep(6)  # ours: a look at the captain behind the bars
     pobj_hintbreach._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_hintbreach.finish()
