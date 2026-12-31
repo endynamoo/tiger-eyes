@@ -2200,7 +2200,8 @@ quest_infidel	a1506a45	music_cue1	start	start	lifetime	0.0	1	-
 quest_infidel	a1506a45	music_cue1	stop	fallen	bd3354e6:enc_fa_drop_c._squad[2]	0.8	1	-
 quest_infidel	a1506a45	music_cue1	stop	lifetime6	lifetime	0.0	0	-
 quest_infidel	a1506a45	music_intro	start	start	lifetime	0.0	1	-
-quest_infidel	a1506a45	music_outro	start	fallen	enc_fa_drop_c._squad[2]	2.4	1	loops, and no stop of it that is sure to come can be ordered
+# music_outro below: recorded 1.6 s after music_cue1's stop. It starts as our stop of that one comes at the latest, at the results (inferred).
+quest_infidel	a1506a45	music_outro	start	lifetime6	lifetime	0.0	1	-
 quest_infidel	a1506a45	traps_dialog	start	objective_up	phase_breach.cliff_trigger_volume_objective._player_objective	0.0	1	-
 quest_lithium	525631ef	msm_lit_020_010_seq	start	objective_done	lithium_rubicon_goto_phase.lithium_goto_rubicon_objective._player_objective	0.0	1	-
 quest_lithium	525631ef	msm_lit_030_010_seq	start	fallen	pf_cloud_pressure_b._squad[0]	36.4	1	a nudge after a long wait
