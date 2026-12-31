@@ -183,10 +183,14 @@ static void in_the_game(void) {
     assert(!memcmp(W + 0x40, world, 64));
     g_set.upscale = D1_UP_FSR4; g_can = 0;
     assert(d1_upscale_kind() == D1_UP_FSR1);
+    // FSR 1 can be chosen only there, "off" everywhere
+    assert(d1_upscale_offered(D1_UP_OFF) && d1_upscale_offered(D1_UP_FSR1) && !d1_upscale_offered(D1_UP_FSR3) && !d1_upscale_offered(D1_UP_FSR4));
     g_can = 1;
     assert(d1_upscale_kind() == D1_UP_FSR4);
+    assert(d1_upscale_offered(D1_UP_OFF) && !d1_upscale_offered(D1_UP_FSR1) && d1_upscale_offered(D1_UP_FSR3) && d1_upscale_offered(D1_UP_FSR4));
     g_no4 = 1;
     assert(d1_upscale_kind() == D1_UP_FSR3);
+    assert(!d1_upscale_offered(D1_UP_FSR1) && d1_upscale_offered(D1_UP_FSR3) && !d1_upscale_offered(D1_UP_FSR4));
     g_no4 = 0;
     g_set.fsr = 0;
     assert(d1_upscale_kind() == D1_UP_OFF);

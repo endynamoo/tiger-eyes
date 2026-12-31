@@ -72,6 +72,12 @@ int d1_upscale_kind(void) {
     while (k > D1_UP_FSR1 && !d1_up_can(k)) k = next[k];
     return k;
 }
+// What a player can choose: only what runs on this card, and FSR 1 only where nothing newer does
+int d1_upscale_offered(int kind) {
+    if (d1_up_temporal(kind) && !g_hooked) return 0;
+    if (kind == D1_UP_FSR1 && (d1_up_can(D1_UP_METALFX) || (g_hooked && (d1_up_can(D1_UP_FSR3) || d1_up_can(D1_UP_FSR4))))) return 0;
+    return d1_up_can(kind);
+}
 static int jittered(void) { return g_hooked && d1_up_temporal(d1_upscale_kind()); }
 static __thread struct { float world[16], held[16]; int on, second[2]; } tl_was;  // the projections as the game made them
 static void put_projection(u64 view, const float m[16], int second) {

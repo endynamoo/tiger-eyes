@@ -28,7 +28,7 @@ int d1_scene_height(void) { return 720; }
 void d1_scene_want(int height) { (void)height; }
 int d1_upscale_ready(void) { return 1; }
 int d1_upscale_kind(void) { return g_set.upscale; }
-int d1_up_can(int kind) { return kind >= 0; }
+int d1_upscale_offered(int kind) { return kind != D1_UP_FSR1; }
 int d1_player_pos(float pos[3]) { pos[0] = pos[1] = pos[2] = 0; return 1; }
 int d1_tele_status(char* out, int n) { snprintf(out, (size_t)n, "status"); return 1; }
 void d1_teleport(float metres, char* status, int n) { (void)metres; (void)status; (void)n; }

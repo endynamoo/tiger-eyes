@@ -23,7 +23,6 @@
 #include "d1scene.h"
 #include "settings.h"
 #include "d1upscale.h"
-int d1_up_can(int kind);  // upscale.c
 #include "ui.h"
 
 #pragma GCC diagnostic push
@@ -695,7 +694,7 @@ static void tab_video(void) {
         int pick = 2;
         for (int i = 0; i < 5; i++) if (heights[i] == res) pick = i;
         if (options("Render size", names, 5, &pick)) d1_scene_want(g_set.resolution = heights[pick]);
-        if (g_set.resolution != d1_scene_height()) label("Starts with the next launch.", COL_DIM);
+        if (d1_scene_ready() ? g_set.resolution > d1_render_height() : g_set.resolution != d1_scene_height()) label("Starts with the next launch.", COL_DIM);
     }
     if (d1_scene_ready()) {
         static const char* const outs[] = {"1080p", "1440p", "4K"};
@@ -703,13 +702,11 @@ static void tab_video(void) {
         if (!getenv("D1_DISPLAY") && options("Interface and output size", outs, 3, &o)) g_set.display = o == 2 ? 2160 : o ? 1440 : 1080;
         if (d1_settings_display() != d1_render_height()) label("Starts with the next launch.", COL_DIM);
     }
-    // Only what runs on this card (upscale.c), and FSR 1 only where nothing newer does
-    int newer = d1_up_can(D1_UP_METALFX) || (d1_upscale_ready() && (d1_up_can(D1_UP_FSR3) || d1_up_can(D1_UP_FSR4)));
     static const char* const ups[] = {"Off", "FSR 1", "FSR 3.1", "FSR 4", "MetalFX"};
     const char* name[D1_UP_KINDS];
     int kind[D1_UP_KINDS], nk = 0, at = 0;
     for (int i = 0; i < D1_UP_KINDS; i++) {
-        if ((d1_up_temporal(i) && !d1_upscale_ready()) || !d1_up_can(i) || (i == D1_UP_FSR1 && newer)) continue;
+        if (!d1_upscale_offered(i)) continue;
         if (i == d1_upscale_kind()) at = nk;
         name[nk] = ups[i];
         kind[nk++] = i;

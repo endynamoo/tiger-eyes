@@ -919,7 +919,7 @@ static void apply_resolution(void) {
     g_render_h = (int)h;
     static const u8 store[] = {0xC5, 0xFA, 0x11, 0x85, 0x78, 0xFF, 0xFF, 0xFF};  // vmovss [rbp-0x88], xmm0
     int nodes = d1_detour(0x9DEDA3, store, sizeof store, on_node) && d1_detour(0x9DEE01, store, sizeof store, on_node);
-    d1_log("[res] render resolution %ux%u from %s (render-target pool %u MB, GPU arena %u MB)%s", w, h, fixed ? "the launcher (D1_RESOLUTION)" : "the settings",
+    d1_log("[res] render resolution %ux%u from %s (render-target pool %u MB, GPU arena %u MB)%s", w, h, (int)h == d1_settings_resolution(&fixed) ? (fixed ? "the launcher (D1_RESOLUTION)" : "the settings") : "the settings or the screen's size",
            pool, arena, nodes ? "" : "; the Director's nodes keep their 1080p places");
 }
 
