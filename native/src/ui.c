@@ -703,18 +703,19 @@ static void tab_video(void) {
         if (!getenv("D1_DISPLAY") && options("Interface and output size", outs, 3, &o)) g_set.display = o == 2 ? 2160 : o ? 1440 : 1080;
         if (d1_settings_display() != d1_render_height()) label("Starts with the next launch.", COL_DIM);
     }
-    // FSR 3.1 and 4 only where they run (upscale.c); FSR 1 also brings the picture to a larger window
+    // Only what runs on this card (upscale.c), and FSR 1 only where nothing newer does
+    int newer = d1_up_can(D1_UP_METALFX) || (d1_upscale_ready() && (d1_up_can(D1_UP_FSR3) || d1_up_can(D1_UP_FSR4)));
     static const char* const ups[] = {"Off", "FSR 1", "FSR 3.1", "FSR 4", "MetalFX"};
     const char* name[D1_UP_KINDS];
     int kind[D1_UP_KINDS], nk = 0, at = 0;
     for (int i = 0; i < D1_UP_KINDS; i++) {
-        if ((d1_up_temporal(i) && !d1_upscale_ready()) || !d1_up_can(i)) continue;
+        if ((d1_up_temporal(i) && !d1_upscale_ready()) || !d1_up_can(i) || (i == D1_UP_FSR1 && newer)) continue;
         if (i == d1_upscale_kind()) at = nk;
         name[nk] = ups[i];
         kind[nk++] = i;
     }
     if (options("Upscaling", name, nk, &at)) { g_set.upscale = kind[at]; g_set.fsr = kind[at] != D1_UP_OFF; }
-    if (g_set.fsr && d1_scene_height() == d1_render_height()) label("Now only for a window larger than the picture. A smaller render size is upscaled as well.", COL_DIM);
+    if (g_set.fsr && d1_scene_height() == d1_render_height()) label("Upscales when the render size is smaller than the interface and output size.", COL_DIM);
     if (g_set.fsr) slider("Sharpening (0 = sharpest)", &g_set.fsr_sharp, 0.0f, 2.0f, "%.2f");
     int fs = g_fullscreen;
     if (checkbox(with_key("Fullscreen", D1_KEY_FULLSCREEN), &fs)) { g_set.fullscreen = fs; g_fs_request = 1; }

@@ -257,7 +257,8 @@ int main(void) {
     g_set.display = 0;
 
     // the upscaler is saved by its name; one that isn't known leaves the choice as it was
-    assert(g_set.upscale == D1_UP_FSR1 && d1_up_kind("FSR4") == D1_UP_FSR4 && d1_up_kind("fsr2") == -1 && d1_up_kind(NULL) == -1);
+    const int best = D1_UP_FSR4;
+    assert(g_set.upscale == best && d1_up_kind("FSR4") == D1_UP_FSR4 && d1_up_kind("fsr2") == -1 && d1_up_kind(NULL) == -1);
     g_set.upscale = D1_UP_FSR3;
     d1_settings_save();
     d1_settings_load();
@@ -270,7 +271,29 @@ int main(void) {
     assert(g_set.upscale == D1_UP_FSR4);
     unsetenv("D1_UPSCALE");
     d1_settings_load();
+    // FSR 1, which every file up to 0.1.45 has, becomes the best there is; "off" stays off
     g_set.upscale = D1_UP_FSR1;
+    d1_settings_save();
+    d1_settings_load();
+    assert(g_set.upscale == best && g_set.fsr);
+    g_set.fsr = 0;
+    d1_settings_save();
+    d1_settings_load();
+    assert(!g_set.fsr);
+
+    // the display follows a larger screen, in fullscreen and with FSR 3.1 or 4, unless something else was chosen
+    static const struct { int w, h, fsr, up, full, chosen, height; } screens[] = {
+        {1920, 1080, 1, D1_UP_FSR4, 1, 0, 1080}, {2560, 1440, 1, D1_UP_FSR4, 1, 0, 1440}, {3840, 2160, 1, D1_UP_FSR3, 1, 0, 2160}, {3440, 1440, 1, D1_UP_FSR4, 1, 0, 1440},
+        {3840, 1600, 1, D1_UP_FSR4, 1, 0, 1440}, {1440, 2560, 1, D1_UP_FSR4, 1, 0, 1080}, {2560, 1440, 0, D1_UP_FSR4, 1, 0, 1080}, {2560, 1440, 1, D1_UP_OFF, 1, 0, 1080},
+        {2560, 1440, 1, D1_UP_METALFX, 1, 0, 1080}, {2560, 1440, 1, D1_UP_FSR4, 0, 0, 1080}, {2560, 1440, 1, D1_UP_FSR4, 1, 1080, 1080}, {2560, 1440, 1, D1_UP_FSR4, 1, 2160, 2160}};
+    const int full = g_set.fullscreen;
+    for (unsigned i = 0; i < sizeof screens / sizeof *screens; i++) {
+        g_set.fsr = screens[i].fsr; g_set.upscale = screens[i].up; g_set.fullscreen = screens[i].full; g_set.display = screens[i].chosen;
+        d1_settings_screen(screens[i].w, screens[i].h);
+        assert(d1_settings_display() == screens[i].height);
+    }
+    d1_settings_screen(0, 0);
+    g_set.fsr = 1; g_set.upscale = best; g_set.fullscreen = full; g_set.display = 0;
 
     d1_ui_toggle();
     g_set.fps = 120;

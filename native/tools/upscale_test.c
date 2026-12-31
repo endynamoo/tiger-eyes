@@ -15,10 +15,10 @@ int d1_scene_small(u32* w, u32* h) { *w = g_small[0]; *h = g_small[1]; return g_
 #include <sys/mman.h>
 
 D1Settings g_set;
-static int g_height = 1080, g_can = 1;
+static int g_height = 1080, g_can = 1, g_no4;
 int d1_render_height(void) { return g_height; }
 int d1_render_width(void) { return g_height * 16 / 9; }
-int d1_up_can(int kind) { return kind <= D1_UP_FSR1 || g_can; }
+int d1_up_can(int kind) { return kind <= D1_UP_FSR1 || (g_can && kind != D1_UP_METALFX && !(g_no4 && kind == D1_UP_FSR4)); }
 const char* d1_up_name(int kind) { return kind == D1_UP_FSR3 ? "fsr3" : "another"; }
 void d1_up_jitter(uint32_t n, uint32_t w, uint32_t W, float out[2]) { (void)w; (void)W; out[0] = n & 1 ? 0.25f : -0.375f; out[1] = n & 1 ? -0.125f : 0.4375f; }
 void d1_log(const char* f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); puts(""); }
@@ -177,7 +177,7 @@ static void in_the_game(void) {
     hook(0x7EE310)(r, NULL);
     assert(chip[2] == (u64)(commands + 18));
 
-    // FSR 1 and none at all: no jitter. A graphics card without FSR 4 or 3.1 gets the next best
+    // FSR 1 and none at all: no jitter. A graphics card without FSR 4 gets 3.1, one with neither FSR 1
     g_set.upscale = D1_UP_FSR1;
     hook(0x814B52)(r, NULL);
     assert(!memcmp(W + 0x40, world, 64));
@@ -185,7 +185,10 @@ static void in_the_game(void) {
     assert(d1_upscale_kind() == D1_UP_FSR1);
     g_can = 1;
     assert(d1_upscale_kind() == D1_UP_FSR4);
-    g_set.upscale = D1_UP_FSR1; g_set.fsr = 0;
+    g_no4 = 1;
+    assert(d1_upscale_kind() == D1_UP_FSR3);
+    g_no4 = 0;
+    g_set.fsr = 0;
     assert(d1_upscale_kind() == D1_UP_OFF);
 }
 

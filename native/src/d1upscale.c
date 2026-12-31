@@ -66,9 +66,11 @@ static void shift(float m[16], const float px[2], u32 w, u32 h) {
 }
 
 int d1_upscale_kind(void) {
-    int k = g_set.upscale > D1_UP_FSR1 ? g_set.upscale : g_set.fsr ? g_set.upscale : D1_UP_OFF;
-    if (k == D1_UP_FSR4 && !d1_up_can(k)) k = D1_UP_FSR3;
-    return d1_up_can(k) ? k : D1_UP_FSR1;
+    // what was chosen, or the next that runs on this card
+    static const int next[D1_UP_KINDS] = {[D1_UP_FSR4] = D1_UP_FSR3, [D1_UP_FSR3] = D1_UP_METALFX, [D1_UP_METALFX] = D1_UP_FSR1, [D1_UP_FSR1] = D1_UP_FSR1};
+    int k = g_set.fsr ? g_set.upscale : D1_UP_OFF;
+    while (k > D1_UP_FSR1 && !d1_up_can(k)) k = next[k];
+    return k;
 }
 static int jittered(void) { return g_hooked && d1_up_temporal(d1_upscale_kind()); }
 static __thread struct { float world[16], held[16]; int on, second[2]; } tl_was;  // the projections as the game made them

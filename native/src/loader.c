@@ -898,8 +898,15 @@ static int res_all(u32 w, u32 h, u32 pool_mb, u32 arena_mb, int dry) {
     ok &= res_put(0xB45A3, 2900ull << 20, (u64)arena_mb << 20, 4, dry);  // GPU memory arena
     return ok;
 }
+#ifdef _WIN32
+int d1_up_present(void);  // upscale.c: AMD's files are there
+#endif
 static void apply_resolution(void) {
     int fixed;
+#ifdef _WIN32
+    int sw, sh;
+    if (d1w_screen(&sw, &sh) && d1_up_present()) d1_settings_screen(sw, sh);
+#endif
     u32 h = (u32)d1_settings_display(), w = h * 16 / 9;
     d1_settings_resolution(&fixed);
     if (h == 1080) return;  // (a scene smaller than the display: d1scene.c)
