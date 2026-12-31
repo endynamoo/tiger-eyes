@@ -1851,6 +1851,50 @@ static void didx_add(int k) {
         if (e->n < DIDX_N) e->n++;
     }
 }
+// The same index without anything to clear or to search in full: a node for each granule a dump touches, in a ring of nodes,
+// and each bucket's nodes as a chain, the newest first. A chain ends at the first dump that has left g_dumps: all behind it
+// are older. D1_DUMP_CHAINS=0: the index above, to compare.
+#define DNODES (1u << 14)  // about four times what NDUMPS dumps of a few hundred bytes take
+#define DCHAIN_BITS 13
+static struct { u64 gen, next; u32 g; } g_dnode[DNODES];  // next: the number of the node before it in the chain, 0: none
+static u64 g_dchain[1 << DCHAIN_BITS], g_dnodes;          // nodes are numbered from 1
+static u64 g_dnode_lost;                                  // the newest dump whose node another one took while it was still in g_dumps
+static int g_dump_chains = -1;
+static int dump_chains(void) {
+    if (g_dump_chains < 0) { const char* e = getenv("D1_DUMP_CHAINS"); g_dump_chains = !e || strcmp(e, "0"); }
+    return g_dump_chains;
+}
+// Dump number gen (from 1) is in g_dumps[(gen - 1) % NDUMPS] until NDUMPS more have been noted.
+static inline int dump_kept(u64 gen) { return gen && gen + NDUMPS > g_dump_gen; }
+static inline u64* dchain(u64 g) { return &g_dchain[(g * 0x9E3779B97F4A7C15ull) >> (64 - DCHAIN_BITS)]; }
+static void dchain_add(int k) {
+    for (u64 g = g_dumps[k].a >> 8; g <= (g_dumps[k].b - 1) >> 8; g++) {
+        u64 n = ++g_dnodes, *first = dchain(g);
+        typeof(g_dnode[0])* e = &g_dnode[n & (DNODES - 1)];
+        if (dump_kept(e->gen)) g_dnode_lost = e->gen;
+        *e = (typeof(g_dnode[0])){g_dumps[k].gen, *first, (u32)g};
+        *first = n;
+    }
+}
+static int dump_walk(u64 a) {
+    P.didx_walks++;
+    for (int j = 1; j <= g_ndumps; j++) {
+        int k = (g_dump_head - j + NDUMPS) % NDUMPS;
+        if (a >= g_dumps[k].a && a < g_dumps[k].b) return k;
+    }
+    return -1;
+}
+static int dchain_find(u64 a) {
+    for (u64 n = *dchain(a >> 8); n;) {
+        if (n + DNODES <= g_dnodes) return dump_kept(g_dnode_lost) ? dump_walk(a) : -1;  // another node has its place now
+        const typeof(g_dnode[0])* e = &g_dnode[n & (DNODES - 1)];
+        if (!dump_kept(e->gen)) return -1;
+        int k = (int)((e->gen - 1) % NDUMPS);
+        if (e->g == (u32)(a >> 8) && a >= g_dumps[k].a && a < g_dumps[k].b) { P.didx_hits++; return k; }
+        n = e->next;
+    }
+    return -1;
+}
 static void dump_note(u64 a, u64 len) {
     if (!len) return;
     int k = g_dump_head;
@@ -1859,6 +1903,7 @@ static void dump_note(u64 a, u64 len) {
     if (g_ndumps < NDUMPS) g_ndumps++;
     if (a < g_dlo) g_dlo = a;
     if (a + len > g_dhi) g_dhi = a + len;
+    if (dump_chains()) { dchain_add(k); return; }
     if (++g_dump_ins >= 4 * NDUMPS) {  // drop the bits (and index entries) of entries since overwritten
         g_dump_ins = 0;
         memset(g_dbloom, 0, sizeof g_dbloom);
@@ -1876,6 +1921,7 @@ static void dump_note(u64 a, u64 len) {
 // the newest dump holding a, or -1
 static int dump_find(u64 a) {
     if (a < g_dlo || a >= g_dhi) return -1;
+    if (dump_chains()) return dchain_find(a);
     { u32 x = gran_bit(a >> 8); if (!((g_dbloom[x >> 6] >> (x & 63)) & 1)) return -1; }
     u64 g = a >> 8;
     typeof(g_didx[0])* e = &g_didx[didx_bucket(g)];
@@ -1887,13 +1933,7 @@ static int dump_find(u64 a) {
         }
         walk = e->over;
     } else walk = e->evicted;
-    if (!walk) return -1;
-    P.didx_walks++;
-    for (int j = 1; j <= g_ndumps; j++) {
-        int k = (g_dump_head - j + NDUMPS) % NDUMPS;
-        if (a >= g_dumps[k].a && a < g_dumps[k].b) return k;
-    }
-    return -1;
+    return walk ? dump_walk(a) : -1;
 }
 // the newest dump holding a: its generation (0 if none) and end
 static u64 in_dump(u64 a, u64* end) {
