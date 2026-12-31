@@ -4441,9 +4441,10 @@ impl ScriptBridge {
                 }
                 if let (Some(index), Some(hash)) = (u(0xB8), u(0xBC)) {
                     let region = index & 0x3FF;
+                    // Slice set 0 has no name in it either: `current_set` tells it from the unset record.
+                    let here = crate::shared_scripts::current_set(struct_image).flatten();
                     if let Some(run) = self.run.as_mut() {
-                        let unset = hash == 0 || (hash == 0x811C_9DC5 && region == 0);
-                        if !unset && matches!(run.arrival, Some(Arrival::Moving { region: r, .. } | Arrival::Cushion { region: r, .. }) if r == region) {
+                        if matches!(run.arrival, Some(Arrival::Moving { region: r, .. } | Arrival::Cushion { region: r, .. }) if here == Some(r)) {
                             run.arrival_in.insert(self.reporter);
                         }
                     }
@@ -11267,6 +11268,64 @@ pub(crate) mod tests {
             assert!(b.holding_for_arrival());
             run_for(&mut b, &mut t, seconds - 1.5, &mut Vec::new());
             assert_eq!(b.holding_for_arrival(), !reported);
+        }
+    }
+
+    /// The subclass missions (#2082): content puts the film's phase in slice set 1 and the last fight back in 0. The way
+    /// back ends two seconds after the player answered there, as every other move does; the unset record, which looks
+    /// like slice set 0, is no arrival and leaves the cushion as it is.
+    #[test]
+    fn the_way_back_to_slice_set_0_after_a_film_ends_with_the_players_answer() {
+        let in_0 = |target: u32, token: u8| {
+            let mut b = vec![0u8; 0x220];
+            for (at, v) in [(0xB8, 0), (0xBC, 0x811C_9DC5u32), (0x158, target), (0x15C, 0x811C_9DC5)] {
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b[0x1F8] = token;
+            ClientMessage::ClientAuthoritativeDataUpdate { struct_image: b }
+        };
+        for (activity, film, fight) in [
+            (247u16, "phase_longshot_cinematic", "phase_longshot_kill"),
+            (248, "phase_solarforge_cinematic", "phase_solarforge_kill"),
+            (249, "attune_arc_cinematic_02a_phase", "unleash_arc_03_phase"),
+        ] {
+            for (report, seconds) in [(in_0(u32::MAX, 3), 2.5), (in_0(0, 0), 19.0)] {
+                let (a, _) = profile_activity(activity);
+                let slice = a.bubble_slices.iter().find(|(_, s)| **s == 0).map(|(h, _)| *h).expect("the region of slice set 0");
+                let at = |index: u32, name: &str| SidecarMsg::Phase {
+                    index,
+                    name: Some(name.into()),
+                    name_hash: Some(crate::incident_catalog::fnv1(name).into()),
+                    slice_hash: Some(slice.into()),
+                    region: None,
+                };
+                let shared = Arc::new(Mutex::new(Shared::default()));
+                let mut b = bridge_of(&shared, false, false, a);
+                Arc::get_mut(&mut b.config).unwrap().arrival_cushion = Duration::from_secs(20);
+                b.set_served_start(Some(0));
+                let mut t = Instant::now();
+                b.on_client_message(&join(3), 165, HOST, t);
+                b.set_reporter(Some([3; 8]));
+                run_for(&mut b, &mut t, 3.0, &mut Vec::new());
+                b.apply(at(1, film), t);
+                assert_eq!(b.take_region_request(), Some(1), "{activity}: the film's own set");
+                b.on_client_message(&slice_unnamed(1), 165, HOST, t);
+                run_for(&mut b, &mut t, 0.5, &mut Vec::new());
+                b.client_sensed_by(Some([3; 8]), t);
+                b.teleport_finished(1, t);
+                run_for(&mut b, &mut t, 2.5, &mut Vec::new());
+                assert!(!b.holding_for_arrival(), "{activity}: the film plays");
+
+                b.apply(at(2, fight), t);
+                assert_eq!(b.take_region_request(), Some(0), "{activity}: back for the last fight");
+                b.on_client_message(&report, 165, HOST, t);
+                b.teleport_finished(0, t);
+                run_for(&mut b, &mut t, 0.5, &mut Vec::new());
+                b.client_sensed_by(Some([3; 8]), t);
+                assert!(b.holding_for_arrival());
+                run_for(&mut b, &mut t, seconds, &mut Vec::new());
+                assert_eq!(b.holding_for_arrival(), seconds > 3.0, "{activity}: {seconds} s after the answer");
+            }
         }
     }
 
