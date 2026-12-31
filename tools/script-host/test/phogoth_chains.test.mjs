@@ -44,7 +44,8 @@ describe("The Summoning Pits: Phogoth's chains (replay, assist off)", { skip }, 
     health(1);
     wait(5);
     assert.deepEqual(orders.map(([, held]) => held), [true], "he starts in his chains");
-    return { free: () => orders.at(-1)[1] === false, health, orders, tell, wait };
+    const wipe = () => take(session.handle({ type: "hard_wipe" }));
+    return { free: () => orders.at(-1)[1] === false, health, orders, tell, wait, wipe };
   };
 
   it("they let go when a player comes close", async () => {
@@ -62,6 +63,23 @@ describe("The Summoning Pits: Phogoth's chains (replay, assist off)", { skip }, 
     s.health(0.88);
     s.wait(4);
     assert.ok(s.free(), "hurt");
+  });
+
+  it("after a wipe he is in his chains again, and his old wounds don't count", async () => {
+    const s = await open();
+    s.health(0.4);
+    s.wait(4);
+    assert.ok(s.free(), "hurt");
+    s.wipe();
+    s.wait(8);
+    s.tell("squad_alive", "sq_bossbattle_boss01", { count: 1 });
+    s.wait(12);
+    assert.ok(!s.free(), "the next try begins with him in his chains");
+    s.health(1);
+    s.wait(4);
+    s.health(0.88);
+    s.wait(4);
+    assert.ok(s.free(), "hurt again");
   });
 
   it("left alone, they let go after a while", async () => {
