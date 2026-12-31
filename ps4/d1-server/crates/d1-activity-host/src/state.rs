@@ -1712,15 +1712,18 @@ impl ActivityInstance {
         self.keep_gold_chest(types);
     }
 
-    /// A gold chest this player opened is gone for their character from now on.
+    /// A gold chest this player opened gives its own reward, and is gone for their character from now on.
     fn keep_gold_chest(&self, types: &[u32]) {
-        use crate::rewards::ActivityRewards;
         let (Some(sub), Some(id)) = (crate::gather::gold_chest_sub(types), self.joined_identity().map(<[u8]>::to_vec)) else { return };
         let who = crate::rewards::CharacterRef { identity: id };
+        let planet = crate::open_world::Destination::from_world_name(&self.activity_name);
+        let tell = |r: &mut dyn crate::rewards::ActivityRewards| {
+            planet.map_or(Ok(()), |planet| r.gold_chest(&who, planet, sub)).and_then(|()| r.discovered(&who, sub))
+        };
         let sent = if let Some(cfg) = &self.script_config {
-            cfg.rewards.lock().map(|mut r| r.discovered(&who, sub)).map_err(drop)
+            cfg.rewards.lock().map(|mut r| tell(&mut *r)).map_err(drop)
         } else if let Some(forwarder) = &self.step_forwarder {
-            forwarder.lock().map(|mut r| r.discovered(&who, sub)).map_err(drop)
+            forwarder.lock().map(|mut r| tell(&mut *r)).map_err(drop)
         } else {
             return;
         };
@@ -5351,12 +5354,13 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(5);
         let text = loop {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if text.matches('\n').count() == 3 { break text; }
+            if text.matches('\n').count() == 4 { break text; }
             assert!(Instant::now() < until, "{text:?}");
             std::thread::sleep(Duration::from_millis(5));
         };
         std::fs::remove_file(path).unwrap();
-        let [chest, gone, node] = text.trim().lines().collect::<Vec<_>>()[..] else { panic!("{text}") };
+        let [chest, gold, gone, node] = text.trim().lines().collect::<Vec<_>>()[..] else { panic!("{text}") };
+        assert!(gold.ends_with(" source=gold-chest chest=gold:earth:276"), "{gold}");
         assert!(gone.ends_with(" discovered 276"), "{gone}");
         assert!(chest.contains(" 0x00000000 completed stacks=3159615086:") && chest.contains(",2882093969:"), "{chest}");
         assert!(node.ends_with(" stacks=2882093969:1 source=gathered"), "{node}");

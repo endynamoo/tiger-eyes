@@ -21,6 +21,7 @@
 pub mod currencies;
 pub mod enemy_drops;
 pub mod engrams;
+pub mod gold_chest;
 pub mod grimoire;
 pub mod item_instance;
 pub mod light;

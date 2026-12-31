@@ -584,6 +584,10 @@ impl crate::rewards::ActivityRewards for GrantForwarder {
         self.send(hoard_line(&target_of(character), world)?)
     }
 
+    fn gold_chest(&mut self, character: &crate::rewards::CharacterRef, planet: crate::open_world::Destination, sub: u16) -> Result<(), String> {
+        gold_chest_line(&target_of(character), planet, sub)?.map_or(Ok(()), |line| self.send(line))
+    }
+
     fn prison_round(&mut self, character: &crate::rewards::CharacterRef, round: u32) -> Result<(), String> {
         self.send(prison_round_line(&target_of(character), round)?)
     }
@@ -615,6 +619,20 @@ pub fn prison_chest_line(target: &GrantTarget, activity: u32) -> Result<String, 
 /// The control line for a Strike Hoard: `grant CHARACTER 0x00000000 completed source=strike-hoard chest=hoard:WORLD`.
 pub fn hoard_line(target: &GrantTarget, world: &str) -> Result<String, String> {
     Ok(format!("grant {} 0x00000000 completed source=strike-hoard chest=hoard:{world}", target_word(target)?))
+}
+
+/// The control line for a gold chest: `grant CHARACTER 0x00000000 completed source=gold-chest chest=gold:PLANET:SUB`. None for a
+/// planet without any.
+pub fn gold_chest_line(target: &GrantTarget, planet: crate::open_world::Destination, sub: u16) -> Result<Option<String>, String> {
+    use crate::open_world::Destination;
+    let planet = match planet {
+        Destination::Earth => "earth",
+        Destination::Moon => "moon",
+        Destination::Venus => "venus",
+        Destination::Mars => "mars",
+        Destination::Dreadnaught | Destination::Plaguelands => return Ok(None),
+    };
+    Ok(Some(format!("grant {} 0x00000000 completed source=gold-chest chest=gold:{planet}:{sub}", target_word(target)?)))
 }
 
 /// The control line for a public event: `grant CHARACTER 0x00000000 completed source=public-event event=TIER:MATERIAL`. What a
@@ -669,6 +687,9 @@ mod tests {
         assert_eq!(event_line(&who, Bronze, None).unwrap(), "grant 0xd100000000000101 0x00000000 completed source=public-event event=bronze");
         assert_eq!(prison_chest_line(&who, 0x8aa7_cde7).unwrap(), "grant 0xd100000000000101 0x8aa7cde7 completed source=prison-chest chest=prison");
         assert_eq!(hoard_line(&who, "strike_overlord").unwrap(), "grant 0xd100000000000101 0x00000000 completed source=strike-hoard chest=hoard:strike_overlord");
+        let gold = gold_chest_line(&who, crate::open_world::Destination::Earth, 276).unwrap().unwrap();
+        assert_eq!(gold, "grant 0xd100000000000101 0x00000000 completed source=gold-chest chest=gold:earth:276");
+        assert_eq!(gold_chest_line(&who, crate::open_world::Destination::Dreadnaught, 276).unwrap(), None);
     }
 
     #[test]
