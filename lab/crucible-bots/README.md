@@ -208,6 +208,10 @@ else asks it. The addresses are the same in both clients.
 brain run that ended with an error is written down with its last lines. A brain run that a closed game left behind is told to end before the next one begins (and ended
 after twelve seconds), and none of its helper programs opens a window over the game.
 
+**Rounds** (Elimination, Crimson Doubles; `bodylab/rounds.py`). Nobody comes back by themselves there, so the bots don't either: who falls lies there, a teammate sets
+out from however far to get it up, and when the next round begins everybody without a body gets one, 1.5 s apart. When rounds begin and end is read in the log of the
+match's host on this PC; with a host somewhere else nothing is known of them, and the bots come back within a round.
+
 ### In a strike (PvE)
 
 `brainsrun.py SECONDS pveonly follow map=WORLD route=RUN[:T0:T1][+RUN2...]` puts the bots on one team with you

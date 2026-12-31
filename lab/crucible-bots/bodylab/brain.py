@@ -19,6 +19,7 @@ import json, math, os, random, re, struct, time
 import actions
 import gamelog
 import guest
+import rounds
 import uses
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -3124,7 +3125,7 @@ FLOOR_AGO_S, FLOOR_DROP_M = 8.0, 3.0
 # broken off after 0.05 to 0.95 s (Elimination, 30 Dec 2026). So whoever has the prompt keeps at it for so long, and then looks to themselves for a moment.
 HANDS_S, HANDS_REST_S = 3.5, 1.5
 REVIVE_LIGHT_M = 25.0         # m it comes from when you can respawn by yourself
-ROUNDS = os.environ.get('CB_MODE', '') in ('elimination', 'trials', 'crimson_doubles')          # (there you can't, until the round is over)
+ROUNDS = os.environ.get('CB_MODE', '') in rounds.MODES          # (there you can't, until the round is over)
 DOWN_AFTER_S = 0.6            # s without a body before you count as down
 YOU_AT = {'last': None, 'floor': None, 'floor_t': -99.0, 'look_t': -99.0}
 SAY = print
@@ -5456,6 +5457,28 @@ def register_down(i, now, last_pose, poses, bots, say):
         say(f'brains: bot {i} is down; bot {min(mates_)[1]} goes to revive it ({min(mates_)[0]:.1f} m)')
 
 
+def lies_there(i, now, last_pose, poses, bots, say):
+    """In a round (rounds.py) whoever falls waits for a teammate until it is over. Sees to it that one is on the way, from however far: the nearest who has nobody
+    to see to yet. True until somebody has got it up."""
+    d = BOT_DOWN.get(i)
+    if d is None:
+        at = last_pose.get(i)
+        if at is None:
+            return True
+        d = BOT_DOWN[i] = {'pos': tuple(at[:3]), 'since': now, 'reviver': None, 'held': 0.0}
+        BOT_REVIVES['downs'] += 1
+    if d.get('done'):
+        return False
+    if d.get('reviver') is None or poses.get(d['reviver']) is None:
+        busy = {x.get('reviver') for x in BOT_DOWN.values()} | {YOU_DOWN.get('reviver')}
+        free = [(math.dist(poses[j][:2], d['pos'][:2]), j) for j in bots if j != i and j not in busy and poses.get(j) is not None and team_of(j) == team_of(i)]
+        d['reviver'], d['held'] = min(free)[1] if free else None, 0.0
+        if free:
+            BOT_REVIVES['assigned'] += 1
+            say(f'brains: bot {i} lies there until the round is over; bot {min(free)[1]} goes to revive it ({min(free)[0]:.1f} m)')
+    return True
+
+
 RAY_SPAWN = os.environ.get('CB_RAY_SPAWN', '1') == '1'
 RAY_NAV = os.environ.get('CB_RAY_NAV', '1') == '1'     # 16 Dec 09:20: rays ahead of each bot; on by default since the 09:36 A/B (stuck events 251 vs 386)
 RAYQ = {'t0': None, 'bots': [], 'at': 0.0}
@@ -5765,8 +5788,8 @@ def dead_flag(game, i):
 
 
 # 06:45 (13 Dec) the bots as Crucible match members (server-patch apply.py 7: control-file lines the activity host
-# reads). 56578 incident indices: kill 1825, player_died 2079 (incidents-56578.tsv; what the consoles report).
-INC_KILL, INC_PLAYER_DIED = 1825, 2079
+# reads). 56578 incident indices: kill 1825, player_died 2079, player_resurrected 3615 (incidents-56578.tsv; what the consoles report).
+INC_KILL, INC_PLAYER_DIED, INC_PLAYER_RESURRECTED = 1825, 2079, 3615
 BOT_ID = 0xCB0B000000000000  # 56578 eboot address, unverified
 JOINED_EARLY = [False]
 
@@ -6309,6 +6332,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             say(f'brains: the crash catcher did not start: {e_!r}')
     log, t0, last_shot, k = [], time.time(), time.time(), 0
     dead_since, respawns = {}, {}
+    fell_at = {}                    # bot -> when it lost its body (dead_since begins again with each try to build one)
+    rnds = rounds.Rounds(os.environ.get('CB_MODE', '') if not PVE_ONLY else '')
     no_spot = {}                    # bot -> when there was no place for it: the others go first then
     gap = rebuild_gap(len(brains))
     last_pose = {}
@@ -6680,6 +6705,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     poses[j] = None
             POSES.clear(); POSES.update(poses)
             last_pose.update({j_: p_ for j_, p_ in poses.items() if p_ is not None})
+            if rnds.look(now):                   # a round begins: whatever was is over, and that all bodies went at once was no end of the world
+                BOT_DOWN.clear()
+                _teardown[0] = 0.0
+                say('brains: a round begins: everybody stands')
             # 13:50: who has a super out (its charge fell from full to under half and stayed there 1 s): bots run from it
             # 15 Dec 23:58: off with SUPER_BYTE - +0x5C90 is not the super charge (it drops to 0 when the GHOST comes
             # out, usersuper.py), so 'super out -> run from it' made bots flee from Ghosts for 11 s
@@ -6865,7 +6894,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     # 06:45 (13 Dec): report it to the Crucible match host as the consoles would (apply.py 7): the
                     # victim bot its player_died, the bot that hit it last its kill. Your own kills and deaths your
                     # console reports itself; the host pairs the two sides.
-                    if now >= _teardown[0] and now - spread_drop.get(j, -99.0) > 15.0:
+                    if now >= _teardown[0] and now - spread_drop.get(j, -99.0) > 15.0 and rnds.on is not False:     # (between two rounds the world is built again)
                         hit_ = [(b_.fired_at.get(j, 0), b_.i) for b_ in brains if team_of(b_.i) != team_of(j)
                                 and now - b_.fired_at.get(j, 0) < 2.0]
                         if j != 0:
@@ -7386,6 +7415,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         say(f'brains: bot {b.i} has a body again after {now - dead_since[b.i]:.1f} s')
                     if b.i in BOT_DOWN and not BOT_DOWN[b.i].get('done'):
                         BOT_DOWN.pop(b.i, None); BOT_REVIVES['returned'] += 1     # 16 Dec (B7): back without a revive: drop the job
+                    if fell_at.pop(b.i, None) is not None:
+                        spread_drop.pop(b.i, None)
                     dead_since.pop(b.i, None)
                     # 16 Dec 00:25 (Anomaly stuck hotspots at z -12 around (-15, 50): the danger pit of your B16 notes):
                     # a bot that fell into a trap cell (no way back out) for TRAP_DROP_S outside a fight is sent through
@@ -7436,15 +7467,19 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             pass
                         say(f'brains: {len(_drops)} bodies gone within 1 s: world teardown? actions off, no rebuilds for 20 s')
                 dead_since.setdefault(b.i, now)
-                if now < _teardown[0]:
+                due_ = rnds.fate(now, fell_at.setdefault(b.i, now), spread_drop.get(b.i))
+                if due_ == rounds.WAITS or now < _teardown[0]:
+                    continue
+                if due_ == rounds.LIES and lies_there(b.i, now, last_pose, poses, bots, say):
                     continue
                 # 14:11: rebuilding a local bot crashed the game (0x65B7F2), twice right after another rebuild;
                 # 14:22: the game never revives local bots itself. So: one rebuild at a time, 10 s apart, with
                 # the bot's own identity back for the rebuild; it gets yours again 3 s later.
-                if now - last_rebuild[0] < gap:
+                if now - last_rebuild[0] < (rounds.GAP_S if due_ == rounds.STANDS else gap):
                     continue
                 if next_back({i_: max(t_, no_spot.get(i_, 0.0)) for i_, t_ in dead_since.items() if i_ == b.i or
-                              now - t_ > 6 and respawns.get(i_, 0) < MAX_RESPAWNS and i_ not in BOT_DOWN}) != b.i:
+                              now - t_ > 6 and respawns.get(i_, 0) < MAX_RESPAWNS and i_ not in BOT_DOWN and
+                              rnds.fate(now, fell_at.get(i_, now), spread_drop.get(i_)) != rounds.LIES}) != b.i:
                     continue                       # somebody has waited longer
                 dn_ = BOT_DOWN.get(b.i)
                 if dn_ and dn_.get('reviver') is not None and poses.get(dn_['reviver']) is None:
@@ -7548,6 +7583,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         phantom.spawn_body(game, b.i, say, offset=off, at=spot)
                         respawns[b.i] = respawns.get(b.i, 0) + 1
                         learner.start(b, time.time())
+                        if due_ == rounds.LIES:              # got up: the host counts who still stands
+                            match_report(b.i, [INC_PLAYER_RESURRECTED], say)
                         say(f'brains: bot {b.i} respawned (#{respawns[b.i]}) ' +
                             (f'at spawn spot {spot} (team {team_of(b.i)})' if spot else f'at {off} from player 0'))
 
