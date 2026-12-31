@@ -9816,7 +9816,24 @@ fn take_commands(path: &Path) -> Option<String> {
     std::fs::rename(path, &taken).ok()?;
     // An append that opened the file just before the rename finishes into `.taken`.
     std::thread::sleep(std::time::Duration::from_millis(50));
-    std::fs::read_to_string(&taken).ok()
+    read_taken(&taken)
+}
+
+/// The commands taken are nowhere else, and the next ones replace them: a file another program holds for a moment is read again,
+/// up to a minute.
+fn read_taken(taken: &Path) -> Option<String> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(taken) {
+            Ok(bytes) => return Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e) if tries == 240 => {
+                tracing::error!("      ⛔ player store: {} not read ({e}): its commands are NOT run", taken.display());
+                return None;
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+        tries += 1;
+    }
 }
 
 /// Poll the control file once a second: each line is a [`Command`]; the file is renamed `.taken`.
@@ -12370,6 +12387,21 @@ mod tests {
         assert!(!path.exists(), "the next writer starts a new file");
         std::fs::write(&path, "xp 1\n").unwrap();
         assert_eq!(take_commands(&path).as_deref(), Some("xp 1\n"), "a second batch replaces the old .taken");
+    }
+
+    #[test]
+    fn commands_taken_are_read_again_when_the_file_is_held() {
+        let d = tempdir("take-held");
+        let (taken, ready) = (d.0.join("store-control.taken"), d.0.join("ready"));
+        std::fs::write(&ready, b"xp 1\nmedal \xff\nxp 2\n").unwrap();
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::fs::rename(&ready, &taken).unwrap();
+            });
+            let text = read_taken(&taken).unwrap();
+            assert_eq!(text.lines().filter(|l| l.starts_with("xp ")).count(), 2, "one garbled line costs the others nothing");
+        });
     }
 
     #[test]
