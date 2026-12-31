@@ -12,19 +12,17 @@
 # hintgraveyard, hintbreach, combatbreach and hinthighway, the order is ours, read from the names
 # and the mission's story order, and is not the export's row order (the export lists
 # hintgraveyard, combatbreach, hinthangar, hinthighway, hintbreach), and the bundles of four
-# regions (hangar, graveyard, breach and highway) are served in slice sets of those names; the
-# export lists the highway's two objectives as storm_ketch and gotorail, so their order, gotorail
-# first, is read from their names and is ours); the way to confirm it is a lab run. Every start
-# slice, objective order and squad assignment here is ours or inferred.. It is not Bungie's script
-# (see the README beside the scripts). The bundle lists the phases in no order. There is no end
-# phase row: the last phase completes the activity. The mission's dialogue and music sequences and
-# checkpoints are not written.
+# regions (hangar, graveyard, breach and highway) are served in slice sets of those names); the
+# way to confirm it is a lab run. Every start slice, objective order and squad assignment here is
+# ours or inferred.. It is not Bungie's script (see the README beside the scripts). The bundle
+# lists the phases in no order. There is no end phase row: the last phase completes the activity.
+# The mission's dialogue and music sequences and checkpoints are not written.
 #
 #   mission_memory_mission1.esp  phase_hinthangar         the hangar (the start)
 #   mission_memory_mission2.esp  phase_hintgraveyard      the graveyard, chase the captain
 #   mission_memory_mission3.esp  phase_hintbreach         the breach, the fake boss
 #   mission_memory_mission4.esp  phase_combatbreach       the ambush and the stash
-#   mission_memory_mission5.esp  phase_hinthighway        the highway, storm the ketch (inferred last)
+#   mission_memory_mission5.esp  phase_hinthighway        the highway, storm the ketch, the rail (inferred last)
 #
 # The encounters are the mission's own bundles, one per region (the hangar's is served in slice
 # set 80, the graveyard's in 56, the breach's in 16 and the highway's in 88; no other world serves

@@ -26,7 +26,7 @@ export const spec = {
   start: ["hangar", "phase_hinthangar"],
   pad: 24,
   encountersComment: `The encounters are the mission's own bundles, one per region (the hangar's is served in slice set 80, the graveyard's in 56, the breach's in 16 and the highway's in 88; no other world serves any of them); no name was found for any, so each is a file named for its group id. Which phase and objective a squad belongs to is ours (inferred from the row names; see the README). The music bundle (0xf0e87875) and the bundles the world's other slice sets serve are not written.`,
-  rootComment: `A Khvostov Rising (world ${W}; activity 458). The root starts nothing of its own: it declares the five phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export. ${NO_CAPTURE("the phase rows are hinthangar, hintgraveyard, hintbreach, combatbreach and hinthighway, the order is ours, read from the names and the mission's story order, and is not the export's row order (the export lists hintgraveyard, combatbreach, hinthangar, hinthighway, hintbreach), and the bundles of four regions (hangar, graveyard, breach and highway) are served in slice sets of those names; the export lists the highway's two objectives as storm_ketch and gotorail, so their order, gotorail first, is read from their names and is ours")}. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. There is no end phase row: the last phase completes the activity. The mission's dialogue and music sequences and checkpoints are not written.`,
+  rootComment: `A Khvostov Rising (world ${W}; activity 458). The root starts nothing of its own: it declares the five phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export. ${NO_CAPTURE("the phase rows are hinthangar, hintgraveyard, hintbreach, combatbreach and hinthighway, the order is ours, read from the names and the mission's story order, and is not the export's row order (the export lists hintgraveyard, combatbreach, hinthangar, hinthighway, hintbreach), and the bundles of four regions (hangar, graveyard, breach and highway) are served in slice sets of those names")}. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. There is no end phase row: the last phase completes the activity. The mission's dialogue and music sequences and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the name equals the region hash: hangar is slice set 80, graveyard 56, breach 16 and highway 88). The world has 26 slice sets: the others are served by none of the phases and are not written. The first phase starts in hangar, the region of the first phase in the order we read from the names (inferred; not the export's row order); combatbreach is placed in breach (inferred: its rows are the breach's triggers, a volume named breach_treasure and a stash). The world table's start (slice set 0, a stand-in) is not changed here, see the README.`,
   sliceNote: "# slices: inferred from the row names (no capture); test targets, not constants",
   phases: [
@@ -77,7 +77,7 @@ pobj_chasecaptain.finish()`,
       name: "phase_hintbreach",
       region: "breach",
       short: "the breach, the fake boss",
-      comment: `the breach (inferred from the names). Two objectives in the order of their names (ours: go to the breach, then hint the breach), pobj_goto_breach (done when the phase's trigger pt_breach_room has fired, bound to tv_breach_room; inferred from the names; in game this wait would stall if the trigger never fires) and pobj_hintbreach (each an incoming and a completion line, no trigger of its own). The Siva scan object is raised with the second, which waits for pt_breach_blood and the use of the Siva interactable (or 180 s, ours) and then places the breach bundle's fake boss and its servitors, who stand behind bars and are not waited on (${BREACH}, slice set 16; ours); it is done 6 s (ours) after pt_breach_bosstrigger has fired. The sequences and the monitor are not written.`,
+      comment: `the breach (inferred from the names). Two objectives in the order of their names (ours: go to the breach, then hint the breach), pobj_goto_breach (done when the phase's trigger pt_breach_blood has fired, which lies at the Siva cloud by the way in, or pt_breach_room, if somebody ran past it; inferred; in game this wait would stall if neither trigger ever fires) and pobj_hintbreach (each an incoming and a completion line, no trigger of its own). The cloud comes first: the content's clouds are numbered along the captain's trail, 1 at the way in and the prompt, 9 to 11 around the room (pt_breach_room), 14 at the bars (pt_breach_bosstrigger), and a published transcript of the original (destinypedia) has the scan, the trail, the room and the captain in this order. The Siva scan object is raised with the second objective, which waits for the use of the Siva interactable (or 180 s, ours) and then places the breach bundle's fake boss and its servitors, who stand behind bars and are not waited on (${BREACH}, slice set 16; ours); it is done 6 s (ours) after pt_breach_bosstrigger has fired. The sequences and the monitor are not written.`,
       objectives: ["pobj_goto_breach", "pobj_hintbreach"],
       decls: [["object", "o_siva_scan"], ["object", "o_siva_interactable"]],
       instances: [["interactable", "_use_siva"]],
@@ -85,11 +85,11 @@ pobj_chasecaptain.finish()`,
       trigs: ["pt_breach_room", "pt_breach_blood", "pt_breach_bosstrigger"],
       encs: [BREACH],
       body: `pobj_goto_breach.announce()
-sleep_until(pt_breach_room.is_triggered())
+pt_breach_room.reset()
+sleep_until(pt_breach_blood.is_triggered() or pt_breach_room.is_triggered())
 pobj_goto_breach.finish()
 pobj_hintbreach.announce()
 o_siva_scan.create()
-sleep_until(pt_breach_blood.is_triggered())
 ${use("o_siva_interactable", "_use_siva")}
 ${BREACH}.begin_fake()
 sleep_until(pt_breach_bosstrigger.is_triggered())
@@ -117,25 +117,29 @@ pobj_stashbreach.finish()`,
     {
       name: "phase_hinthighway",
       region: "highway",
-      short: "the highway, storm the ketch (inferred last)",
+      short: "the highway, storm the ketch, the rail (inferred last)",
       outro: true,
-      comment: `the highway and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). Two objectives, pobj_gotorail and then pobj_storm_ketch (ours: the export lists them the other way round, the names say go to the rail and then storm the ketch; each an incoming and a completion line, no trigger of its own). The highway bundle (${HWY}, slice set 88) places the way to the rail in groups, each once the one before is dead (ours); the rail's lean object is raised and the first objective is done when the phase's trigger pt_rail has fired (inferred; in game this wait would stall if the trigger never fires) and the squads are dead. The second waits for the bundle's pt_dropship and places the reinforcements, then waits for pt_gangplank and places the jumpers, the originals and the ketch's squads. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The sequences and the monitor are not written.`,
-      objectives: ["pobj_gotorail", "pobj_storm_ketch"],
+      comment: `the highway and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). Two objectives, pobj_storm_ketch and then pobj_gotorail, in the export's order (each an incoming and a completion line, no trigger of its own); a published transcript of the original (destinypedia) ends the same way: the fight aboard the Ketch, then the view over the ruins from its bow, where nav_rail lies. The highway bundle (${HWY}, slice set 88) places the way to the ship in groups, each once the one before is dead (ours); then it waits for its pt_dropship and places the reinforcements, then for pt_gangplank and places the jumpers, the originals and the ketch's squads. Then the rail's lean prompt is offered, and the second objective is done once a player has used it or stands there (the phase's trigger pt_rail; inferred; in game this wait would stall if neither is ever reported). The activity is completed after it: the phase waits a short time and completes the activity (ours; no end phase row is in the export). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The sequences and the monitor are not written.`,
+      objectives: ["pobj_storm_ketch", "pobj_gotorail"],
       decls: [["object", "o_rail_lean_interactable"]],
+      instances: [["interactable", "_use_rail"]],
+      userImport: ["_use_rail.import_only_bind(o_rail_lean_interactable)"],
       trigs: ["pt_rail"],
       encs: [HWY],
-      body: `pobj_gotorail.announce()
-o_rail_lean_interactable.create()
+      body: `pobj_storm_ketch.announce()
 ${HWY}.begin_approach()
-sleep_until(pt_rail.is_triggered())
 sleep_until(${HWY}.approach_cleared())
-pobj_gotorail.finish()
-pobj_storm_ketch.announce()
 ${HWY}.begin_reinforcements()
 sleep_until(${HWY}.reinforcements_cleared())
 ${HWY}.begin_ketch()
 sleep_until(${HWY}.ketch_cleared())
 pobj_storm_ketch.finish()
+pobj_gotorail.announce()
+o_rail_lean_interactable.create()
+_use_rail.enable_all_players()
+sleep_until(_use_rail.is_active() or pt_rail.is_triggered())
+o_rail_lean_interactable.set_device_position(1)
+pobj_gotorail.finish()
 sleep(3)  # open value: ours
 set_activity_complete()`,
     },
