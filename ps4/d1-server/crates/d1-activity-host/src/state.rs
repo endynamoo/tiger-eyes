@@ -7012,7 +7012,10 @@ mod tests {
             assert_eq!(all(at(0)), [(true, Some(0)); 2]);
             assert_eq!(all(at(19)), [(false, Some(0)); 2], "the cushion while the client loads");
             assert_eq!(all(at(20)), [(true, Some(1)); 2]);
-            assert_eq!(all(at(21)), [(true, Some(2)); 2], "the scene plays");
+            assert_eq!(all(at(45)), [(false, Some(1)); 2], "a game that still loads would leave the player out of the film (#965)");
+            party.iter_mut().for_each(|i| i.on_sense_payload(at(46)));
+            let mut all = |now: Instant| party.iter_mut().map(|i| (i.advance_mission(now), i.mission_step)).collect::<Vec<_>>();
+            assert_eq!(all(at(46)), [(true, Some(2)); 2], "the scene plays");
             assert_eq!(all(at(150)), [(false, Some(2)); 2], "until the client says it is over");
             party[0].incidents.push((891, at(151)));
             let mut all = |now: Instant| party.iter_mut().map(|i| (i.advance_mission(now), i.mission_step)).collect::<Vec<_>>();
