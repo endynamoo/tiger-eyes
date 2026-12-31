@@ -562,7 +562,7 @@ act_moon_m1_launchtubes	d66ce681	seq_music_accelerator	mask:7	slice	slice 000000
 act_moon_m1_launchtubes	d66ce681	seq_music_accelerator	start	start	lifetime	0.4	1	-
 act_moon_m1_launchtubes	d66ce681	seq_music_accelerator	stop	fallen	sq_drop_d	2.1	1	-
 act_moon_m1_launchtubes	d66ce681	seq_music_accelerator	stop	objective_done	phase_1_accelerator.pf_gen_obj_defend._player_objective	0.0	0	-
-act_moon_m1_launchtubes	d66ce681	seq_music_ascent	start	objective_done	phase_launchtubes_complete.pf_objective_button_ghost._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+act_moon_m1_launchtubes	d66ce681	seq_music_ascent	start	objective_done	phase_launchtubes_complete.pf_objective_button_ghost._player_objective	0.0	1	-
 act_moon_m1_launchtubes	d66ce681	seq_music_intro	start	start	lifetime	0.4	1	-
 act_moon_m1_launchtubes	d66ce681	seq_music_launchtubes	mask:1	with_start	seq_music_launchtubes	0.0	1	-
 act_moon_m1_launchtubes	d66ce681	seq_music_launchtubes	mask:15	report	o_gate_lock01	0.0	1	nothing here starts the piece
