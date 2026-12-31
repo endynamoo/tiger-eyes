@@ -14,7 +14,7 @@
 # served in the slice set of the same name); the way to confirm it is a lab run. Every start
 # slice, objective order and squad assignment here is ours or inferred.. It is not Bungie's script
 # (see the README beside the scripts). The bundle lists the phases in no order. The mission's
-# dialogue and music sequences, its cinematics and checkpoints are not written.
+# music, its cinematics and checkpoints are not written.
 #
 #   mission_beagle_mission1.esp  phase_highway_intro          the highway intro (the start, inferred)
 #   mission_beagle_mission2.esp  phase_highway_gameplay       go to the breach

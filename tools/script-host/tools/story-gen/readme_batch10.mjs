@@ -13,6 +13,21 @@ const COMMON_NOT_WRITTEN = "Checkpoints and rewards: not in the rows.";
 const VALUES_COMMON = "- 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.\n- 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.\n";
 const NOT_PUBLIC = "The squad and object rows the scripts place are rows of the 56578 export, in bundles served in one slice set of the world; the bundles the world shares with other worlds or serves publicly are not mission content and are not written.";
 
+// The voice lines (voice.mjs): where their moments come from
+const VOICE = (m) => `## Voice lines
+
+${m.voice.said}. One thread of \`${m.voice.bundle}.es\` says them in their order, each once, the next only after the one before has ended; a line whose moment
+has gone by is left out, and nothing in the mission waits on one. The file lists the moments; the phases and the triggers report them (\`reach()\`).
+
+- **row**: the lines, their numbers and lengths, and the triggers named for them. What a line says was read from the content's own subtitles, which are not repeated here.
+- **community**: the order and the occasions, from two transcripts of the original: destinypedia and Ishtar Collective, ${m.title}.
+- **inferred**: that our step is the occasion the transcripts describe.
+- **ours**: the pause of 1 s between two lines, and what is left out.${m.voice.ours ? ` ${m.voice.ours}` : ""}
+
+Left out: ${m.voice.left}.
+
+`;
+
 function readme(m) {
   const { world, title, activity } = m;
   const labels = m.capture
@@ -37,7 +52,7 @@ client and no player. Nothing here says the mission works in game.
 |---|---|
 | \`es/${world}/${world}.es\` | the root: the phases in order, their slice regions, the lifetime start |
 | \`es/${world}/${world}/${world}_missionN.esp\` | one file per phase (objectives, triggers, the flow of the phase) |
-${m.encLayout}| \`es/${world}/*.esu\` | small classes for rows that come in groups (the phase objective and its variants, ${m.extraClass}) |
+${m.encLayout}${m.voice ? `| \`es/${world}/${world}/${m.voice.bundle}.es\` | the voice lines, each at its moment |\n` : ""}| \`es/${world}/*.esu\` | small classes for rows that come in groups (the phase objective and its variants, ${m.extraClass}) |
 
 ## The binder is written from the rows
 
@@ -54,13 +69,13 @@ ${m.provenance}
 
 ${NOT_PUBLIC}
 
-**No community source was consulted.** Every flow below is read from row names${m.capture ? " and one run of the live capture (Xbox 360, build 51539)" : ""} and is labelled ours or inferred.
+${m.voice ? "**Community sources were consulted for the voice lines only** (below)." : "**No community source was consulted.**"} Every flow below is read from row names${m.capture ? " and one run of the live capture (Xbox 360, build 51539)" : ""} and is labelled ours or inferred.
 
 ## Bundle names
 
 Every group id of the export is the FNV-1 of a file name. ${m.names}
 
-${TABLE(["Bundle", "Group id", "What it holds"], m.bundles)}
+${TABLE(["Bundle", "Group id", "What it holds"], m.voice ? [...m.bundles, [`\`${m.voice.bundle}\``, `\`0x${m.voice.bundle.slice(7)}\``, `every slice set: the voice lines and the music (${m.voice.rows} rows)`]] : m.bundles)}
 ${m.regionCheck}
 
 ## Phases and objectives
@@ -75,7 +90,7 @@ ${m.regionNote}
 ${m.replay}. Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
 The test also checks that every declared member (${m.members} of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, that every squad and object the encounter scripts and the phase files declare is placed (its rows change in the replay; every element of an array and every member of a class instance), and that the objectives are announced in the order of the phase files.
 
-## Values that are not content rows
+${m.voice ? VOICE(m) : ""}## Values that are not content rows
 
 ${VALUES_COMMON}${m.openValues}
 ## Not observable (open)
@@ -240,6 +255,13 @@ const WALLS = {
   spec: "beagle.mjs",
   extraClass: "the goto-area variant",
   encLayout: ENC("mission_beagle", "four"),
+  voice: {
+    bundle: "bundle_df5c1ea0",
+    rows: 22,
+    said: "14 of the 21 lines are said",
+    ours: "The line on the cut metal is in neither transcript: it is given to the rocketyard by the name of its trigger, `pt_welderarea`.",
+    left: "`seq_bea_030_10`, `_030_20`, `_040_30` and `_050_30` (no sound in the content), `_040_50` (no speech in it), `_040_40` (no subtitle, in neither transcript), `_060_35` (three remarks and no length: whether it ends by itself is not known)",
+  },
   provenance: `${NOCAP("each phase's name says where it goes (highway, breach, graveyard, rocketyard) and its objective rows name that place as the phase's location, the intro and the reveal are first and last by their names, and the mission's own bundles are served in the slice set of the same name")}
 
 **The start slice is inferred:** slice set 88 (\`highway\`). The bundles served in several worlds (the other Plaguelands missions') are not mission content.`,
@@ -266,12 +288,11 @@ const WALLS = {
   replay: "`phase_highway_gameplay` begins at 1 s, `phase_goto_graveyard` 24, `phase_scan_graveyard` 46, `phase_goto_rocketyard` 68, `phase_rocketyard_boss` 92, `phase_siva_reveal` 137, `activity_complete` at about 218 s with 9 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s)",
   members: 81,
   openValues: "- 300 s: the longest wait for the scans of the stalk and the sensor grid. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which phase and objective each squad belongs to and that the steps are sequential are ours.\n",
-  openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what the sensor grid waits for; the conditions of every trigger; the highway's dialogue trigger (no volume row of its own name); the seven sniper and five hall squads of the breach (their names are also rows of public bundles of the world, which the offline host cannot tell apart).",
+  openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what the sensor grid waits for; the conditions of every trigger; the seven sniper and five hall squads of the breach (their names are also rows of public bundles of the world, which the offline host cannot tell apart).",
   notWritten: [
-    "The dialogue and music sequences (`0xdf5c1ea0` and the phase bundle's own), the objectives' own incoming and completion lines beyond waiting on them.",
+    "The music (`0xdf5c1ea0`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).",
     "What the breach's skiff brings (`dropship`): it flies in, waits and leaves (`strike-gen/ships.mjs`). From the content: the ways and their markers. Inferred: that the ways are its own; they are the only ones of the bundle. Ours: the 12 s wait and at most 40 s for a flight; the squads placed beside it stay on the ground as before.",
     "The breach's seven sniper squads and five hall squads (names shared with public bundles of the world), the bundles' objectives, the rocketyard's laser wall, blocker and Hive attack object.",
-    "The highway's dialogue trigger.",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
   ],

@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The voice lines of the Rise of Iron missions (tools/story-gen/voice.mjs): one thread says them, each once, in order and never
+// two at a time. The text checks run anywhere; the replays need the private content export (D1_BUNDLES_DIR) and skip without it.
+// Offline: the host's sequence rows with synthetic assists. Nothing here says a line is heard in the game.
+
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadBullshcript } from "../src/bullshcript.mjs";
+import { IncidentTable } from "../src/incidents.mjs";
+import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
+import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
+
+const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578");
+
+// world, the bundle of its lines, how many it says, how many seconds a slow party takes for each step (`slow`), and what it does on
+// the way that no step waits for: phase -> [seconds after it begins, "<bundle>:<row>"], a trigger crossed, a ghost link scanned,
+// an object destroyed (or what the third says: taken, used); or the slice set it enters
+const MISSIONS = [
+  {
+    world: "mission_beagle", voice: "bundle_df5c1ea0", count: 14, slow: 45,
+    walk: {
+      phase_highway_gameplay: [[8, "d7bf1a45:pt_approach_wall"], [18, "e2277a66:phase_highway_gameplay.pt_dialog"]],
+      phase_goto_graveyard: [[5, "e2277a66:phase_goto_graveyard.pt_audio_fallen"]],
+      phase_rocketyard_boss: [[8, "9cf102d4:pt_welderarea"]],
+    },
+  },
+];
+
+const read = (file) => readFileSync(file, "utf8").replace(/\r/g, "");
+const folder = (world) => join(SCRIPTS, world, "es", world, world);
+const said = ({ world, voice }) => [...read(join(folder(world), `${voice}.es`)).matchAll(/^ {4}say\((\w+), (\d+), (\d+)\)/gm)]
+  .map(([, row, first, last]) => ({ row, first: Number(first), last: Number(last) }));
+
+for (const m of MISSIONS) {
+  describe(`${m.world}: the script of its voice lines`, () => {
+    const lines = said(m);
+    const others = readdirSync(folder(m.world)).filter((f) => f !== `${m.voice}.es`).map((f) => read(join(folder(m.world), f))).join("\n");
+    const own = read(join(folder(m.world), `${m.voice}.es`));
+
+    it("says each line it declares once, in the order of the mission", () => {
+      assert.equal(lines.length, m.count);
+      assert.deepEqual(lines.map((l) => l.row), [...own.matchAll(/^sequence (\w+)/gm)].map((x) => x[1]));
+      assert.equal(new Set(lines.map((l) => l.row)).size, lines.length);
+      lines.forEach((l, i) => {
+        assert.ok(l.last >= l.first, l.row);
+        if (i) assert.ok(l.first >= lines[i - 1].first && l.last >= lines[i - 1].last, `${l.row} belongs before ${lines[i - 1].row}`);
+      });
+    });
+
+    it("every moment a line waits for is reached by a script, and no other script plays a line", () => {
+      const reached = new Set([...others.matchAll(new RegExp(`${m.voice}\\.reach\\((\\d+)\\)`, "g"))].map((x) => Number(x[1])));
+      for (const l of lines) assert.ok(l.first === 0 || reached.has(l.first), `moment ${l.first} of ${l.row}`);
+      for (const l of lines) assert.ok(!new RegExp(`\\b${l.row}\\b`).test(others), l.row);
+    });
+  });
+}
+
+// The mission from its first step with every wait released after `every` seconds: the lines as { row, t, end }, and when it completes.
+async function replay({ world, voice, walk }, { every, seconds, wipeAt }) {
+  const bs = await loadBullshcript();
+  const bundles = readBundlesFile(bundlesPathFor(world, process.env));
+  const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, world)), bundles);
+  const kinds = new Set(["squad", "trigger", "interactable", "cinematic", "ready"]);
+  const session = await ActivitySession.create({ activity: world, assist: { kinds, seconds: every }, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts });
+  const id = parseInt(voice.slice(7), 16);
+  const rows = new Map((bundles.bundles ?? bundles).find((b) => b.bundle >>> 0 === id).rows.map((r) => [r.typeIndex, r]));
+  const { slices } = JSON.parse(readFileSync(bundlesPathFor(world, process.env), "utf8"));
+  const been = new Set(); // the bundles of every slice set entered so far, as the host sends them
+  const place = (name, how) => {
+    if (typeof name === "number") {
+      slices.find((s) => s.slice_set === name).bundles.forEach((b) => been.add(b >>> 0));
+      return { type: "active_bundles", bundles: [...been] };
+    }
+    const bundle = parseInt(name, 16);
+    const row = (bundles.bundles ?? bundles).find((b) => b.bundle >>> 0 === bundle).rows.find((r) => r.name === name.slice(9));
+    const what = how ?? { 4: { type: "object_alive", alive: false }, 29: { type: "trigger" }, 63: { type: "ghost_scan", done: true, epoch: 1 } }[row.typeId];
+    return { ...what, bundle, type_index: row.typeIndex, key: "0" };
+  };
+  const due = []; // [tick, what the party does]
+  const heard = [];
+  const playing = new Map();
+  let complete;
+  let tick = 0;
+  const send = (message) => {
+    for (const msg of session.handle(message)) {
+      if (msg.type === "activity_complete") complete ??= tick / session.tickHz;
+      if (msg.type === "phase") for (const [after, ...what] of walk?.[msg.name] ?? []) due.push([tick + 1 + after * session.tickHz, what]);
+      for (const c of msg.type === "rows" ? msg.changes : []) {
+        if (c.kind !== "sequence" || c.item.bundle >>> 0 !== id) continue;
+        const now = c.state.playing?.id;
+        if (now !== undefined && playing.get(c.item.typeIndex) !== now) {
+          const row = rows.get(c.item.typeIndex);
+          heard.push({ row: row.name, t: tick / session.tickHz, end: tick / session.tickHz + row.sequenceDurationSeconds, after: tick > (wipeAt ?? Infinity) * session.tickHz });
+        }
+        playing.set(c.item.typeIndex, now);
+      }
+    }
+  };
+  send({ type: "start" });
+  send({ key: "0", type: "player_spawned" });
+  for (tick = 1; tick <= seconds * session.tickHz; tick++) {
+    if (wipeAt && tick === Math.round(wipeAt * session.tickHz)) {
+      playing.clear();
+      send({ type: "hard_wipe" });
+    }
+    for (const message of due.filter(([at]) => at === tick).map(([, what]) => place(...what))) {
+      if (message.type === "object_alive") send({ ...message, alive: true });
+      send(message);
+    }
+    send({ now: tick, type: "tick" });
+  }
+  return { heard, complete };
+}
+
+const apart = (heard) => heard.forEach((h, i) => i && assert.ok(h.t >= heard[i - 1].end, `${h.row} at ${h.t} starts over ${heard[i - 1].row}, which ends at ${heard[i - 1].end}`));
+
+for (const m of MISSIONS) {
+  const skip = bundlesPathFor(m.world, process.env) ? false : "no content export (set D1_BUNDLES_DIR)";
+  describe(`${m.world}: its voice lines on the content export`, { skip }, () => {
+    const order = said(m).map((l) => l.row);
+
+    it("a party that takes its time hears every line, once and in order, none over another", async () => {
+      const { heard, complete } = await replay(m, { every: m.slow, seconds: 3600 });
+      console.log(`# ${m.world}: ${heard.map((h) => `${h.row}@${h.t.toFixed(0)}`).join(" ")}, complete at ${complete}`);
+      assert.deepEqual(heard.map((h) => h.row), order);
+      apart(heard);
+      assert.ok(complete > 0, "the mission ends");
+    });
+
+    it("a party in a hurry misses lines, but hears none late, twice or over another", async () => {
+      const { heard, complete } = await replay(m, { every: 4, seconds: 900 });
+      console.log(`# ${m.world} in a hurry: ${heard.map((h) => `${h.row}@${h.t.toFixed(0)}`).join(" ")}, complete at ${complete}`);
+      assert.ok(heard.length > 2 && complete > 0);
+      assert.deepEqual(heard.map((h) => h.row), order.filter((r) => heard.some((h) => h.row === r)));
+      apart(heard);
+    });
+
+    it("after a team wipe no line is said again, and the rest still come", async () => {
+      const { heard } = await replay(m, { every: m.slow, seconds: 3600, wipeAt: 130 });
+      assert.equal(new Set(heard.map((h) => h.row)).size, heard.length);
+      assert.equal(heard.at(-1).row, order.at(-1));
+      assert.ok(heard.filter((h) => h.after).length > 3);
+      apart(heard);
+    });
+  });
+}
