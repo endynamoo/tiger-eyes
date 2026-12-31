@@ -1016,11 +1016,14 @@ arena_champion	fbc128cc	seq_roar	start	placed	cloud_center_squad	0.0	3	not every
 arena_champion	fbc128cc	seq_roar	stop	objective_done	twist_disarm_vex._player_objective	0.0	1	our scripts name it: left to them
 city_tower_fol	19d43443	track[5]	start	created	o_jukebox	145.8	1	not every recording with the cue has it
 city_tower_fol	19d43443	track[6]	start	start	lifetime	0.0	1	not every recording with the cue has it
-cosmo_portal_1	c65adeef	cue1	mask:1	with_start	cue1	0.0	1	its start is not written
-cosmo_portal_1	c65adeef	cue1	mask:2	after	s01_xx60	1.2	1	nothing here starts the piece
-cosmo_portal_1	c65adeef	cue1	mask:4	report	o_laserweb02	1.5	1	nothing here starts the piece
-cosmo_portal_1	c65adeef	cue1	start	report	sp_placement_array._object	0.9	1	loops, and no stop of it that is sure to come can be ordered
-cosmo_portal_1	c65adeef	cue1	stop	fallen	sq_objective_fallen03c	1.9	1	nothing here starts the piece
+# cue1 below: part 2 is recorded 1.2 s after the line s01_xx60 (3.8 s long), which a count of the fight starts; between the start and the second web that can only be the first
+# (inferred). Part 4 is recorded as a report of the second web: read as its fall (inferred).
+cosmo_portal_1	c65adeef	cue1	mask:1	with_start	cue1	0.0	1	-
+cosmo_portal_1	c65adeef	cue1	mask:2	at	enc_refinery_portal1|sc_waves|waves = 1	5.0	1	-
+cosmo_portal_1	c65adeef	cue1	mask:4	at	enc_refinery_portal1|sc_waves|o_laserweb02.delete_object()	1.5	1	-
+cosmo_portal_1	c65adeef	cue1	start	report	sp_placement_array._object	0.9	1	-
+cosmo_portal_1	c65adeef	cue1	stop	fallen	sq_objective_fallen03c	1.9	1	-
+cosmo_portal_1	c65adeef	cue1	stop	at	cosmo_portal_1_mission3|main|po_repel_fallen01.set_complete()	0.0	0	-
 cosmo_portal_1	c65adeef	cue2	start	report	phase05.o_cosmo_strike01_hangar_door01	0.0	1	plays for different reasons (a pool)
 cosmo_portal_1	c65adeef	cue2	stop	after	seq_soulfx_a	0.0	1	nothing here starts the piece
 cosmo_portal_1	c65adeef	cue3	mask:1	with_start	cue3	0.0	1	-
@@ -1043,7 +1046,7 @@ cosmo_portal_1	c65adeef	s01_xx60	start	objcount	phase02.po_repel_fallen01	0.0	1	
 cosmo_portal_1	c65adeef	s01_xx70	start	after	s01_xx60	1.2	1	follows a piece nothing here plays
 cosmo_portal_1	c65adeef	s01_xx80	start	objcount	phase02.po_repel_fallen01	0.0	1	cued by an objective's count: which count is not recorded
 cosmo_portal_1	c65adeef	s01_xx90	start	report	o_ghost_scan_cage_orb	0.0	1	a report our scripts do not wait for
-cosmo_portal_1	c65adeef	seq_music_ascent	start	objective_done	phase07.obj_s1_phase07_m1._player_objective	6.8	1	loops, and no stop of it that is sure to come can be ordered
+cosmo_portal_1	c65adeef	seq_music_ascent	start	objective_done	phase07.obj_s1_phase07_m1._player_objective	6.8	1	-
 cosmo_portal_1	fe8501fa	seq_soulfx_a	start	slice	slice 000000a8	1.5	1	cued by entering an area: our host has no question for a slice
 cosmo_portal_1	fe8501fa	seq_soulfx_a	stop	after	cue2	0.0	1	nothing here starts the piece
 cosmo_portal_1	fe8501fa	seq_soulfx_b	start	slice	slice 000000a8	1.5	1	cued by entering an area: our host has no question for a slice
