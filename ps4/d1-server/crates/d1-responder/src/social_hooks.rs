@@ -91,10 +91,7 @@ pub fn wire_store(account: BTreeMap<u16, (u16, u32)>, account_instances: BTreeMa
     character.class = crate::player_store::guardian_class(Some(&profile)).unwrap_or(character.class);
     // The level too: the knob's 40 let every Guardian buy what it was too low for (#1229).
     // A profile with no level entry says nothing about the level (it would read as 1).
-    let level = crate::player_store::current_store().and_then(|m| {
-        let s = m.lock().ok()?;
-        s.chr().summary.as_ref().filter(|m| m.progressions.contains_key(&crate::progression::CHARACTER_LEVEL_INDEX)).map(|m| m.level)
-    });
+    let level = crate::player_store::view(crate::player_store::known_level).flatten();
     character.level = level.unwrap_or(character.level);
     let ranks = crate::player_store::view(|s| s.ranks(&profile)).unwrap_or_default();
     WireStore { character, account, account_instances, profile, next_soid, ranks, side }

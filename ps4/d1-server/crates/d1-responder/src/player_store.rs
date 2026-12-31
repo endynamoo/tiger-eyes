@@ -1629,6 +1629,7 @@ impl Store {
             }
             None => return false,
         };
+        let list = without_level_40(list, progression::character_level(&object));
         if object.len() != layout::OBJECT_BYTES || !crate::frontier::write_unlocks(&mut object, &list) {
             return false;
         }
@@ -2795,6 +2796,11 @@ pub fn save_all(what: &str) {
         let all: Vec<&Mutex<Store>> = std::iter::once(m).chain(others()).collect();
         save_event_in(&all, what);
     }
+}
+
+/// The level the store's profile gives its character; None when it names no level (it would read as 1).
+pub fn known_level(s: &Store) -> Option<u32> {
+    s.chr().summary.as_ref().filter(|m| m.progressions.contains_key(&progression::CHARACTER_LEVEL_INDEX)).map(|m| m.level)
 }
 
 /// The current character's level from its profile; None when not known (callers take 40: no change).
@@ -5325,6 +5331,17 @@ fn with_subclass_flag(mut flags: Vec<u16>, level: u32) -> Vec<u16> {
     flags
 }
 
+/// The unlock flag of character level 40: the last step of `character_level` in the client's progressions sets it. What asks for
+/// level 40 reads it: the Elders' Sigil and the Trials Passage at their vendors, and the launch rules of the Trials, the Iron
+/// Banner and King of the Mountain (docs/UNLOCK-FLAGS.md). The served list names it for everybody.
+const LEVEL_40_FLAG: u16 = 2566;
+
+/// `flags` without [`LEVEL_40_FLAG`] for a Guardian known to be below level 40.
+fn without_level_40(mut flags: Vec<u16>, level: Option<u32>) -> Vec<u16> {
+    flags.retain(|&f| f != LEVEL_40_FLAG || level.is_none_or(|l| l >= 40));
+    flags
+}
+
 /// `flags` and what joined `D1_UNLOCK_FLAGS` (`now`) since the store was seeded from it (`seeded`): a Guardian made before the raids'
 /// 1761 had no raids in its Director. A flag of the old list that the account no longer has was taken away, and stays so.
 fn with_later_flags(mut flags: Vec<u16>, seeded: Option<&str>, now: Option<&str>) -> Vec<u16> {
@@ -5345,10 +5362,11 @@ fn fixed_unlocks(s: &Store) -> Option<Vec<u16>> {
 }
 
 /// The served unlock-flag spec: the store's list with what joined `D1_UNLOCK_FLAGS` since it was seeded, or `D1_UNLOCK_FLAGS`.
-/// With `D1_SUBCLASS_LEVELS` the store's list carries the level-15 subclass flag by the Guardian's level.
+/// With `D1_SUBCLASS_LEVELS` the store's list carries the level-15 subclass flag by the Guardian's level. The flag of level 40 is
+/// left out below it.
 pub fn unlock_flag_spec() -> Option<String> {
     let served = |s: &Store| {
-        let list = fixed_unlocks(s)?;
+        let list = without_level_40(fixed_unlocks(s)?, known_level(s));
         let list = match store_level(s).filter(|_| subclass_levels()) {
             Some(level) => with_subclass_flag(list, level),
             None => list,
@@ -11390,6 +11408,42 @@ mod tests {
         assert_eq!(with_subclass_flag(vec![98, 2480], 14), [98]);
         assert_eq!(with_subclass_flag(vec![98], 15), [98, 2480]);
         assert_eq!(with_subclass_flag(vec![2480, 98], 40), [98, 2480], "never twice");
+    }
+
+    /// The list names the flag of level 40 for everybody: below that level neither the served list nor the profile has it.
+    #[test]
+    fn the_level_40_flag_follows_the_level() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempdir("level-40");
+        let mut s = open(&d.0, &lab_sources());
+        s.record.account.unlock_flags = Some(vec![98, 2539, LEVEL_40_FLAG]);
+        let level_40 = s.curves.by_name(progression::CHARACTER_LEVEL).unwrap().cap().unwrap() as u32;
+        let m: &'static _ = Box::leak(Box::new(Mutex::new(s)));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let was = std::env::var("D1_PROFILE_UNLOCKS").ok();
+        std::env::set_var("D1_PROFILE_UNLOCKS", "1");
+        for (xp, has) in [(0, false), (level_40 - 1, false), (level_40, true)] {
+            let mut o = profile_object();
+            progression::ensure_progressions(&mut o, &progression::COMPLETION_PROGRESSIONS).unwrap();
+            let carried = {
+                let mut s = m.lock().unwrap();
+                progression::add_xp(&mut o, &s.curves, xp).unwrap();
+                s.chr_mut().summary = Some(summarize(&o, &s.curves));
+                s.chr_mut().profile_object = Some(o);
+                s.carry_unlocks_at_signon(|_| unreachable!("the store has the object"));
+                let o = s.chr().profile_object.clone().unwrap();
+                o[layout::UNLOCKS + 4..layout::UNLOCKS + 4 + 4 * usize::from(o[layout::UNLOCKS])].chunks_exact(4).map(|e| u16::from_le_bytes([e[0], e[1]])).collect::<Vec<_>>()
+            };
+            assert_eq!(carried, if has { vec![2539, LEVEL_40_FLAG] } else { vec![2539] }, "{xp}");
+            let served = unlock_flag_spec().unwrap();
+            assert_eq!(served.split(',').any(|f| f == "2566"), has, "{xp}: {served}");
+        }
+        match was {
+            Some(v) => std::env::set_var("D1_PROFILE_UNLOCKS", v),
+            None => std::env::remove_var("D1_PROFILE_UNLOCKS"),
+        }
+        TEST_STORE.with(|t| t.set(None));
+        assert_eq!(without_level_40(vec![98, LEVEL_40_FLAG], None), [98, LEVEL_40_FLAG], "the level is not known: as before");
     }
 
     #[test]
