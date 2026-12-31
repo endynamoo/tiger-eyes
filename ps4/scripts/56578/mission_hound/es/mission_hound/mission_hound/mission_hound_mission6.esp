@@ -24,9 +24,9 @@ script complete():
 script main():
     trenches_kill_tank_generic_obj.announce()
     bundle_56182075.begin_tank()
-    bundle_ed59edab.reach(15)
-    sleep_until(bundle_56182075.tank_cleared())
     bundle_ed59edab.reach(16)
+    sleep_until(bundle_56182075.tank_cleared())
+    bundle_ed59edab.reach(17)
     trenches_kill_tank_generic_obj.finish()
     sleep(3)  # open value: ours
     set_activity_complete()

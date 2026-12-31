@@ -24,7 +24,7 @@ const top = (w) => ({
 script sc_moments():
     pt_top_060_20.reset()
     sleep_until_timeout(pt_top_060_20.is_triggered(), 20)
-    ${VOICE}.reach(8)`,
+    ${VOICE}.reach(9)`,
 });
 
 // The phase's own squads that it waits on, through the shared wait of the encounters (carry.mjs): a dropship, whose only member is its
@@ -102,7 +102,12 @@ obj_goto_gondola.finish()`,
       decls: [["object", "o_gondola_interactable"], ...sq("sq_ridgeline_1", "sq_ridgeline_2", "sq_ridgeline_3", "sq_ridgeline_3_a", "sq_ridgeline_3_b", "sq_ridgeline_4", "sq_ridgeline_5", "sq_ridgeline_6", "sq_ridgeline_7", "sq_ridgeline_8")],
       trigs: ["pt_gondola_end"],
       encs: [SET],
-      defs: HELPERS,
+      defs: `${HELPERS.trim()}
+
+script sc_still_there():
+    sleep(45)  # ours: how long the Ghost waits before it asks again
+    if not obj_escape_gondola.reached():
+        ${VOICE}.reach(5)`,
       handles: [VOICE],
       body: `${VOICE}.reach(2)
 obj_start_gondola.announce()
@@ -124,6 +129,7 @@ obj_ride_the_gondola.finish()
 obj_escape_gondola.announce()
 ${SET}.begin_gondola()
 ${VOICE}.reach(4)
+sc_still_there.wake()
 sleep_until(obj_escape_gondola.reached())
 obj_escape_gondola.finish()`,
     },
@@ -141,9 +147,9 @@ obj_escape_gondola.finish()`,
 script sc_moments():
     pt_climb_050_30.reset()
     sleep_until(pt_climb_050_30.is_triggered())
-    ${VOICE}.reach(6)`,
+    ${VOICE}.reach(7)`,
       handles: [VOICE],
-      body: `${VOICE}.reach(5)
+      body: `${VOICE}.reach(6)
 sc_moments.wake()
 obj_ascend_mountain.announce()
 place_group(${G("sq_campfire_0", "sq_campfire_1")})
@@ -171,7 +177,7 @@ place_group(${G("sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", 
 place_group(${G("sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4")})
 sleep_until(group_dead(${G(...CLEAR)}))
 obj_mountain_clear.finish()
-${VOICE}.reach(7)
+${VOICE}.reach(8)
 obj_sepiks_investigate.announce()
 sleep_until(obj_sepiks_investigate.reached())
 obj_sepiks_investigate.finish()
@@ -186,12 +192,12 @@ sleep_until(group_dead(${G(...WORSHIP)}))
 sleep_until(${SET}.worshippers_cleared())
 ${SET}.send_sepiks_off()
 sleep_until(${SET}.sepiks_cleared())
-${VOICE}.reach(9)
+${VOICE}.reach(10)
 obj_kill_worshippers.finish()
 obj_sepiks_kill.announce()
 pt_top_070_10.reset()
 sleep_until_timeout(pt_top_070_10.is_triggered(), 60)  # ours: the walk took about 10 s in footage; he comes to the arena all the same
-${VOICE}.reach(10)
+${VOICE}.reach(11)
 obj_sepiks_kill.finish()`,
     },
     {
@@ -206,7 +212,7 @@ obj_sepiks_kill.finish()`,
       body: `obj_kill_sepiks.announce()
 ${SET}.begin_boss()
 sleep_until(${SET}.boss_cleared())
-${VOICE}.reach(15)
+${VOICE}.reach(16)
 obj_kill_sepiks.finish()`,
     },
     {
@@ -228,23 +234,24 @@ sleep_until(bookend_cine_230_cav.done())`,
       id: 0x67755624,
       title: "King of the Mountain",
       note: "In the last fight both transcripts have only some of the calls; which of our four waves each goes with is ours, in the order of their numbers. Line _040_25 has a trigger of its number out on the mountain, but both transcripts have it in the tram: they are followed.",
-      left: "seq_pug_030_10, _030_20, _040_10, _060_15, _060_30 and _060_40 (no speech in the content), _050_40 (no sound), _040_20, _040_40 and _040_50 (several remarks without a length of their own: whether they end by themselves is not known), _040_31, _040_32, _040_33 and _040_36 (which side a ship comes from, where the snipers are: in neither transcript, and nothing says when), _070_25, _070_30, _070_60, _070_70 and _070_75 (in neither transcript: nothing says when)",
+      left: "seq_pug_030_10, _030_20, _040_10, _060_15, _060_30 and _060_40 (no speech in the content), _050_40 (no sound), _040_20, _040_31, _040_32, _040_33 and _040_36 (the weather, which side a ship comes from, where the snipers are, how far down it is: in neither transcript, and nothing says when), _070_25, _070_30, _070_60, _070_70 and _070_75 (in neither transcript: nothing says when)",
       moments: [
         [1, "the party has landed"],
         [2, "the tram is started"],
         [3, "it is under way"],
         [4, "the ship attacks it"],
-        [5, "out on the mountain"],
-        [6, "on the ledges (pt_climb_050_30)"],
-        [7, "the top is clear: what is up there?"],
-        [8, "Sepiks (pt_top_060_20)"],
-        [9, "he is off to the arena"],
-        [10, "the party is there too (pt_top_070_10)"],
-        [11, "the first wave of his Fallen"],
-        [12, "the second"],
-        [13, "the third"],
-        [14, "the fourth"],
-        [15, "he is dead"],
+        [5, "nobody has jumped for 45 s"],
+        [6, "out on the mountain"],
+        [7, "on the ledges (pt_climb_050_30)"],
+        [8, "the top is clear: what is up there?"],
+        [9, "Sepiks (pt_top_060_20)"],
+        [10, "he is off to the arena"],
+        [11, "the party is there too (pt_top_070_10)"],
+        [12, "the first wave of his Fallen"],
+        [13, "the second"],
+        [14, "the third"],
+        [15, "the fourth"],
+        [16, "he is dead"],
       ],
       lines: [
         ["seq_pug_020_10", 1, 1],
@@ -253,16 +260,18 @@ sleep_until(bookend_cine_230_cav.done())`,
         ["seq_pug_040_30", 4, 4],
         ["seq_pug_040_34", 4, 4],
         ["seq_pug_040_35", 4, 4],
-        ["seq_pug_050_10", 5, 5],
-        ["seq_pug_050_30", 6, 6],
-        ["seq_pug_060_10", 7, 7],
-        ["seq_pug_060_20", 8, 8],
-        ["seq_pug_060_50", 9, 9],
-        ["seq_pug_070_10", 10, 10],
-        ["seq_pug_070_20", 11, 11],
-        ["seq_pug_070_35", 12, 12],
-        ["seq_pug_070_40", 13, 13],
-        ["seq_pug_070_50", 14, 14],
+        ["seq_pug_040_40", 4, 5, "one of two ways to say: jump", 5],
+        ["seq_pug_040_50", 5, 5, "one of four, to whoever still stands there", 5],
+        ["seq_pug_050_10", 6, 6],
+        ["seq_pug_050_30", 7, 7],
+        ["seq_pug_060_10", 8, 8],
+        ["seq_pug_060_20", 9, 9],
+        ["seq_pug_060_50", 10, 10],
+        ["seq_pug_070_10", 11, 11],
+        ["seq_pug_070_20", 12, 12],
+        ["seq_pug_070_35", 13, 13],
+        ["seq_pug_070_40", 14, 14],
+        ["seq_pug_070_50", 15, 15],
       ],
     }),
     {
@@ -364,7 +373,7 @@ script sc_boss_calls():
 ${calls.map((list, i) => `    sleep_until(boss_done or sq_sepiks_final__sepiks.get_health_fraction() <= ${(0.8 - i * 0.2).toFixed(1)})
     if not boss_done and sq_sepiks_final__sepiks.get_health_fraction() > 0:
         ${e.P(...list)}
-        ${VOICE}.reach(${11 + i})`).join("\n")}
+        ${VOICE}.reach(${12 + i})`).join("\n")}
 
 def boss_cleared():
     return boss_done`;

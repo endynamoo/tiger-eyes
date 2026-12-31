@@ -77,15 +77,15 @@ The test also checks that every declared member (132 of them) is a row of its bu
 
 ## Voice lines
 
-18 of the 27 lines are said. One thread of `bundle_ed59edab.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
+19 of the 27 lines are said. One thread of `bundle_ed59edab.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
 has gone by is left out, and nothing in the mission waits on one. The file lists the moments; the phases and the triggers report them (`reach()`).
 
 - **row**: the lines, their numbers and lengths, and the triggers named for them. What a line says was read from the content's own subtitles, which are not repeated here.
 - **community**: the order and the occasions, from two transcripts of the original: destinypedia and Ishtar Collective, The Plaguelands.
-- **inferred**: that our step is the occasion the transcripts describe.
-- **ours**: the pause of 1 s between two lines, and what is left out. The scan of the dead Vandal is written with them (`hound_rocketyard_splicer_ghost_link`), because a line asks for it; it holds nothing. Two triggers carry the number of a line which both transcripts have elsewhere (`030_020` after the foundry is clear, `040_035` once the shield is open): the transcripts are followed.
+- **inferred**: that our step is the occasion the transcripts describe, and that the game says one remark of a row that has several and no length of its own (`say_one()`): they lie in a block of a class of its own (`0x80800850`), are other ways to say the same, and the transcripts have only one: `_030_025` on the way along the bluff, where its trigger lies.
+- **ours**: the pause of 1 s between two lines, the stop after such a remark, and what is left out. The scan of the dead Vandal is written with them (`hound_rocketyard_splicer_ghost_link`), because a line asks for it; it holds nothing. Two triggers carry the number of a line which both transcripts have elsewhere (`030_020` after the foundry is clear, `040_035` once the shield is open): the transcripts are followed.
 
-Left out: `cdm_hou_010_020`, `_040_010`, `_040_015`, `_040_020`, `_040_030` and `_060_015` (no speech in the content), `_030_025` (three remarks and no length: whether it ends by itself is not known), `_070_020` and `_070_030` (the tank wakes the guns again and that is stopped: our fight has no such step).
+Left out: `cdm_hou_010_020`, `_040_010`, `_040_015`, `_040_020`, `_040_030` and `_060_015` (no speech in the content), `_070_020` and `_070_030` (the tank wakes the guns again and that is stopped: our fight has no such step).
 
 ## Values that are not content rows
 
@@ -104,7 +104,7 @@ Everything the scripts do about them is ours and labelled so above. Where a sect
 ## Not written
 
 - The music (`0xed59edab`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).
-- The bunker's dialogue triggers `bunker_dialogue_30_20` and `bunker_dialogue_040_035` and the voice bundle's `dialogue_hound_030_020` and `dialogue_hound_bluff_030_25`.
+- The bunker's dialogue triggers `bunker_dialogue_30_20` and `bunker_dialogue_040_035` and the voice bundle's `dialogue_hound_030_020`.
 - The bundles' triggers (the bluff's three, the bunker's four, the foundry's six; their volumes carry other names), shield barriers, scorch and light-up server objects and enemy objectives.
 - The squad groups (the rows list no children).
 - Checkpoints and rewards: not in the rows.

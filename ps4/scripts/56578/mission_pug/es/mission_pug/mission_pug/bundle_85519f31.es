@@ -383,19 +383,19 @@ script sc_boss_calls():
     sleep_until(boss_done or sq_sepiks_final__sepiks.get_health_fraction() <= 0.8)
     if not boss_done and sq_sepiks_final__sepiks.get_health_fraction() > 0:
         place_squads([sq_boss_reinforce_1, sq_boss_reinforce_1b], [])
-        bundle_67755624.reach(11)
+        bundle_67755624.reach(12)
     sleep_until(boss_done or sq_sepiks_final__sepiks.get_health_fraction() <= 0.6)
     if not boss_done and sq_sepiks_final__sepiks.get_health_fraction() > 0:
         place_squads([sq_boss_reinforce_2, sq_boss_reinforce_2b], [])
-        bundle_67755624.reach(12)
+        bundle_67755624.reach(13)
     sleep_until(boss_done or sq_sepiks_final__sepiks.get_health_fraction() <= 0.4)
     if not boss_done and sq_sepiks_final__sepiks.get_health_fraction() > 0:
         place_squads([sq_boss_reinforce_3, sq_boss_reinforce_3b], [])
-        bundle_67755624.reach(13)
+        bundle_67755624.reach(14)
     sleep_until(boss_done or sq_sepiks_final__sepiks.get_health_fraction() <= 0.2)
     if not boss_done and sq_sepiks_final__sepiks.get_health_fraction() > 0:
         place_squads([sq_boss_reinforce_4, sq_boss_reinforce_4b], [])
-        bundle_67755624.reach(14)
+        bundle_67755624.reach(15)
 
 def boss_cleared():
     return boss_done

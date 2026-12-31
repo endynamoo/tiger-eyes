@@ -105,7 +105,10 @@ foundry_goto_bluff_obj.finish()`,
       defs: `script sc_moments():
     ${VOICE}.dialogue_hound_bluff_ext_player_trigger.reset()
     sleep_until(${VOICE}.dialogue_hound_bluff_ext_player_trigger.is_triggered())
-    ${VOICE}.reach(7)`,
+    ${VOICE}.reach(7)
+    ${VOICE}.dialogue_hound_bluff_030_25_player_trigger.reset()
+    sleep_until(${VOICE}.dialogue_hound_bluff_030_25_player_trigger.is_triggered())
+    ${VOICE}.reach(8)`,
       body: `sc_moments.wake()
 bluff_wait_until_guns_generic_objective.announce()
 ${BLUFF}.begin_bluff()
@@ -127,13 +130,13 @@ bluff_goto_bunker_objective.finish()`,
       defs: `script sc_moments():
     bunker_dialogue_50_10_player_trigger.reset()
     sleep_until(bunker_dialogue_50_10_player_trigger.is_triggered())
-    ${VOICE}.reach(8)
+    ${VOICE}.reach(9)
 
 script sc_generators():
     sleep_until(not ${BUNKER}.bunker_int_destruct_1.o_siva_tendril_cloud.is_alive() or not ${BUNKER}.bunker_int_destruct_2.o_siva_tendril_cloud.is_alive())
-    ${VOICE}.reach(9)
+    ${VOICE}.reach(10)
     sleep_until(${BUNKER}.targets_gone_4())
-    ${VOICE}.reach(10)`,
+    ${VOICE}.reach(11)`,
       body: `sc_moments.wake()
 bunker_go_to_gun_obj.announce()
 ${BUNKER}.begin_exterior()
@@ -173,13 +176,13 @@ bunker_go_to_trenches_obj.finish()`,
 script sc_moments():
     ${VOICE}.dialogue_hound_bunker_060_010_player_trigger.reset()
     sleep_until(${VOICE}.dialogue_hound_bunker_060_010_player_trigger.is_triggered())
-    ${VOICE}.reach(11)
+    ${VOICE}.reach(12)
 
 script sc_guns():
     sleep_until(guns_down() >= 1)
-    ${VOICE}.reach(12)
+    ${VOICE}.reach(13)
     sleep_until(guns_down() >= 2)
-    ${VOICE}.reach(13)`,
+    ${VOICE}.reach(14)`,
       body: `sc_moments.wake()
 trenches_go_to_exterior_obj.announce()
 sleep_until(trenches_go_to_exterior_obj.reached())
@@ -188,7 +191,7 @@ trenches_destroy_aaguns_generic_obj.announce()
 ${TRENCHES}.begin_trenches()
 sc_guns.wake()
 sleep_until(${TRENCHES}.trenches_cleared())
-${VOICE}.reach(14)
+${VOICE}.reach(15)
 trenches_destroy_aaguns_generic_obj.finish()`,
     },
     {
@@ -202,9 +205,9 @@ trenches_destroy_aaguns_generic_obj.finish()`,
       handles: [VOICE],
       body: `trenches_kill_tank_generic_obj.announce()
 ${TRENCHES}.begin_tank()
-${VOICE}.reach(15)
-sleep_until(${TRENCHES}.tank_cleared())
 ${VOICE}.reach(16)
+sleep_until(${TRENCHES}.tank_cleared())
+${VOICE}.reach(17)
 trenches_kill_tank_generic_obj.finish()
 sleep(3)  # open value: ours
 set_activity_complete()`,
@@ -216,7 +219,7 @@ set_activity_complete()`,
       id: 0xed59edab,
       title: "The Plaguelands",
       note: "Where a trigger's number and both transcripts disagree (_030_020, _040_035) the transcripts are followed.",
-      left: "cdm_hou_010_020, _040_010, _040_015, _040_020, _040_030 and _060_015 (no speech in the content), _030_025 (three remarks without a length of their own: whether it ends by itself is not known), _070_020 and _070_030 (the tank wakes the guns again and that is stopped: our fight has no such step)",
+      left: "cdm_hou_010_020, _040_010, _040_015, _040_020, _040_030 and _060_015 (no speech in the content), _070_020 and _070_030 (the tank wakes the guns again and that is stopped: our fight has no such step)",
       moments: [
         [0, "the loading screen"],
         [1, "the party has landed"],
@@ -226,15 +229,16 @@ set_activity_complete()`,
         [5, "in the foundry (hound_foundry_start_encounter)"],
         [6, "the foundry is clear"],
         [7, "out on the bluff (dialogue_hound_bluff_ext)"],
-        [8, "before the shield (bunker_dialogue_50_10)"],
-        [9, "one generator is gone"],
-        [10, "both are, the shield is open"],
-        [11, "up at the guns (dialogue_hound_bunker_060_010)"],
-        [12, "one gun is silent"],
-        [13, "two are"],
-        [14, "all three are"],
-        [15, "the tank comes"],
-        [16, "the tank is dead"],
+        [8, "farther along it (dialogue_hound_bluff_030_25)"],
+        [9, "before the shield (bunker_dialogue_50_10)"],
+        [10, "one generator is gone"],
+        [11, "both are, the shield is open"],
+        [12, "up at the guns (dialogue_hound_bunker_060_010)"],
+        [13, "one gun is silent"],
+        [14, "two are"],
+        [15, "all three are"],
+        [16, "the tank comes"],
+        [17, "the tank is dead"],
       ],
       lines: [
         ["cdm_hou_010_010_loading_sequence", 0, 0, "by its name"],
@@ -244,19 +248,20 @@ set_activity_complete()`,
         ["cdm_hou_030_010_welderspace_sequence", 4, 5],
         ["cdm_hou_030_030_sensorgrid_sequence", 5, 5],
         ["cdm_hou_030_020_transition_sequence", 6, 6],
-        ["cdm_hou_040_040_greydown_sequence", 7, 7],
-        ["cdm_hou_050_010_generators_sequence", 8, 8],
-        ["cdm_hou_050_020_1gendown_sequence", 9, 9],
-        ["cdm_hou_050_030_shielddown_sequence", 10, 10],
-        ["cdm_hou_040_035_beachhead_sequence", 10, 10, "on the way up"],
-        ["cdm_hou_060_010_killdregs_sequence", 11, 11],
-        ["cdm_hou_060_020_1gundown_sequence", 12, 12],
-        ["cdm_hou_060_030_2gunsdown_sequence", 13, 13],
-        ["cdm_hou_060_040_3gunsdown_sequence", 14, 15],
-        ["cdm_hou_070_010_tankintro_sequence", 15, 15],
-        ["cdm_hou_070_040_tankdead_sequence", 16, 16],
+        ["cdm_hou_040_040_greydown_sequence", 7, 8],
+        ["cdm_hou_030_025_virus_sequence", 8, 8, "one of three remarks on SIVA", 9],
+        ["cdm_hou_050_010_generators_sequence", 9, 9],
+        ["cdm_hou_050_020_1gendown_sequence", 10, 10],
+        ["cdm_hou_050_030_shielddown_sequence", 11, 11],
+        ["cdm_hou_040_035_beachhead_sequence", 11, 11, "on the way up"],
+        ["cdm_hou_060_010_killdregs_sequence", 12, 12],
+        ["cdm_hou_060_020_1gundown_sequence", 13, 13],
+        ["cdm_hou_060_030_2gunsdown_sequence", 14, 14],
+        ["cdm_hou_060_040_3gunsdown_sequence", 15, 16],
+        ["cdm_hou_070_010_tankintro_sequence", 16, 16],
+        ["cdm_hou_070_040_tankdead_sequence", 17, 17],
       ],
-      trigs: ["dialogue_hound_030_010_player_trigger:dialogue_hound_030_010_trigger_volume", "dialogue_hound_bluff_ext_player_trigger:dialogue_hound_bluff_ext_trigger_volume", "dialogue_hound_bunker_060_010_player_trigger:dialogue_hound_bunker_060_010_trigger_volume"],
+      trigs: ["dialogue_hound_030_010_player_trigger:dialogue_hound_030_010_trigger_volume", "dialogue_hound_bluff_ext_player_trigger:dialogue_hound_bluff_ext_trigger_volume", "dialogue_hound_bluff_030_25_player_trigger:dialogue_hound_bluff_030_25_trigger_volume", "dialogue_hound_bunker_060_010_player_trigger:dialogue_hound_bunker_060_010_trigger_volume"],
     }),
     {
       bundle: ROCKETYARD,

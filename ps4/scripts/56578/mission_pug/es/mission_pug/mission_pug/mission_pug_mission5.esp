@@ -489,7 +489,7 @@ script sc_fly_sq_dropship_top_4():
 script sc_moments():
     pt_top_060_20.reset()
     sleep_until_timeout(pt_top_060_20.is_triggered(), 20)
-    bundle_67755624.reach(8)
+    bundle_67755624.reach(9)
 
 script main():
     obj_mountain_clear.announce()
@@ -497,7 +497,7 @@ script main():
     place_group([sq_mountain_mid_1, sq_mountain_mid_2, sq_mountain_mid_3, sq_mountain_mid_4])
     sleep_until(group_dead([sq_intro_stealth, sq_intro_stealth_1, sq_intro_stealth_2, sq_intro_stealth_3, sq_intro_stealth_4, sq_intro_stealth_5, sq_mountain_mid_1, sq_mountain_mid_2, sq_mountain_mid_3, sq_mountain_mid_4]) or squads_low([sq_intro_stealth, sq_intro_stealth_1, sq_intro_stealth_2, sq_intro_stealth_3, sq_intro_stealth_4, sq_intro_stealth_5, sq_mountain_mid_1, sq_mountain_mid_2, sq_mountain_mid_3, sq_mountain_mid_4], [], 2))
     obj_mountain_clear.finish()
-    bundle_67755624.reach(7)
+    bundle_67755624.reach(8)
     obj_sepiks_investigate.announce()
     sleep_until(obj_sepiks_investigate.reached())
     obj_sepiks_investigate.finish()
@@ -515,12 +515,12 @@ script main():
     sleep_until(bundle_85519f31.worshippers_cleared())
     bundle_85519f31.send_sepiks_off()
     sleep_until(bundle_85519f31.sepiks_cleared())
-    bundle_67755624.reach(9)
+    bundle_67755624.reach(10)
     obj_kill_worshippers.finish()
     obj_sepiks_kill.announce()
     obj_sepiks_kill._player_objective.nav_point_activate(nav_sepiks)  # waypoint: by analogy (ours)
     pt_top_070_10.reset()
     sleep_until_timeout(pt_top_070_10.is_triggered(), 60)  # ours: the walk took about 10 s in footage; he comes to the arena all the same
-    bundle_67755624.reach(10)
+    bundle_67755624.reach(11)
     obj_sepiks_kill._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_sepiks_kill.finish()

@@ -25,6 +25,11 @@ script sc_moments():
     sleep_until(bundle_e45dbdc3.surprise_squad.area_entered())
     bundle_3c1908b9.reach(6)
 
+script sc_still_there():
+    sleep(10)  # ours: how long the Ghost waits before it says so
+    if not dropped and not pitbull_atrium_drop_down_objective.reached():
+        bundle_3c1908b9.reach(7)
+
 script main():
     bundle_3c1908b9.reach(5)
     sc_moments.wake()
@@ -36,6 +41,7 @@ script main():
     pitbull_atrium_open_door_objective.finish()
     dropped = pitbull_atrium_drop_down_objective.reached()  # announce() arms the trigger again
     pitbull_atrium_drop_down_objective.announce()
+    sc_still_there.wake()
     sleep_until(dropped or pitbull_atrium_drop_down_objective.reached())
-    bundle_3c1908b9.reach(7)
+    bundle_3c1908b9.reach(8)
     pitbull_atrium_drop_down_objective.finish()

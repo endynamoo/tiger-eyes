@@ -85,6 +85,11 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+script sc_still_there():
+    sleep(45)  # ours: how long the Ghost waits before it asks again
+    if not obj_escape_gondola.reached():
+        bundle_67755624.reach(5)
+
 script main():
     bundle_67755624.reach(2)
     obj_start_gondola.announce()
@@ -108,5 +113,6 @@ script main():
     obj_escape_gondola.announce()
     bundle_85519f31.begin_gondola()
     bundle_67755624.reach(4)
+    sc_still_there.wake()
     sleep_until(obj_escape_gondola.reached())
     obj_escape_gondola.finish()

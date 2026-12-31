@@ -75,15 +75,15 @@ The test also checks that every declared member (72 of them) is a row of its bun
 
 ## Voice lines
 
-12 of the 13 lines are said. One thread of `bundle_3c1908b9.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
+All 13 lines are said. One thread of `bundle_3c1908b9.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
 has gone by is left out, and nothing in the mission waits on one. The file lists the moments; the phases and the triggers report them (`reach()`).
 
 - **row**: the lines, their numbers and lengths, and the triggers named for them. What a line says was read from the content's own subtitles, which are not repeated here.
 - **community**: the order and the occasions, from two transcripts of the original: destinypedia and Ishtar Collective, Download Complete.
-- **inferred**: that our step is the occasion the transcripts describe.
-- **ours**: the pause of 1 s between two lines, and what is left out. The bundle has a volume for most lines (`dialog_<number>_filter_volume`), which nothing reports; they agree with the places of our steps.
+- **inferred**: that our step is the occasion the transcripts describe, and that the game says one remark of a row that has several and no length of its own (`say_one()`): they lie in a block of a class of its own (`0x80800850`), are other ways to say the same, and the transcripts have only one: but none of this mission's `_040_011`. Its volume lies at the shaft's door, so it is given to a party that waits there for 10 s (ours).
+- **ours**: the pause of 1 s between two lines, the stop after such a remark, and what is left out. The bundle has a volume for most lines (`dialog_<number>_filter_volume`), which nothing reports; they agree with the places of our steps.
 
-Left out: `msm_pit_040_011` (two remarks and no length: whether it ends by itself is not known).
+None is left out.
 
 ## Values that are not content rows
 

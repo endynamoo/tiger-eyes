@@ -74,15 +74,15 @@ The test also checks that every declared member (156 of them) is a row of its bu
 
 ## Voice lines
 
-16 of the 35 lines are said. One thread of `bundle_67755624.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
+18 of the 35 lines are said. One thread of `bundle_67755624.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
 has gone by is left out, and nothing in the mission waits on one. The file lists the moments; the phases and the triggers report them (`reach()`).
 
 - **row**: the lines, their numbers and lengths, and the triggers named for them. What a line says was read from the content's own subtitles, which are not repeated here.
 - **community**: the order and the occasions, from two transcripts of the original: destinypedia and Ishtar Collective, King of the Mountain.
-- **inferred**: that our step is the occasion the transcripts describe.
-- **ours**: the pause of 1 s between two lines, and what is left out. In the last fight both transcripts have only some of the calls; which of our four waves each goes with is ours, in the order of their numbers. Sepiks's line comes 20 s after he has appeared if nobody crosses its trigger. `seq_pug_040_25` has a trigger of its number out on the mountain, but both transcripts have it in the tram: they are followed.
+- **inferred**: that our step is the occasion the transcripts describe, and that the game says one remark of a row that has several and no length of its own (`say_one()`): they lie in a block of a class of its own (`0x80800850`), are other ways to say the same, and the transcripts have only one: `_040_40` as the ship blows the hole into the tram, `_040_50` if the party stalls (45 s, ours).
+- **ours**: the pause of 1 s between two lines, the stop after such a remark, and what is left out. In the last fight both transcripts have only some of the calls; which of our four waves each goes with is ours, in the order of their numbers. Sepiks's line comes 20 s after he has appeared if nobody crosses its trigger. `seq_pug_040_25` has a trigger of its number out on the mountain, but both transcripts have it in the tram: they are followed.
 
-Left out: `seq_pug_030_10`, `_030_20`, `_040_10`, `_060_15`, `_060_30` and `_060_40` (no speech in the content), `_050_40` (no sound), `_040_20`, `_040_40` and `_040_50` (several remarks and no length: whether they end by themselves is not known), `_040_31`, `_040_32`, `_040_33` and `_040_36` (which side a ship comes from, where the snipers are: in neither transcript, and nothing says when), `_070_25`, `_070_30`, `_070_60`, `_070_70` and `_070_75` (in neither transcript: nothing says when).
+Left out: `seq_pug_030_10`, `_030_20`, `_040_10`, `_060_15`, `_060_30` and `_060_40` (no speech in the content), `_050_40` (no sound), `_040_20`, `_040_31`, `_040_32`, `_040_33` and `_040_36` (the weather, which side a ship comes from, where the snipers are, how far down it is: in neither transcript, and nothing says when), `_070_25`, `_070_30`, `_070_60`, `_070_70` and `_070_75` (in neither transcript: nothing says when).
 
 ## Values that are not content rows
 

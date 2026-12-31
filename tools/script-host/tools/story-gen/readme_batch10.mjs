@@ -21,10 +21,10 @@ has gone by is left out, and nothing in the mission waits on one. The file lists
 
 - **row**: the lines, their numbers and lengths, and the triggers named for them. What a line says was read from the content's own subtitles, which are not repeated here.
 - **community**: the order and the occasions, from two transcripts of the original: destinypedia and Ishtar Collective, ${m.title}.
-- **inferred**: that our step is the occasion the transcripts describe.
-- **ours**: the pause of 1 s between two lines, and what is left out.${m.voice.ours ? ` ${m.voice.ours}` : ""}
+- **inferred**: that our step is the occasion the transcripts describe${m.voice.one ? `, and that the game says one remark of a row that has several and no length of its own (\`say_one()\`): they lie in a block of a class of its own (\`0x80800850\`), are other ways to say the same, and the transcripts have only one: ${m.voice.one}` : ""}.
+- **ours**: the pause of 1 s between two lines, ${m.voice.one ? "the stop after such a remark, " : ""}and what is left out.${m.voice.ours ? ` ${m.voice.ours}` : ""}
 
-Left out: ${m.voice.left}.
+${m.voice.left ? `Left out: ${m.voice.left}.` : "None is left out."}
 
 `;
 
@@ -217,9 +217,10 @@ const MOUNTAIN = {
   voice: {
     bundle: "bundle_67755624",
     rows: 39,
-    said: "16 of the 35 lines are said",
+    said: "18 of the 35 lines are said",
+    one: "`_040_40` as the ship blows the hole into the tram, `_040_50` if the party stalls (45 s, ours)",
     ours: "In the last fight both transcripts have only some of the calls; which of our four waves each goes with is ours, in the order of their numbers. Sepiks's line comes 20 s after he has appeared if nobody crosses its trigger. `seq_pug_040_25` has a trigger of its number out on the mountain, but both transcripts have it in the tram: they are followed.",
-    left: "`seq_pug_030_10`, `_030_20`, `_040_10`, `_060_15`, `_060_30` and `_060_40` (no speech in the content), `_050_40` (no sound), `_040_20`, `_040_40` and `_040_50` (several remarks and no length: whether they end by themselves is not known), `_040_31`, `_040_32`, `_040_33` and `_040_36` (which side a ship comes from, where the snipers are: in neither transcript, and nothing says when), `_070_25`, `_070_30`, `_070_60`, `_070_70` and `_070_75` (in neither transcript: nothing says when)",
+    left: "`seq_pug_030_10`, `_030_20`, `_040_10`, `_060_15`, `_060_30` and `_060_40` (no speech in the content), `_050_40` (no sound), `_040_20`, `_040_31`, `_040_32`, `_040_33` and `_040_36` (the weather, which side a ship comes from, where the snipers are, how far down it is: in neither transcript, and nothing says when), `_070_25`, `_070_30`, `_070_60`, `_070_70` and `_070_75` (in neither transcript: nothing says when)",
   },
   provenance: `${NOCAP("each phase's name says what it does (landing, intro to the gondola, the gondola, the mountain climb, the mountain top, the boss fight, the cave after the mountain is clear), the two cinematic phases are first and last by their names, and every phase that names a location names peak")}
 
@@ -265,9 +266,10 @@ const WALLS = {
   voice: {
     bundle: "bundle_df5c1ea0",
     rows: 22,
-    said: "14 of the 21 lines are said",
+    said: "15 of the 21 lines are said",
+    one: "`_060_35` as more Splicers appear",
     ours: "The line on the cut metal is in neither transcript: it is given to the rocketyard by the name of its trigger, `pt_welderarea`.",
-    left: "`seq_bea_030_10`, `_030_20`, `_040_30` and `_050_30` (no sound in the content), `_040_50` (no speech in it), `_040_40` (no subtitle, in neither transcript), `_060_35` (three remarks and no length: whether it ends by itself is not known)",
+    left: "`seq_bea_030_10`, `_030_20`, `_040_30` and `_050_30` (no sound in the content), `_040_50` (no speech in it), `_040_40` (no subtitle, in neither transcript)",
   },
   provenance: `${NOCAP("each phase's name says where it goes (highway, breach, graveyard, rocketyard) and its objective rows name that place as the phase's location, the intro and the reveal are first and last by their names, and the mission's own bundles are served in the slice set of the same name")}
 
@@ -315,9 +317,10 @@ const PLAGUE = {
   voice: {
     bundle: "bundle_ed59edab",
     rows: 41,
-    said: "18 of the 27 lines are said",
+    said: "19 of the 27 lines are said",
+    one: "`_030_025` on the way along the bluff, where its trigger lies",
     ours: "The scan of the dead Vandal is written with them (`hound_rocketyard_splicer_ghost_link`), because a line asks for it; it holds nothing. Two triggers carry the number of a line which both transcripts have elsewhere (`030_020` after the foundry is clear, `040_035` once the shield is open): the transcripts are followed.",
-    left: "`cdm_hou_010_020`, `_040_010`, `_040_015`, `_040_020`, `_040_030` and `_060_015` (no speech in the content), `_030_025` (three remarks and no length: whether it ends by itself is not known), `_070_020` and `_070_030` (the tank wakes the guns again and that is stopped: our fight has no such step)",
+    left: "`cdm_hou_010_020`, `_040_010`, `_040_015`, `_040_020`, `_040_030` and `_060_015` (no speech in the content), `_070_020` and `_070_030` (the tank wakes the guns again and that is stopped: our fight has no such step)",
   },
   provenance: `${NOCAP("each phase's name, and the names of its objectives and squads, say where it is (the rocketyard, the foundry, the bluff, the bunker, the trenches), the foundry, bluff, bunker and trenches bundles are named for those places, and the mission's own bundles are served in one slice set each")}
 
@@ -348,7 +351,7 @@ const PLAGUE = {
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); the conditions of every trigger; the bundles' own triggers (their volumes carry other names); the region names of three slice sets.",
   notWritten: [
     "The music (`0xed59edab`), the objectives' own incoming and completion lines beyond waiting on them (the content has nothing in them).",
-    "The bunker's dialogue triggers `bunker_dialogue_30_20` and `bunker_dialogue_040_035` and the voice bundle's `dialogue_hound_030_020` and `dialogue_hound_bluff_030_25`.",
+    "The bunker's dialogue triggers `bunker_dialogue_30_20` and `bunker_dialogue_040_035` and the voice bundle's `dialogue_hound_030_020`.",
     "The bundles' triggers (the bluff's three, the bunker's four, the foundry's six; their volumes carry other names), shield barriers, scorch and light-up server objects and enemy objectives.",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
@@ -365,9 +368,9 @@ const COMPLETE = {
   voice: {
     bundle: "bundle_3c1908b9",
     rows: 23,
-    said: "12 of the 13 lines are said",
+    said: "All 13 lines are said",
+    one: "but none of this mission's `_040_011`. Its volume lies at the shaft's door, so it is given to a party that waits there for 10 s (ours)",
     ours: "The bundle has a volume for most lines (`dialog_<number>_filter_volume`), which nothing reports; they agree with the places of our steps.",
-    left: "`msm_pit_040_011` (two remarks and no length: whether it ends by itself is not known)",
   },
   provenance: `${NOCAP("each phase's name says where it is and what it asks (the penthouse: go there, interact; the atrium: open the door, get the data, defend it; then the end), the phase bundle's objectives carry the same names, and the mission's own bundles are served in one slice set each (the courtyard 40, the penthouse 136, the atrium 0)")}
 

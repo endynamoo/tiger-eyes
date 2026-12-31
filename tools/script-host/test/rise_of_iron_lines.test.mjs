@@ -22,7 +22,7 @@ const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/s
 // an object destroyed (or what the third says: taken, used); or the slice set it enters
 const MISSIONS = [
   {
-    world: "mission_beagle", voice: "bundle_df5c1ea0", count: 14, slow: 45,
+    world: "mission_beagle", voice: "bundle_df5c1ea0", count: 15, slow: 45,
     walk: {
       phase_highway_gameplay: [[8, "d7bf1a45:pt_approach_wall"], [18, "e2277a66:phase_highway_gameplay.pt_dialog"]],
       phase_goto_graveyard: [[5, "e2277a66:phase_goto_graveyard.pt_audio_fallen"]],
@@ -30,7 +30,7 @@ const MISSIONS = [
     },
   },
   {
-    world: "mission_hound", voice: "bundle_ed59edab", count: 18, slow: 100,
+    world: "mission_hound", voice: "bundle_ed59edab", count: 19, slow: 100,
     walk: {
       phase_rocketyard_intro: [
         [48, "cb140fae:phase_rocketyard_intro.hound_10_30_dialogue_player_trigger"],
@@ -38,7 +38,7 @@ const MISSIONS = [
         [84, "ed59edab:dialogue_hound_030_010_player_trigger"],
       ],
       phase_foundry_arrival: [[8, "9d3694b6:hound_foundry_start_encounter_player_trigger"]],
-      phase_bluff_plaguelands: [[20, "ed59edab:dialogue_hound_bluff_ext_player_trigger"]],
+      phase_bluff_plaguelands: [[20, "ed59edab:dialogue_hound_bluff_ext_player_trigger"], [50, "ed59edab:dialogue_hound_bluff_030_25_player_trigger"]],
       phase_bunker_takedown: [
         [120, "cb140fae:phase_bunker_takedown.bunker_dialogue_50_10_player_trigger"],
         [215, "7aae6008:bunker_int_destruct_2.o_siva_tendril_cloud"],
@@ -53,7 +53,7 @@ const MISSIONS = [
     },
   },
   {
-    world: "mission_pitbull", voice: "bundle_3c1908b9", count: 12, slow: 80,
+    world: "mission_pitbull", voice: "bundle_3c1908b9", count: 13, slow: 80,
     walk: {
       pitbull_penthouse_goto_phase: [[0, 40], [55, "af720cf5:pitbull_penthouse_goto_phase.dialog_030_010_start_trigger"]],
       pitbull_penthouse_interact_phase: [[0, 136]],
@@ -74,7 +74,7 @@ const MISSIONS = [
     },
   },
   {
-    world: "mission_pug", voice: "bundle_67755624", count: 16, slow: 60,
+    world: "mission_pug", voice: "bundle_67755624", count: 18, slow: 60,
     walk: {
       phase_mountain_climb: [[20, "898e3eb8:phase_mountain_climb.pt_climb_050_30"]],
       phase_boss_fight: [
@@ -87,8 +87,8 @@ const MISSIONS = [
 
 const read = (file) => readFileSync(file, "utf8").replace(/\r/g, "");
 const folder = (world) => join(SCRIPTS, world, "es", world, world);
-const said = ({ world, voice }) => [...read(join(folder(world), `${voice}.es`)).matchAll(/^ {4}say\((\w+), (\d+), (\d+)\)/gm)]
-  .map(([, row, first, last]) => ({ row, first: Number(first), last: Number(last) }));
+const said = ({ world, voice }) => [...read(join(folder(world), `${voice}.es`)).matchAll(/^ {4}say(?:_one)?\((\w+), (\d+), (\d+)(?:, (\d+))?\)/gm)]
+  .map(([, row, first, last, longest]) => ({ row, first: Number(first), last: Number(last), longest: longest && Number(longest) }));
 
 for (const m of MISSIONS) {
   describe(`${m.world}: the script of its voice lines`, () => {
@@ -149,8 +149,11 @@ async function replay({ world, voice, walk }, { every, seconds, wipeAt }) {
         const now = c.state.playing?.id;
         if (now !== undefined && playing.get(c.item.typeIndex) !== now) {
           const row = rows.get(c.item.typeIndex);
-          heard.push({ row: row.name, t: tick / session.tickHz, end: tick / session.tickHz + row.sequenceDurationSeconds, after: tick > (wipeAt ?? Infinity) * session.tickHz });
+          // a row of several remarks has no length: it ends where the script stops it
+          const end = row.sequenceDurationSeconds ? tick / session.tickHz + row.sequenceDurationSeconds : Infinity;
+          heard.push({ row: row.name, t: tick / session.tickHz, end, after: tick > (wipeAt ?? Infinity) * session.tickHz });
         }
+        if (now === undefined) for (const h of heard) if (h.row === rows.get(c.item.typeIndex).name && h.end === Infinity) h.end = tick / session.tickHz;
         playing.set(c.item.typeIndex, now);
       }
     }
@@ -178,11 +181,21 @@ for (const m of MISSIONS) {
   describe(`${m.world}: its voice lines on the content export`, { skip }, () => {
     const order = said(m).map((l) => l.row);
 
+    it("a row without a length is said by say_one, and only such a row", () => {
+      const rows = readBundlesFile(bundlesPathFor(m.world, process.env));
+      const mine = (rows.bundles ?? rows).find((b) => b.bundle >>> 0 === parseInt(m.voice.slice(7), 16)).rows;
+      for (const l of said(m)) assert.equal(!l.longest, mine.find((r) => r.name === l.row).sequenceDurationSeconds > 0, l.row);
+    });
+
     it("a party that takes its time hears every line, once and in order, none over another", async () => {
       const { heard, complete } = await replay(m, { every: m.slow, seconds: 3600 });
       console.log(`# ${m.world}: ${heard.map((h) => `${h.row}@${h.t.toFixed(0)}`).join(" ")}, complete at ${complete}`);
       assert.deepEqual(heard.map((h) => h.row), order);
       apart(heard);
+      for (const { row, longest } of said(m).filter((l) => l.longest)) {
+        const h = heard.find((x) => x.row === row);
+        assert.ok(Math.abs(h.end - h.t - longest - 1) < 0.2, `${row} is stopped after ${h.end - h.t} s`);
+      }
       assert.ok(complete > 0, "the mission ends");
     });
 

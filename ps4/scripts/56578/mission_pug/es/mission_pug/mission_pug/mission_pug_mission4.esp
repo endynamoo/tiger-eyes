@@ -76,10 +76,10 @@ def wait_fall(boss):
 script sc_moments():
     pt_climb_050_30.reset()
     sleep_until(pt_climb_050_30.is_triggered())
-    bundle_67755624.reach(6)
+    bundle_67755624.reach(7)
 
 script main():
-    bundle_67755624.reach(5)
+    bundle_67755624.reach(6)
     sc_moments.wake()
     obj_ascend_mountain.announce()
     place_group([sq_campfire_0, sq_campfire_1])

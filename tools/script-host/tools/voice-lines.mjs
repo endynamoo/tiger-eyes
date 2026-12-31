@@ -14,6 +14,9 @@
 // the subtitles tag at +0x2c). A line without a sound tag was cut. The subtitles tag (0x8080035a) holds the line hashes and one bank
 // per language, English first; a bank's text is UTF-8 with every
 // character lowered by a number each piece names (decodePart).
+// Lines said one after the other lie in a block of the class 0x808003be, whose seconds (+0x08) are the row's. All 277 rows with speech
+// and no length have several lines and a block of the class 0x80800850. By their words they are other ways to say the same, and the
+// transcripts of three missions have one of each: so the game says one of them (inferred).
 
 import { pathToFileURL } from "node:url";
 import { EMPTY, hex, loadGibbon, openSet } from "../../ps4_setup/d1-worlds.mjs";
@@ -96,7 +99,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const rows = voiceLines(g, openSet(g, packages), world, parseInt(bundle, 16) >>> 0);
   if (!rows) throw new Error(`${world} has no bundle ${bundle}`);
   for (const r of rows) {
-    console.log(`${r.name}  ${r.duration ? `${r.duration.toFixed(1)} s` : "no length"}${r.lines.length ? "" : "  (no speech)"}`);
+    console.log(`${r.name}  ${r.duration ? `${r.duration.toFixed(1)} s` : r.lines.length > 1 ? "no length, one of these is said" : "no length"}${r.lines.length ? "" : "  (no speech)"}`);
     for (const l of r.lines) console.log(`    ${hex(l.speaker)} ${l.seconds.toFixed(1)} s${l.silent ? " NO SOUND" : ""}: ${l.text ?? "(no subtitle)"}`);
   }
 }

@@ -33,13 +33,13 @@ script complete(): pass
 script sc_moments():
     bunker_dialogue_50_10_player_trigger.reset()
     sleep_until(bunker_dialogue_50_10_player_trigger.is_triggered())
-    bundle_ed59edab.reach(8)
+    bundle_ed59edab.reach(9)
 
 script sc_generators():
     sleep_until(not bundle_7aae6008.bunker_int_destruct_1.o_siva_tendril_cloud.is_alive() or not bundle_7aae6008.bunker_int_destruct_2.o_siva_tendril_cloud.is_alive())
-    bundle_ed59edab.reach(9)
-    sleep_until(bundle_7aae6008.targets_gone_4())
     bundle_ed59edab.reach(10)
+    sleep_until(bundle_7aae6008.targets_gone_4())
+    bundle_ed59edab.reach(11)
 
 script main():
     sc_moments.wake()

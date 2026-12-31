@@ -77,15 +77,15 @@ The test also checks that every declared member (81 of them) is a row of its bun
 
 ## Voice lines
 
-14 of the 21 lines are said. One thread of `bundle_df5c1ea0.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
+15 of the 21 lines are said. One thread of `bundle_df5c1ea0.es` says them in their order, each once, the next only after the one before has ended; a line whose moment
 has gone by is left out, and nothing in the mission waits on one. The file lists the moments; the phases and the triggers report them (`reach()`).
 
 - **row**: the lines, their numbers and lengths, and the triggers named for them. What a line says was read from the content's own subtitles, which are not repeated here.
 - **community**: the order and the occasions, from two transcripts of the original: destinypedia and Ishtar Collective, The Walls Come Down.
-- **inferred**: that our step is the occasion the transcripts describe.
-- **ours**: the pause of 1 s between two lines, and what is left out. The line on the cut metal is in neither transcript: it is given to the rocketyard by the name of its trigger, `pt_welderarea`.
+- **inferred**: that our step is the occasion the transcripts describe, and that the game says one remark of a row that has several and no length of its own (`say_one()`): they lie in a block of a class of its own (`0x80800850`), are other ways to say the same, and the transcripts have only one: `_060_35` as more Splicers appear.
+- **ours**: the pause of 1 s between two lines, the stop after such a remark, and what is left out. The line on the cut metal is in neither transcript: it is given to the rocketyard by the name of its trigger, `pt_welderarea`.
 
-Left out: `seq_bea_030_10`, `_030_20`, `_040_30` and `_050_30` (no sound in the content), `_040_50` (no speech in it), `_040_40` (no subtitle, in neither transcript), `_060_35` (three remarks and no length: whether it ends by itself is not known).
+Left out: `seq_bea_030_10`, `_030_20`, `_040_30` and `_050_30` (no sound in the content), `_040_50` (no speech in it), `_040_40` (no subtitle, in neither transcript).
 
 ## Values that are not content rows
 

@@ -24,6 +24,9 @@ script sc_moments():
     bundle_ed59edab.dialogue_hound_bluff_ext_player_trigger.reset()
     sleep_until(bundle_ed59edab.dialogue_hound_bluff_ext_player_trigger.is_triggered())
     bundle_ed59edab.reach(7)
+    bundle_ed59edab.dialogue_hound_bluff_030_25_player_trigger.reset()
+    sleep_until(bundle_ed59edab.dialogue_hound_bluff_030_25_player_trigger.is_triggered())
+    bundle_ed59edab.reach(8)
 
 script main():
     sc_moments.wake()

@@ -25,5 +25,5 @@ script main():
     obj_kill_sepiks.announce()
     bundle_85519f31.begin_boss()
     sleep_until(bundle_85519f31.boss_cleared())
-    bundle_67755624.reach(15)
+    bundle_67755624.reach(16)
     obj_kill_sepiks.finish()
