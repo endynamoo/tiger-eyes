@@ -1758,7 +1758,7 @@ mod tests {
 
         #[test]
         fn nobody_stands_still_whoever_walks_in_and_out() {
-            for (players, mission, dropouts) in [(1, false, false), (1, true, false), (2, false, false), (2, true, false), (3, false, false), (3, true, false), (3, false, true), (3, true, true)] {
+            for (players, mission, dropouts) in [(1, false, false), (1, true, false), (1, false, true), (1, true, true), (2, false, false), (2, true, false), (3, false, false), (3, true, false), (3, false, true), (3, true, true)] {
                 let bad: Vec<_> = (1..=SEEDS).filter_map(|seed| walk(seed, players, mission, dropouts).err()).collect();
                 assert!(bad.is_empty(), "{} of {SEEDS}: {}", bad.len(), bad[0]);
             }

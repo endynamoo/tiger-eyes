@@ -950,6 +950,8 @@ pub struct ActivityInstance {
     member_progress: std::collections::HashMap<(u32, i16), MemberProgress>,
     rifle_requested: bool,
     squad_live: crate::sense::SquadObservations,
+    /// Rows whose B this client was sent: its next report says only what differs ([`Self::take_told`]).
+    told: Vec<crate::sense::ToldRow>,
     squad_hold_logged: Option<usize>,
     /// Host incidents waiting to be sent (see [`MissionStep::incident`]).
     pending_incidents: Vec<(u32, Vec<u8>)>,
@@ -1352,6 +1354,7 @@ impl ActivityInstance {
             member_progress: Default::default(),
             rifle_requested: false,
             squad_live: crate::sense::SquadObservations::default(),
+            told: Vec::new(),
             squad_hold_logged: None,
             pending_incidents: Vec::new(),
             pending_envelopes: Vec::new(),
@@ -2549,6 +2552,27 @@ impl ActivityInstance {
         self.follow_clock(now);
         let runs_the_world = self.group.as_ref().is_none_or(|g| g.runs_the_area());
         let public = self.public.as_mut().filter(|p| p.is_public_instance())?;
+        // Before the grant: with it the game fills each squad up by what it knows to be lost.
+        let squads = if runs_the_world { public.take_squads_over() } else { Vec::new() };
+        if !squads.is_empty() {
+            let built = public.encode_routed_delta(&squads).and_then(|mut payload| {
+                let stamp = self.sensor_stamp.as_mut().ok_or("no stamp mode (D1_AH_SENSOR_STAMP)")?;
+                stamp.stamp_init(&mut payload, now, false, crate::codec::SchemaCodec::sensor_stamp_bit)?;
+                Ok(payload)
+            });
+            match built {
+                Ok(payload) => {
+                    tracing::info!("⭐ public instance {:#x}: this member is told what {} squads have lost before it gets the area", self.ah_id, squads.len());
+                    self.told.extend(squads.into_iter().filter_map(|c| {
+                        Some((crate::rows::RowKey { group: c.name_hash, kind: c.name_i8, index: c.name_sub }, c.b_value?.1))
+                    }));
+                    self.sensors_sent += 1;
+                    self.last_pushed = now;
+                    return Some(AhPush::new(self.ah_id, AhMessage::SensorAuthUpdate { payload }));
+                }
+                Err(e) => tracing::warn!("public instance {:#x}: what the squads have lost was not sent, they come back whole: {e}", self.ah_id),
+            }
+        }
         if let Some(grant) = if runs_the_world { public.take_over() } else { public.hand_over() } {
             let built = grant.and_then(|mut payload| {
                 let stamp = self.sensor_stamp.as_mut().ok_or("no stamp mode (D1_AH_SENSOR_STAMP)")?;
@@ -4134,6 +4158,7 @@ impl ActivityInstance {
                     p.ambient_sense(&update.counts, &update.squads);
                     p.ambient_row_states(&update.rows);
                     p.ambient_losses(&update.tallies);
+                    p.squads_sensed(&update.rows);
                 }
             }
             if let Some(c) = self.crucible.as_mut() {
@@ -4173,6 +4198,11 @@ impl ActivityInstance {
     }
 
     pub fn set_sense_ready(&mut self, ready: bool) { self.squad_live.set_ready(ready); }
+
+    /// What this client was told of its rows' B since the last call, for the decoder of its reports.
+    pub fn take_told(&mut self) -> Vec<crate::sense::ToldRow> {
+        std::mem::take(&mut self.told)
+    }
 
     /// Arm the timed mission steps (see [`MissionStep`]).
     pub fn set_mission_steps(&mut self, steps: std::collections::HashMap<u16, Vec<MissionStep>>) {
@@ -8239,6 +8269,58 @@ mod tests {
         assert_eq!(init_of(&delta), 0, "a delta");
         assert_ne!(delta, full);
         assert!(i.sensor_due(t2 + Duration::from_millis(300)).is_none(), "nothing more is due");
+    }
+
+    /// #1226, #1865: a member who gets a public area from another is told first what its squads have lost, through the client's own
+    /// codec, and is granted it then; and its reports are read from there on. Needs the eboot. Synthetic ids and values.
+    #[test]
+    fn an_area_comes_with_what_its_squads_have_lost() {
+        if !crate::eboot_or_skip("an_area_comes_with_what_its_squads_have_lost") {
+            return;
+        }
+        use crate::public_host::*;
+        use crate::public_registry::{InstanceKey, PublicRegistry};
+        use std::sync::{Arc, Mutex};
+        let mut text: String = (0..16).map(|n| format!("0xeaaf16e2 0xc {n} 1 0\n")).collect();
+        text.push_str("0x12345678 0x1 3 1 1\n");
+        let key = InstanceKey::Bubble { destination: crate::open_world::Destination::Earth, region: 56 };
+        let list = PublicRegionList::parse(key, "t", &text);
+        let codec: Arc<dyn crate::codec::AhWireCodec> = Arc::new(crate::codec::SchemaCodec);
+        let frames = PublicHost::build_frames(&[list.clone()], &entry_frame_encoder(codec.clone(), 0));
+        let p = PublicHost::new(Arc::new(frames), Arc::new(Mutex::new(PublicRegistry::new(1)))).with_personal_frames(&[list], personal_frame_encoder(codec, 0));
+        let (mut i, now) = instance();
+        i.set_public_host(p);
+        i.set_sensor_stamp();
+        i.set_activity_name("act_cosmo_m1_dome_a");
+        let mut img = vec![0u8; 0x100];
+        img[JOIN_SESSION_TYPE] = 3;
+        img[JOIN_MISSION_HOST..JOIN_MISSION_HOST + 8].copy_from_slice(&0xD1A0_0000_0000_7F22u64.to_le_bytes());
+        img[JOIN_IDENTITY + 0x18..JOIN_IDENTITY + 0x20].copy_from_slice(&0xD100_0000_0000_0201u64.to_le_bytes());
+        i.on_client_message(&ClientMessage::from_struct_image(3, &img).unwrap(), now);
+        let mut udt21 = vec![0u8; 0x220];
+        udt21[0x158..0x15C].copy_from_slice(&56u32.to_le_bytes());
+        udt21[0x15C..0x160].copy_from_slice(&0x811C_9DC5u32.to_le_bytes());
+        i.on_client_message(&ClientMessage::ClientAuthoritativeDataUpdate { struct_image: udt21 }, now);
+        let t1 = now + Duration::from_secs(6);
+        i.heartbeat_due(t1).expect("heartbeat");
+        let schemas = d1_rsat::schemas().unwrap();
+        let next = |i: &mut ActivityInstance| match i.sensor_due(t1).map(|p| p.message) {
+            Some(AhMessage::SensorAuthUpdate { payload }) => Some(d1_rsat::sensor::decode_frame(schemas, &payload).unwrap()),
+            _ => None,
+        };
+        assert_eq!(next(&mut i).expect("the full list").entries.len(), 17);
+        let (row, b) = test_support::another_ran_a_hurt_squad(i.public.as_mut().unwrap());
+        let squads = next(&mut i).expect("what the squads have lost");
+        assert!(squads.authority.is_none() && !squads.init, "a delta, before the grant");
+        assert_eq!(squads.entries.iter().map(|e| (e.name.hash, e.name.i8, e.name.sub)).collect::<Vec<_>>(), [(row.group, row.kind, row.index)]);
+        let entry = &squads.entries[0];
+        let body = d1_rsat::sensor::decode_body(schemas, &entry.body, entry.body_bits, Some((crate::row_encoders::TAG_SQUAD, &[])), Some((crate::sense::SQUAD_B_TAG, &[]))).unwrap();
+        let (_, fresh, image, _) = body.b.expect("a B part");
+        assert!(fresh, "in place of what the client had");
+        assert_eq!(image.unwrap(), b);
+        assert_eq!(i.take_told(), [(row, b)], "the decoder of its reports is told too");
+        assert!(next(&mut i).expect("the grant").authority.is_some());
+        assert!(next(&mut i).is_none() && i.take_told().is_empty());
     }
 
     /// ⭐ D1_AH_SENSOR_REPEAT_S on a public instance (run rst24): the full list re-sent every
