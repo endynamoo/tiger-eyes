@@ -61,6 +61,23 @@ class Grow(unittest.TestCase):
                     i = growing.items()[t['item']]
                     self.assertTrue(i.tier <= growing.UNCOMMON and i.needs <= level and i.cls in (3, cls), (level, t))
 
+    def test_at_level_1_they_have_what_you_were_made_with(self):
+        """The server's starting kit and the first mission's rifle. (The tables let a rifle of 25 drop at level 1, where that one hits for 5.)"""
+        for cls in range(3):
+            who = Growing('x', cls).begin(1, locked={'special', 'heavy'})
+            self.assertEqual(sorted(t['item'] for t in who.m['bag']), sorted(growing.kit(cls)))
+            self.assertEqual(set(who.wearing()), {'primary', *gear.ARMOUR})
+            self.assertEqual(who.guns(), ((growing.KHVOSTOV, 5), None, None))
+            self.assertTrue(all(growing.items()[h].cls in (3, cls) for h in growing.kit(cls)))
+            early = Growing('x', cls).begin(1, locked=set(gear.WEAPONS))
+            self.assertEqual(early.guns(), (None, None, None), 'you have not found it yet')
+
+    def test_nobody_begins_with_a_gun_far_above_yours(self):
+        for level in range(1, 41):
+            for n in range(12):
+                who = Growing(f'p{n}', n % 3).begin(level)
+                self.assertLessEqual(max(g[1] for g in who.guns() if g), growing.PLAIN * gear.attack(level), (level, n))
+
     def test_what_is_not_open_for_you_is_not_open_for_them(self):
         who = Growing('x', 0).begin(3, locked={'special', 'heavy'})
         for _ in range(30):
@@ -120,6 +137,16 @@ class Kept(unittest.TestCase):
             self.assertGreater(again.of['Anya'].level, again.of['Bex'].level)
             self.assertEqual(again.of['Anya'].guns(), team.of['Anya'].guns())
 
+    def test_who_was_away_has_been_to_the_vendors(self):
+        team = Fireteam()
+        was = team.join('Bex', 1, 3).light
+        away = team.join('Bex', 1, 25)
+        self.assertGreater(away.light, was)
+        for slot, p in Growing('Anya', 1).begin(25).wearing().items():
+            self.assertGreaterEqual(away.wearing()[slot].light, 0.9 * p.light, f'{slot}: as good as what somebody has who begins there')
+        kept = dict(away.m, bag=list(away.m['bag']))
+        self.assertEqual(team.join('Bex', 1, 25).m, kept, 'once')
+
     def test_who_was_away_is_not_left_behind_and_a_broken_file_is_nobody(self):
         team = Fireteam()
         team.join('Bex', 1, 3)
@@ -150,6 +177,29 @@ class Together(unittest.TestCase):
         self.assertTrue(all('level 3' in line for line in said), said)
         self.assertEqual(growing.Fireteam(growing.home()).of['Bex'].level, 3)
         self.assertGreater(len(growing.carried('Bex')), 1, 'the special slot is open now')
+
+    def test_after_the_first_mission_nobody_is_in_new_things_from_head_to_foot(self):
+        """You have the rifle and the kit still (a save of that moment: level 2, 1420 experience, everything at 5). They have that too, and what they found."""
+        names = [f'{n}{k}' for k in range(10) for n in ('Anya', 'Bex', 'Corin')]
+        growing.set_out(names, (0, 1, 'Titan', set(gear.WEAPONS), 0))
+        growing.came_home(names, you=(1420, 2, 'Titan', {'special', 'heavy'}, 2))
+        new = []
+        for who in growing.Fireteam(growing.home()).of.values():
+            self.assertEqual(who.level, 2)
+            new.append(sum(t['item'] not in growing.kit(who.cls) for t in who.m['bag']))
+        self.assertLessEqual(max(new), 1)
+        self.assertIn(1, new)
+        growing.set_out(names, (growing.xp_for(5), 5, 'Titan', set(), 6))
+        for who in growing.Fireteam(growing.home()).of.values():
+            self.assertGreaterEqual(min(p.light for p in who.wearing().values()), 10, 'and at level 5 it was time for something else')
+
+    def test_a_slot_that_has_opened_since(self):
+        """The first mission begins without a rifle: they carry yours, and their own the next time, also when you gave the mission up."""
+        growing.set_out(['Anya'], (0, 1, 'Titan', set(gear.WEAPONS), 0))
+        self.assertEqual(growing.carried('Anya'), [], 'nothing of their own, which is not the same as nobody')
+        self.assertEqual(growing.came_home(['Anya'], you=(0, 1, 'Titan', {'special', 'heavy'}, 0)), [])
+        growing.set_out(['Anya'], (0, 1, 'Titan', {'special', 'heavy'}, 0))
+        self.assertEqual(growing.carried('Anya'), [(growing.KHVOSTOV, 5)])
 
     def test_what_you_left_before_its_end_leaves_nothing_to_find(self):
         growing.set_out(['Anya'], (0, 20, 'Titan', set(), 4))

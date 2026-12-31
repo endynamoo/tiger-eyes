@@ -33,7 +33,9 @@ LIGHT_CAP, DECODE_CAP, SPREAD, SLOW_ZONE, SLOW_ZONE_UP = 400, {RARE: 365, LEGEND
 # ours
 KEEP = 10                       # of a slot, the one that is worn among them: as many as the game has room for
 TOP_LEVEL = 40
-SHOP_BELOW = 0.6                # what is weaker than this part of what a plain one of their level has, they replace at the vendors, as you would
+PLAIN = 1.5                     # nothing plain is so much stronger than what the level gives, as long as there is something else (the tables have a rifle of 25 for level 1)
+SHOP_BELOW = 0.6                # what is weaker than this part of what a plain one of their level has, they replace at the vendors, as you would, ...
+SHOP_AFTER = 3                  # ... but nothing so few levels old: from level 1 to 2 the number doubles, and they would come out of the first mission all in new things beside you
 
 
 class Item:
@@ -85,6 +87,23 @@ def level_of(xp):
             break
         xp, level = xp - step, level + 1
     return max(1, min(TOP_LEVEL, level))
+
+
+KHVOSTOV = 0x1CBA8A98            # the rifle of the first mission
+
+
+def kit(cls):
+    """What a new Guardian of this class has: [item hash], the armour the server's kit gives at creation (starting-kit-retail.tsv: seen for a Warlock, inferred there for the others),
+    and the first mission's rifle. Known: what the pieces are."""
+    if ('kit', cls) not in _READ:
+        at = os.path.join(gear.REPO, 'ps4', 'fixtures', '56578')
+        with open(os.path.join(at, 'items', 'item-content-index.tsv'), encoding='utf-8') as f:
+            hashes = {int(r[1]): int(r[0], 16) for r in (line.split('\t') for line in f if line.startswith('0x'))}
+        with open(os.path.join(at, 'characters', 'starting-kit-retail.tsv'), encoding='utf-8') as f:
+            row = next(line.split('\t')[1] for line in f if line.startswith(f'{cls}\t'))
+        some = [hashes[int(x.split(':')[1])] for x in row.strip().split(',')]
+        _READ['kit', cls] = [KHVOSTOV] + [h for h in some if h in items() and items()[h].slot in gear.ARMOUR]
+    return _READ['kit', cls]
 
 
 def xp_for(level):
@@ -154,10 +173,12 @@ class Growing:
         return random.Random(f"growing:{self.name}:{self.m['done']}:{self.m['next']}")
 
     def begin(self, level=1, locked=()):
-        """What somebody of this level has who has only just come: a plain one of what drops there, for each slot that is open."""
+        """What somebody of this level has who has only just come: at level 1 what you were made with yourself (kit), later a plain one of what drops there for each slot that is open."""
         self.m['xp'] = xp_for(level)
         rng = self.rng()
-        for slot in DROPS:
+        for hash_ in kit(self.cls) if level == 1 else ():
+            self._keep(hash_, gear.attack(1))
+        for slot in DROPS if level > 1 else ():
             if slot not in locked:
                 self._plain(slot, rng)
         self.wear(locked=locked)
@@ -168,15 +189,18 @@ class Growing:
         pool = [h for t in (COMMON, UNCOMMON) for h in band_pool(t, slot, self.cls, self.level) if items()[h].needs <= self.level]
         if not pool:
             return None
-        hash_ = rng.choice(pool)
-        return self._keep(hash_, band_light(hash_, gear.attack(self.level), self.level) or gear.attack(self.level))
+        usual = gear.attack(self.level)
+        light = {h: band_light(h, usual, self.level) or usual for h in pool}
+        hash_ = rng.choice([h for h in pool if light[h] <= PLAIN * usual] or pool)
+        return self._keep(hash_, light[hash_])
 
     def shop(self, rng, locked=()):
         """What the vendors are for: a plain one for every open slot that has nothing, or only what they have long outgrown."""
         best = {}
         for p in self.pieces():
             best[p.slot] = max(best.get(p.slot, 0), p.light)
-        return [t for t in (self._plain(s, rng) for s in DROPS if s not in locked and best.get(s, 0) < SHOP_BELOW * gear.attack(self.level)) if t]
+        old = min(SHOP_BELOW * gear.attack(self.level), gear.attack(max(0, self.level - SHOP_AFTER)))
+        return [t for t in (self._plain(s, rng) for s in DROPS if s not in locked and best.get(s, 0) < old) if t]
 
     def _keep(self, hash_, light):
         thing = {'id': self.m['next'], 'item': hash_, 'light': light}
@@ -263,12 +287,15 @@ class Fireteam:
             pass
 
     def join(self, name, cls, your_level=1, locked=()):
-        """Somebody who comes along; at your level when they are new, and never left far behind for having been away."""
+        """Somebody who comes along; at your level when they are new, and never left far behind for having been away: they have been to the vendors since."""
         who = self.of.get(name)
         if who is None:
             who = self.of[name] = Growing(name, cls).begin(your_level, locked)
-        elif who.level < your_level:
+            return who
+        if who.level < your_level:
             who.m['xp'] = xp_for(your_level)
+            who.shop(who.rng(), locked)
+        who.wear(locked=locked)                                    # (a slot may have opened since)
         return who
 
     def after(self, names, xp, locked=(), where=None, finished=True):
@@ -296,7 +323,7 @@ def home():
 def yours():
     """(experience, level, class, locked slots, activities finished) of your own Guardian on this PC's servers; None when there is no save to read."""
     try:
-        return gear.Bag().you()
+        return gear.Bag(names=False).you()
     except Exception as e:                                     # (the item manager says no in its own words; nobody grows, and the match goes on)
         print(f'growing: your save cannot be read ({e})')
         return None
@@ -319,7 +346,7 @@ def set_out(names, you=None):
 def carried(name):
     """[(item hash, Attack)] of somebody who grows with you; None for everybody else, and while it is off (CB_GROWING)."""
     who = Fireteam(home()).of.get(name) if os.environ.get('CB_GROWING') == '1' else None
-    return who and [g for g in who.guns() if g]
+    return None if who is None else [g for g in who.guns() if g]          # (an empty list: no slot of theirs is open yet, and they carry what you carry)
 
 
 def came_home(names, match=False, you=None):

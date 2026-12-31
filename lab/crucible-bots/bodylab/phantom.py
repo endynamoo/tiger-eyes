@@ -512,7 +512,8 @@ def dress(game, index, say):
             blob[o:o + 8] = mine[o:o + 8]
             kept += 1
     name = people.seated().get(index)
-    guns = arm(blob, lo, growing.carried(name) or people.loadout(name)) if name and os.environ.get('CB_PEOPLE_GUNS', '1') == '1' else 0
+    bag = growing.carried(name)
+    guns = arm(blob, lo, people.loadout(name) if bag is None else bag) if name and os.environ.get('CB_PEOPLE_GUNS', '1') == '1' else 0
     pieces = dress_up(game, blob, lo, index, say) if name else 0
     with p.frozen():
         p.write(r1 + lo, bytes(blob))

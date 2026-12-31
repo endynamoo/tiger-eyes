@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What a bot or your own AI-played Guardian wears out of what it has (lab/crucible-bots/bodylab/gear.py)."""
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 
 LAB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lab', 'crucible-bots', 'bodylab')
@@ -12,6 +14,25 @@ from gear import Piece  # noqa: E402
 
 def gun(id, light, slot='primary', type='Auto Rifle', **more):
     return Piece(id, slot, light, name=str(id), type=type, **more)
+
+
+class Session(unittest.TestCase):
+    def test_the_save_is_that_of_the_session_the_bots_play_in(self):
+        """matchbots.py is told where the sessions are in a word of its own; the item manager has another for it, and would look elsewhere."""
+        with tempfile.TemporaryDirectory() as d:
+            run, store = os.path.join(d, 'staging', 'full-game', 'run'), os.path.join(d, 'store')
+            os.makedirs(run), os.makedirs(store)
+            with open(os.path.join(run, 'server.env'), 'w', encoding='utf-8') as f:
+                f.write(f'D1_STORE=1\nD1_STORE_DIR={store}\n')
+            save = os.path.join(store, 'account-1.json')
+            with open(save, 'w', encoding='utf-8') as f:
+                f.write('{}')
+            env = {k: v for k, v in os.environ.items() if not k.startswith('D1_')}
+            env.update(D1_RUN_STAGING=os.path.join(d, 'staging'), D1_ITEM_MANAGER_DATA=os.path.join(d, 'data'), D1_ITEM_MANAGER_NO_FETCH='1', PYTHONDONTWRITEBYTECODE='1')
+            code = "import os, sys, gear; gear.same_session(); sys.path.insert(0, os.path.join(gear.REPO, 'tools', 'item_manager')); import item_manager; print(item_manager.store_file())"
+            for more, there in (({}, True), ({'D1_STAGING': os.path.join(d, 'elsewhere')}, False)):
+                got = subprocess.run([sys.executable, '-c', code], cwd=LAB, env={**env, **more}, capture_output=True, text=True)
+                self.assertEqual(os.path.normcase(got.stdout.strip()) == os.path.normcase(save), there, got.stderr[-600:])
 
 
 class Numbers(unittest.TestCase):

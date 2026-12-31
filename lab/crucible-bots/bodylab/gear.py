@@ -165,15 +165,23 @@ def _needs():
         return {int(r[0]): int(r[13]) for r in rows if len(r) > 13}
 
 
+def same_session():
+    """The item manager finds the running session by D1_STAGING, and the bots are told it as D1_RUN_STAGING (d1-native-run.py): so that both mean the same one. Before it is loaded."""
+    if os.environ.get('D1_RUN_STAGING'):
+        os.environ.setdefault('D1_STAGING', os.environ['D1_RUN_STAGING'])
+
+
 class Bag:
     """What your own Guardian has in the running session on this PC. Reads its save the way the item manager does and equips through it: the server
     pushes the change to the game, as after an equip on the character screen, and keeps a copy of the save first."""
 
-    def __init__(self):
+    def __init__(self, names=True):
+        """names: load what the things are called and are, which the item manager may have to fetch the first time. you() needs none of it."""
+        same_session()
         sys.path.insert(0, os.path.join(REPO, 'tools', 'item_manager'))
         import item_manager
         self.m = item_manager
-        if not self.m.ITEMS:
+        if names and not self.m.ITEMS:
             self.m.ITEMS.update(self.m.load_items())
         os.makedirs(self.m.W(self.m.WORK), exist_ok=True)          # (the page makes it when it starts; here nobody may have opened one)
         self.needs = _needs()
