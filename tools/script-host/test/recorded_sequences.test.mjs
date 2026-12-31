@@ -110,8 +110,9 @@ describe("recorded sequences in the scripts", () => {
   });
 });
 
-// A replay of one world: the plays and stops of its sequence rows as [name, "play"|"stop", part, script seconds, wiped].
-async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad", "trigger", "interactable", "cinematic", "ready"], script = () => undefined, scripts = SCRIPTS, phaseIndex = 0 }) {
+// A replay of one world: the plays and stops of its sequence rows as [name, "play"|"stop", part, script seconds, wiped]. `parts` is each part a
+// playing row has been given, as [name, part, script seconds]; `at` sends the client's message at that script second.
+async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad", "trigger", "interactable", "cinematic", "ready"], script = () => undefined, scripts = SCRIPTS, phaseIndex = 0, at = [] }) {
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(world, process.env));
   const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(scripts, world)), bundles);
@@ -130,6 +131,7 @@ async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad",
   }
   const seen = [];
   const sections = []; // of a score: [mask, script seconds]
+  const parts = [];
   const playing = new Map(); // row -> the playing id: a part change keeps it
   let wiped = false;
   let tick = 0;
@@ -146,7 +148,12 @@ async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad",
         const what = id === undefined ? (playing.has(key) ? "stop" : undefined) : playing.get(key) === id ? undefined : "play";
         if (what) seen.push([rows.get(key)?.name, what, c.state.pairs?.[0]?.name, tick / session.tickHz, wiped]);
         if (id === undefined) playing.delete(key);
-        else playing.set(key, id);
+        else {
+          playing.set(key, id);
+          const part = c.state.pairs?.[0]?.name;
+          const name = rows.get(key)?.name;
+          if (part !== undefined && parts.findLast((p) => p[0] === name)?.[1] !== part) parts.push([name, part, tick / session.tickHz]);
+        }
       }
     }
   };
@@ -159,9 +166,10 @@ async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad",
       send({ type: "hard_wipe" });
     }
     script({ tick, hz: session.tickHz, send, rows: all });
+    for (const [second, message] of at) if (tick === Math.round(second * session.tickHz)) send(message);
     send({ now: tick, type: "tick" });
   }
-  return { seen, rows, sections, completeAt, plays: (name) => seen.filter((s) => s[0] === name && s[1] === "play") };
+  return { seen, rows, sections, parts, completeAt, plays: (name) => seen.filter((s) => s[0] === name && s[1] === "play") };
 }
 
 const world = "act_mars_m01_valley";
@@ -444,6 +452,33 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
     cue("0x7", "no_such_row", "0x1");
     assert.deepEqual(sent, [[31, 3], [31, 7], [31, 0]]);
   });
+
+  // the party walks through the strike: the launch tubes, the throne, the moon bay
+  const areas = (world) => {
+    const { slices } = readBundlesFile(bundlesPathFor(world, process.env));
+    return [[1, 24], [100, 64], [125, 56]].map(([second, set]) => [second, { type: "active_bundles", bundles: slices.find((s) => s.slice_set === set).bundles }]);
+  };
+  for (const [world, bay] of [["strike_vampire", 0x9f24395b]]) {
+    it(`replay: The Shadow Thief's music (${world}) brings in one part after the other and stops with Taniks, then the end piece plays`, async () => {
+      const { seen, parts, plays, completeAt } = await replay(world, { seconds: 600, at: areas(world) });
+      assert.ok(completeAt, "the strike completes");
+      assert.deepEqual(parts.filter((p) => p[0] === "music_cue1").map((p) => p[1]), [1, 3, 31, 63, 127, 255, 511, 1023, 2047]);
+      const music = seen.filter((s) => /^music_/.test(s[0]));
+      assert.deepEqual(music.map((s) => `${s[0]} ${s[1]}`), ["music_cue1 play", "music_intro play", "music_cue1 stop", "music_outro play"]);
+      assert.ok(music[2][3] <= completeAt && music[3][3] >= completeAt, `stops at ${music[2][3]}, complete at ${completeAt}, the end piece at ${music[3][3]}`);
+      assert.equal(plays("music_cue1")[0][2], 1);
+    });
+
+    it(`replay: the last part of The Shadow Thief's music (${world}) comes 72 s after a sniper of his left side falls`, async () => {
+      const { bundles } = readBundlesFile(bundlesPathFor(world, process.env));
+      const row = bundles.find((b) => b.bundle >>> 0 === bay).rows.find((r) => r.name === "sq_boss_left_sniper[2]");
+      const alive = (count) => ({ type: "squad_alive", bundle: bay, type_index: row.typeIndex, count });
+      // nobody plays here: only this squad is reported, so the first part is the one before
+      const { parts } = await replay(world, { seconds: 100, kinds: ["ready"], at: [[10, alive(1)], [20, alive(0)]] });
+      assert.deepEqual(parts.filter((p) => p[0] === "music_cue1").map((p) => p[1]), [1, 4095]);
+      assert.ok(Math.abs(parts.at(-1)[2] - 92) < 1, `${parts.at(-1)[2]} s`);
+    });
+  }
 
   it("replay: music that starts at a part starts there, and is stopped", async () => {
     const { seen, plays } = await replay("act_cosmo_m1_dome_a", { seconds: 200 });
