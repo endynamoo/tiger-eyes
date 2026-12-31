@@ -811,7 +811,8 @@ act_venus_m02_southern_tides	7e8804eb	seq_act_venus_m2_cue1_music	start	fallen	s
 act_venus_m02_southern_tides	7e8804eb	seq_act_venus_m2_cue1_music	stop	fallen	sq_wave3_v5	2.2	1	-
 act_venus_m02_southern_tides	7e8804eb	seq_act_venus_m2_cue1_music	stop	objective_done	phase02.pf_po_defend._player_objective	0.0	0	-
 act_venus_m02_southern_tides	7e8804eb	seq_act_venus_m2_intro_music	start	start	lifetime	0.0	1	-
-act_venus_m02_southern_tides	7e8804eb	seq_act_venus_m2_outro_music	start	report	phase02.o_m02_terminal_cage	0.7	1	loops, and no stop of it that is sure to come can be ordered
+# seq_act_venus_m2_outro_music below: recorded 0.7 s after a report of the terminal's cage, which ours opens before the way back (the moment is ours). Inferred: the party is back.
+act_venus_m02_southern_tides	7e8804eb	seq_act_venus_m2_outro_music	start	objective_done	phase02.pf_po_return._player_objective	0.7	1	-
 act_venus_m02_southern_tides	7e8804eb	seq_vn02_010_s010	start	objective_up	phase00.ch2m2_enter_bubble._player_objective	0.8	1	-
 act_venus_m02_southern_tides	7e8804eb	seq_vn02_010_s015	start	objective_done	phase00.ch2m2_enter_bubble._player_objective	0.0	1	-
 act_venus_m02_southern_tides	7e8804eb	seq_vn02_010_s015	stop	order	phase00.ch2m2_collect_loot._loot	0.0	1	ends by itself
