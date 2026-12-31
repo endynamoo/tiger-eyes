@@ -89,7 +89,7 @@ def level_of(xp):
     return max(1, min(TOP_LEVEL, level))
 
 
-KHVOSTOV = 0x1CBA8A98            # the rifle of the first mission
+KHVOSTOV = 481987224            # the rifle of the first mission
 
 
 def kit(cls):
