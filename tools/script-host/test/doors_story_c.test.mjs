@@ -149,21 +149,36 @@ describe("Cayde's Stash's gantry", { skip: liftSkip }, () => {
   });
 });
 
-async function lift() {
+// #2103: this scan used to be over after 10 s by itself.
+describe("Cayde's Stash's last scan", { skip: liftSkip }, () => {
+  it("waits for the player, and the mission ends once it is done", async () => {
+    const { completeAt, stash, tell, wait } = await lift(4);
+    wait(60);
+    assert.equal(completeAt(), undefined, "nobody has scanned yet");
+    tell({ type: "interactable", ...stash, used: true, used_stamp: 1 });
+    wait(60);
+    assert.ok(completeAt() > 60, `complete at ${completeAt()} s`);
+  });
+});
+
+async function lift(phaseIndex = 1) {
   process.env.D1_AH_SCRIPTS_DEVICE_ROWS = "1";
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(LIFT, process.env));
   const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, LIFT)), bundles);
   const session = await ActivitySession.create({
     activity: LIFT, assist: { kinds: new Set(), seconds: 20 }, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(),
-    phaseIndex: 1, scripts: synth.scripts,
+    phaseIndex, scripts: synth.scripts,
   });
+  const button = bundles.bundles.flatMap((b) => b.rows.map((r) => ({ ...r, bundle: b.bundle >>> 0 }))).find((r) => r.name === "get_item_ball_phase.pf_placement_button_loot._object");
   const ball = bundles.bundles.find((b) => b.rows.some((r) => r.name === "specops_ball_elevator_b.d_elevator"));
   const row = (name) => ball.rows.find((r) => r.name === `specops_ball_elevator_b.${name}`);
   const log = []; // "row=position"
   let tick = 0;
+  let complete;
   const take = (messages) => {
     for (const m of messages) {
+      if (m.type === "activity_complete") complete ??= tick / session.tickHz;
       if (m.type !== "rows") continue;
       for (const c of m.changes) {
         if (c.kind !== "device" || c.item.bundle >>> 0 !== ball.bundle >>> 0) continue;
@@ -180,7 +195,7 @@ async function lift() {
   };
   const stand = (monitor, count) => take(session.handle({ type: "player_monitor", bundle: ball.bundle >>> 0, typeIndex: row(monitor).typeIndex, count }));
   wait(2);
-  return { log, stand, wait };
+  return { completeAt: () => complete, log, stand, stash: { bundle: button.bundle, type_index: button.typeIndex }, tell: (message) => take(session.handle(message)), wait };
 }
 
 describe("Cayde's Stash's lift", { skip: liftSkip }, () => {
