@@ -1131,10 +1131,12 @@ mars_portal_1	b1750ab0	phase01.seq_rasputin_voice	start	report	pf_io_door1._obje
 mars_portal_1	b9bf56f5	seq_temp_persistent	start	slice	slice 00000030	0.2	1	cued by entering an area: our host has no question for a slice
 mars_portal_1	b9bf56f5	seq_temp_persistent	stop	report	pf_io_door3._object	0.0	1	nothing here starts the piece
 mars_portal_1	edfb1e57	cue_intro	start	objective_up	phase00.pf_tv_entrance._player_objective	0.0	1	-
-mars_portal_1	edfb1e57	cue1	mask:1	with_start	cue1	0.0	1	its start is not written
-mars_portal_1	edfb1e57	cue1	mask:3	report	pf_io_door1._object	0.6	1	nothing here starts the piece
-mars_portal_1	edfb1e57	cue1	start	report	o_dummy_door1	0.0	1	loops, and no stop of it that is sure to come can be ordered
-mars_portal_1	edfb1e57	cue1	stop	report	o_dummy_door2	0.0	1	nothing here starts the piece
+# cue1 below: its start is recorded with a report of the first door's dummy, some 1.3 s before the first console's objective is done (told by the line after it), so it follows that objective here (inferred).
+# Part 3 is recorded as a report of the console: read as the end of its scan; the stop as one of the second dummy: read as its going back to 0 after the second console (inferred, both).
+mars_portal_1	edfb1e57	cue1	mask:1	with_start	cue1	0.0	1	-
+mars_portal_1	edfb1e57	cue1	mask:3	order	pf_io_door1._object@1	0.6	1	-
+mars_portal_1	edfb1e57	cue1	start	objective_done	phase01.pf_io_door1._player_objective	0.0	1	-
+mars_portal_1	edfb1e57	cue1	stop	at	enc_atrium_portal1|open_door2|o_dummy_door2.set_device_position(0)	0.0	1	-
 mars_portal_1	edfb1e57	cue2	mask:1	report	pf_io_door4._object	1.9	1	nothing here starts the piece
 mars_portal_1	edfb1e57	cue2	mask:3	fallen	sq_reinf_cabal01	128.2	1	nothing recorded within 3 s before it
 mars_portal_1	edfb1e57	cue2	mask:7	fallen	sq_reinf_cabal02	45.7	1	nothing recorded within 3 s before it
