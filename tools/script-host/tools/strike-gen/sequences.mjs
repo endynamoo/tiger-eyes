@@ -269,6 +269,13 @@ export class Variant {
     return "cued by entering an area none of our squads is in";
   }
 
+  // Whether an objective is the last one the mission ends: only the results come after it.
+  closes(row) {
+    const ended = [...this.root.text.matchAll(/^(\w+) \w+$/gm)].map(([, cls]) => this.files.get(cls)).filter((f) => f?.phase)
+      .flatMap((f) => [...f.text.matchAll(/^\s+(?:(\w+)\.(?:finish|run)\(\)|done\((\w+)\))$/gm)].map((m) => `${f.phase}.${m[1] ?? m[2]}`));
+    return row.replace(/\._(player_objective|meta_objective)$/, "") === ended.at(-1);
+  }
+
   // How the cue in `file` names the sequence row, declaring it where need be; a string says why it cannot.
   handle(file, bundle, row) {
     const known = this.declared(row, bundle, true);
@@ -389,6 +396,9 @@ export class Variant {
 // why a line is left out whatever our scripts hold
 const UNUSABLE = (line, meta) => line.left_out && line.left_out !== "-" ? line.left_out : !meta ? "not a row of the export" : meta.sequenceHasBlueprint === false ? "no blueprint: the client has nothing to play" : "";
 
+// Whether a start is the closing music's or line's: it plays over the results, and ends with the activity.
+export const atTheEnd = (variants, line) => line.event === "lifetime6" || (line.event === "objective_done" && variants.length > 0 && variants.every((v) => v.closes(line.event_row)));
+
 const callOf = (expr, op) => (op.startsWith("mask:") ? `${expr}.cue_mask(${op.slice(5)})` : `${expr}.cue_${op}()`);
 const leafOf = (row) => base(row.split(".").at(-1));
 // An activity's own score (row type 11): `mask:N` enables its sections N, `stop` ends it. It needs no stop: the client ends it with the activity.
@@ -455,7 +465,7 @@ export function plan(variants, list, meta) {
   // a looping piece is started only with a stop that does not hang on a squad: a squad that is skipped or carried on would leave it playing
   const stoppable = new Set(todo.filter((l) => l.op === "stop" && l.event !== "fallen" && l.event !== "placed" && variants.some((v) => typeof reachable(v, l) !== "string")).map(keyOf));
   // (what plays over the results ends with the activity)
-  for (const l of todo) if (l.op === "start" && l.event !== "lifetime6" && loops(keyOf(l)) && !stoppable.has(keyOf(l))) why.set(l, "loops, and no stop of it that is sure to come can be ordered");
+  for (const l of todo) if (l.op === "start" && !atTheEnd(variants, l) && loops(keyOf(l)) && !stoppable.has(keyOf(l))) why.set(l, "loops, and no stop of it that is sure to come can be ordered");
   const starts = todo.filter((l) => l.op === "start" && !why.has(l));
   // chains: a line that follows another cue waits until that one is planned
   for (let more = true; more; ) {
