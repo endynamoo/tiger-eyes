@@ -71,7 +71,7 @@
         };
     }
 
-    const UPSCALING = ['off', 'fsr1', 'fsr3', 'fsr4', 'metalfx'];
+    const UPSCALING = ['off', 'fsr1', 'fsr3', 'fsr4', 'metalfx', 'xess'];
     const mod = {
         id,
         settings: {},
@@ -111,6 +111,10 @@
                 const percent = n => Number.isInteger(n) && n >= 10 && n <= 1000;
                 if (!percent(dealt) || !percent(taken)) throw new Error('damage needs two percentages from 10 to 1000');
                 host.damage(dealt, taken);
+            },
+            sparrowWait(on) {
+                if (on !== undefined && typeof on !== 'boolean') throw new Error('sparrowWait needs true or false');
+                host.sparrowWait(on !== false);
             },
         },
         camera: {
