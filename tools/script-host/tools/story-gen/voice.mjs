@@ -67,10 +67,10 @@ export const voice = ({ bundle, id, title, source, transcript, note, left, momen
 
 // For lines that are rows of the phases ("<phase>.<row>"), which only the activity's own file can name together: what it declares and
 // says, for a spec's rootDecls and rootDefs. Each phase declares its own rows and gets the activity's file as a handle.
-export const voiceRoot = ({ title, source, left, moments, lines }) => ({
+export const voiceRoot = ({ title, transcript, left, moments, lines }) => ({
   rootDecls: "int moment = 0",
   rootDefs: `# The voice lines, which are rows of the phases. Known: the rows, their lengths, what each line says (the content's own subtitles), and
-# the order and occasions in a published transcript of the original (${source}, ${title}). Inferred: the moment each line
+# the order and occasions in a published transcript of the original (${transcript}, ${title}). Inferred: the moment each line
 # is given here. Ours: the second between two lines, and that a line whose moment has gone by is left out. Nothing in the mission
 # waits on a line.${left ? ` Not written: ${left}.` : " All of them are written."}
 ${thread(moments, lines)}`,
