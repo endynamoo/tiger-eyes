@@ -21,6 +21,7 @@ import edges
 import gamelog
 import hostlog
 import guest
+import lidar
 import rounds
 import uses
 
@@ -1188,9 +1189,11 @@ class Brain:
             fwd, strafe = 0.0, 0.0                               # hold the angle, open with a full magazine
             self.crouch_until = now + 0.2                        # 15:40: crouched (off the radar, a smaller target)
         elif st == 'disengage' and getattr(self, 'cover', None) and math.dist(self.cover[:2], me[:2]) > 1.2:
-            fwd, strafe = toward(self.cover)
+            fwd, strafe = toward(self.cover_step(me))
         elif st == 'disengage' and getattr(self, 'cover', None):
             fwd, strafe = 0.0, 0.0                  # in cover: hold, reload (not in sight), let the shields come back
+            if getattr(self, 'cover_low', False) and now - last_hit < 0.8 * SHIELD_REGEN:
+                self.crouch_until = now + 0.2       # (one that hides only who crouches)
             # 15:45 (good players peek): once the shields are mostly back (4 s untouched) and the magazine is full,
             # shoulder-peek - strafe out 0.35 s, back 0.5 s - so the fight restarts on its terms (the fight state takes
             # over the moment the target is in sight and firing is on)
@@ -1351,6 +1354,14 @@ class Brain:
     def find_cover(self, me, enemy, now):
         """15:10: the nearest nav-mesh spot 2-14 m away whose straight line to the enemy crosses a hole in the walkable
         floor (a wall, pillar or building: clear_shot's own test), reachable without a long detour. None if none."""
+        self.cover_way, self.cover_low = [], False
+        if LIDAR[0] is not None:                       # what the rays have felt knows the rock itself, not only the hole in the floor under it
+            got_ = LIDAR[0].cover(me, [(enemy[0], enemy[1], enemy[2] + lidar.EYE)])
+            if got_ and (not OBJECTIVE or math.dist(got_[0][-1][:2], OBJECTIVE[:2]) <= OBJECTIVE[3] - 0.5):
+                self.cover_way, self.cover_low = list(got_[0]), got_[2] == 'low'
+                self.covers = getattr(self, 'covers', 0) + 1
+                SC['lidar_covers'] = SC.get('lidar_covers', 0) + 1
+                return tuple(got_[0][-1])
         if NAV is None or not hasattr(NAV, 'nm'):
             return None
         cand = [c_ for c_ in NAV.nm.cent if 2.0 <= math.dist(c_[:2], me[:2]) <= 14.0 and abs(c_[2] - me[2]) < 3.0]
@@ -1369,6 +1380,13 @@ class Brain:
                 self.covers = getattr(self, 'covers', 0) + 1
                 return (c_[0], c_[1], c_[2])
         return None
+
+    def cover_step(self, me):
+        """Where to walk now on the way to the cover: straight to it, or from corner to corner where the rays have felt the way (find_cover)."""
+        way_ = getattr(self, 'cover_way', None)
+        while way_ and len(way_) > 1 and math.dist(way_[0][:2], me[:2]) < 0.6:
+            way_.pop(0)
+        return way_[0] if way_ else self.cover
 
     def find_high_spot(self, me, tgt, now):
         """A nav-mesh spot 8-30 m from the target, at its height or above, that this bot can route to without a long
@@ -5566,6 +5584,12 @@ PENT = {}                                                      # bot/player inde
 SHOT_BLOCKERS = {}                                             # result +0x4C piece id -> blocked shot rays
 
 
+LIDAR = [None]                                                 # lidar.Lidar of this world, with CB_LIDAR=1: walls, edges and cover, felt with rays all round
+LIDAR_ON = os.environ.get('CB_LIDAR') == '1'
+LIDAR_RATE = float(os.environ.get('CB_LIDAR_RATE', lidar.RATE))      # rays a second, all bots together
+LIDAR_BATCH = 32                                               # so many at least, when nobody else has a ray to ask
+
+
 def ray_tick(act, brains, poses, now):
     """16 Dec 09:20: every 0.15 s, rays for each moving bot along its move direction (0.4 / 1.2 / 2.4 m above its
     feet, 1.2 m long, and floor 1.5 m ahead) through the actions ray cave; the answers arrive a tick later as
@@ -5580,6 +5604,8 @@ def ray_tick(act, brains, poses, now):
         if res is None:
             if now - RAYQ['at'] > 1.0:
                 RAYQ['t0'] = None; RAY_STATS['ray_fail'] += 1
+                if LIDAR[0] is not None:
+                    LIDAR[0].lost()
             return
         k_ = 0
         for b_, kind_, cnt_ in RAYQ['bots']:
@@ -5621,6 +5647,9 @@ def ray_tick(act, brains, poses, now):
                 if RAID is not None:
                     RAID.sight_answers(b_, [bool(r_[0]) for r_ in rr_])
                 RAY_STATS['sight'] = RAY_STATS.get('sight', 0) + cnt_
+            elif kind_ == 'lidar':
+                LIDAR[0].answers(rr_, [p_[:3] for p_ in poses.values() if p_ is not None] + [(*e_['pos'][:2], e_['pos'][2] - 1.0, 2.0) for e_ in ENEMIES.values() if e_.get('pos')])
+                RAY_STATS['lidar'] = RAY_STATS.get('lidar', 0) + cnt_
             elif kind_ == 'ring':
                 free_ = [(4.0 * r_[3] if r_[0] else 4.0, j_) for j_, r_ in enumerate(rr_)]
                 best_ = max(free_)
@@ -5633,7 +5662,7 @@ def ray_tick(act, brains, poses, now):
     # a new room in the raid is asked about at once, in the ticks between the bots' own rays (raid.py: from where is each
     # Oracle in sight? some thousand rays, once)
     usual_ = now - RAYQ.get('usual', -99.0) >= 0.15
-    if not usual_ and not (RAID is not None and RAID.asks_much() and now - RAYQ['at'] >= 0.02):
+    if not usual_ and not (now - RAYQ['at'] >= 0.02 and (RAID is not None and RAID.asks_much() or LIDAR[0] is not None and LIDAR[0].due(now) >= LIDAR_BATCH)):
         return
     if usual_:
         RAYQ['usual'] = now
@@ -5718,6 +5747,11 @@ def ray_tick(act, brains, poses, now):
         if sa_:
             rays += [(a_, z_) for _, a_, z_ in sa_]
             items_.append((sa_, 'sight', len(sa_)))
+    if LIDAR[0] is not None and len(rays) < 64:               # (after everybody else: you and the bots look round, in what is left)
+        li_ = LIDAR[0].asks(64 - len(rays), now, {**{b_.i: poses.get(b_.i) for b_ in brains}, 0: poses.get(0)})
+        if li_:
+            rays += li_
+            items_.append((None, 'lidar', len(li_)))
     if rays:
         RAYQ['t0'] = act.ray_request(rays); RAYQ['bots'] = items_; RAYQ['at'] = now
 
@@ -5738,6 +5772,8 @@ def safe_spots(act, spots):
     try:
         spots = [tuple(q_[:3]) for q_ in spots[:16]]
         RAYQ['t0'] = None                      # the cave has one buffer: a pending ray_tick batch is dropped
+        if LIDAR[0] is not None:
+            LIDAR[0].lost()
         t0 = act.ray_request([((x, y, z + 1.0), (x, y, z - 3.0)) for x, y, z in spots])
         r = act.ray_results(len(spots), t0, timeout=0.3) or ()
         ok = [(q_[0], q_[1], r_[1][2]) for q_, r_ in zip(spots, r) if r_[0] and -1.3 <= r_[1][2] - q_[2] <= 0.6]
@@ -6362,6 +6398,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         except OSError:
             pass
     FALLS[0] = edges.Falls(os.path.join(HERE, f'falls-{MAP_KEY}.json'))
+    LIDAR[0] = lidar.Lidar(os.path.join(HERE, f'lidar-{MAP_KEY}.json'), LIDAR_RATE) if LIDAR_ON else None
     BRAINS[:] = brains                      # 16 Dec 10:30: teammates' state for target choice (cover a revive)
     # (BOT-DESIGN.md layer 2): the teacher watches every bot on a strike route (teacher.py)
     global TEACHER
@@ -7880,6 +7917,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         if tap is not None:
             last_(tap.uninstall)
         json.dump(memory, open(MEM, 'w'), indent=1)
+        if LIDAR[0] is not None:
+            LIDAR[0].save()
+            say(f'brains: LIDAR: {LIDAR[0].told()}')
+            LIDAR[0] = None
     moved = {}
     for b in bots:
         ps = [s['pos'] for s in log if s.get('bot') == b and 'pos' in s]
