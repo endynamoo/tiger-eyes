@@ -3,8 +3,9 @@
 //
 // A Kell Rising (mission_pursuit): Skolas stands twice, on the cliff and again in the thieves' den, each time a squad of its own. The den's
 // was placed and never taken away. It goes when the party crosses the den's flee volume, or when the mesa's captain is dead; the ledge's
-// skiff flies off by itself. On the cliff he goes at that flee volume, before the party can leave the area. All with and without the row
-// settings, which our servers give every activity (D1_AH_HARD_WIPE_EVERYWHERE).
+// skiff flies off by itself. On the cliff he goes at that flee volume, before the party can leave the area. At a flee volume he runs first:
+// his flee performance starts, and he is taken away 5 s later. All with and without the row settings, which our servers give every activity
+// (D1_AH_HARD_WIPE_EVERYWHERE).
 // Offline and synthetic: nothing here says that he leaves in game. Needs BullShcript and the private content export.
 
 import assert from "node:assert/strict";
@@ -31,6 +32,8 @@ const ROWS = { ...ENV, D1_AH_SCRIPTS_SQUAD_GENERATION: "1", D1_AH_SCRIPTS_HOP_ON
 const SQUAD = "skolas_squad";
 const MEMBER = "skolas_squad__skolas";
 const PILOT = "ledge_skiff_squad__pilot";
+const FLEE = "skolas_flee_performance";
+const ESCAPE = 0xd5b8056c; // captain_rifle_ultra_escape in the content
 const CAPTAIN = "mesa_captain_spear_squad";
 
 // events: [second, "trigger" | "alive" | "dead", row name in the area's bundle or the mission's own]. Answers, for Skolas and the skiff's
@@ -47,11 +50,15 @@ async function play(events, { env = ENV, seconds = 120, area = DEN, phaseIndex =
     const rows = rowsOf(area);
     const own = bs.api.fnv1(W) >>> 0;
     const index = (name) => rows.find((r) => r.name === name)?.typeIndex;
-    const seen = { [SQUAD]: {}, [MEMBER]: {}, [PILOT]: {} };
+    const seen = { [SQUAD]: {}, [MEMBER]: {}, [PILOT]: {}, [FLEE]: {} };
     const take = (out) => {
       for (const c of out.flatMap((m) => (m.type === "rows" ? m.changes : []))) {
         const name = c.item.bundle >>> 0 === area && Object.keys(seen).find((n) => index(n) === c.item.typeIndex);
         if (!name) continue;
+        if (c.kind === "machine") {
+          if (c.state.performance?.name >>> 0 === ESCAPE) seen[name].at ??= session.runtime.now;
+          continue;
+        }
         const stands = c.kind === "squad" ? c.state.named === true || c.state.bodies > 0 : c.state.placed === true;
         const at = seen[name];
         if (stands) Object.assign(at, { up: at.up ?? session.runtime.now, gone: undefined });
@@ -84,13 +91,15 @@ for (const [settings, env] of [["", ENV], [", with the row settings", ROWS]]) {
       const seen = await play([...INTRO, [40, "trigger", "skolas_flee_player_trigger"]], { env });
       for (const n of [SQUAD, MEMBER]) {
         near(seen[n].up, 10, `${n} stands`);
-        near(seen[n].gone, 40, `${n} goes`);
+        near(seen[n].gone, 45, `${n} goes`);
       }
+      near(seen[FLEE].at, 40, "he runs");
     });
     it("the den: goes when the mesa's captain is dead, for a party that never crosses it", async () => {
       const seen = await play([...INTRO, [15, "alive", CAPTAIN], [50, "dead", CAPTAIN]], { env });
       // the shared wait takes a squad for dead 3 s after its count is 0
       for (const n of [SQUAD, MEMBER]) near(seen[n].gone, 52, `${n} goes`);
+      assert.equal(seen[FLEE].at, undefined, "nobody sent him running");
     });
     it("the den: stays while neither has happened", async () => {
       const seen = await play([...INTRO, [15, "alive", CAPTAIN]], { env, seconds: 90 });
@@ -106,8 +115,9 @@ for (const [settings, env] of [["", ENV], [", with the row settings", ROWS]]) {
         { env, area: CLIFF, phaseIndex: 1, seconds: 60 });
       for (const n of [SQUAD, MEMBER]) {
         near(seen[n].up, 0, `${n} stands`);
-        near(seen[n].gone, 30, `${n} goes`);
+        near(seen[n].gone, 35, `${n} goes`);
       }
+      near(seen[FLEE].at, 30, "he runs");
     });
   });
 }
