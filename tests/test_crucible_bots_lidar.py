@@ -181,6 +181,13 @@ class Hiding(unittest.TestCase):
         self.assertEqual(kind, 'low')
         self.assertTrue(room.ray(self.FOE, (way[-1][0], way[-1][1], 1.0))[0])
 
+    def test_beside_the_end_of_a_wall_it_hides_indeed(self):
+        for k in range(10):                                          # (by the middle alone five of these ten were no cover: the map knows a corner to half a metre)
+            room = hall((9.0 + k / 10, 10, 0, 19.9, 10.4, 5))
+            foe = (6.2, 24.0, 1.5)
+            way, _, kind = look(room, (8.2, 8.2, 0.0), 2500).cover((8.2, 8.2, 0.0), [foe])
+            self.assertTrue(room.ray(foe, (*way[-1][:2], 1.6 if kind == 'full' else 1.0))[0], (k, way[-1]))
+
     def test_none_of_them_sees_it(self):
         room = hall((12, 10, 0, 14, 12, 5))
         m = look(room, self.ME, 2500)

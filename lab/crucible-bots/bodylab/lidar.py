@@ -41,6 +41,7 @@ STEP, STEP_DOWN = 0.6, 2.5      # m from one column to the next one walks up or 
 TALL, LOW = 1.7, 1.1            # m over the feet: the head of who stands, and of who crouches
 UNSEEN = 0.02                   # so much of a line may be unseen while it still counts as clear
 EYE = 1.5                       # m over the feet the sweep begins
+SHOULDER = 0.25                 # m to either side of the middle that have to be hidden as well
 # The sweep: (m over the feet, degrees up, m far), one after the other, each a golden angle on from the one before: wherever it is broken off, it has looked all round evenly
 RINGS = ((1.65, 0, 30.0), (1.2, 0, 30.0), (0.8, 0, 20.0), (1.5, -7, 20.0), (1.65, 0, 30.0), (1.2, 0, 30.0), (1.5, 7, 25.0))
 GOLDEN = math.pi * (3.0 - math.sqrt(5.0))
@@ -406,8 +407,12 @@ class Lidar:
 
     def hidden(self, at, eyes, up):
         """Does the map have something between that height over a place and every one of these eyes?"""
-        p = (at[0], at[1], at[2] + up)
-        return all(self.meets(e, p) is not None for e in eyes)
+        for e in eyes:
+            d = math.hypot(e[0] - at[0], e[1] - at[1]) or 1.0
+            x, y = (at[1] - e[1]) / d * SHOULDER, (e[0] - at[0]) / d * SHOULDER
+            if any(self.meets(e, (at[0] + x * k, at[1] + y * k, at[2] + up)) is None for k in (0, -1, 1)):
+                return False                          # (by the middle alone one place in five was none: an arm out past the corner)
+        return True
 
     def cover(self, at, eyes, far=14.0):
         """eyes: (x, y, z) of those one hides from. The nearest place on foot where none of them sees the head of who crouches ('low'), or of who stands ('full',
