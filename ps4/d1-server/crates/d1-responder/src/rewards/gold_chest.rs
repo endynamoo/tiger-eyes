@@ -3,10 +3,12 @@
 //! What the gold chests give beside their Glimmer and material (`grant .. chest=gold:PLANET:CHEST`): five things a planet, in a
 //! fixed order whichever chest is opened first, once for each Guardian.
 //!
-//! Known, from players' lists (the Destiny wiki's "Golden Loot Chests", and those of September 2014 at Chapter Cheats and
-//! GosuNoob, which agree with it but for the Cosmodrome's third and fourth): all that is not marked. Inferred: where a list names
-//! a class's armour for one or two classes, the others get the same piece of the set at the same place in the game's own item
-//! list, as the named ones are. The wiki has a Hunter's chest armour third and gauntlets fifth on Venus; not followed. Ours: that
+//! Known, from players' lists of September 2014 that we read (Chapter Cheats, GosuNoob): the Moon's five, the Cosmodrome's first,
+//! second and fifth, and the fifth of Venus and Mars. The other ten are from the Destiny wiki's "Golden Loot Chests", which we
+//! have only as a search engine quotes it: it agrees with those but for the Cosmodrome, where Chapter Cheats has nothing third and
+//! the chest armour fourth. Inferred: where a list names a class's armour for one or two classes, the others get the same piece of
+//! the set at the same place in the game's own item list, as the named ones are. The wiki has a Hunter's chest armour third and
+//! gauntlets fifth on Venus; not followed. Ours: that
 //! the engram on Mars is Uncommon, for any slot.
 
 use d1_loadout::model::Tier;
