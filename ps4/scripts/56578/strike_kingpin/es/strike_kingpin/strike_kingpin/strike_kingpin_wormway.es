@@ -9,25 +9,24 @@
 # door ogre, the six upper anchors and the four shriekers, the Cabal drop, phalanx and gladiator
 # squads with the upper, floor and psion squads, the goliath tank and the two harvesters, and
 # the knight boss at the boss volume (pt_boss_intro). The two harvesters fly in, wait and leave
-# (ships.mjs). The boss safeguard (ho_boss_safeguard with its filter of_boss_safeguard) goes on
-# the knight as he is placed; that the filter names him is ours (the rows pair them, as the
-# other strikes' safeguards do). The safeguard means he cannot be killed, as the same row does
-# in the Founts (mission_rook), so the fight ends when he gets away at the end of his health
-# (the threshold is ours) and he leaves, not when he falls. The objectives of the bundle are
-# obj_wormway, obj_cabal and obj_taken, which are the phases' first three rounds here; which
-# squad answers which objective, and putting the boss in the locked_wormway phase, are ours. Not
-# written: the cheese guards (sq_harvester_cheese, sq_cabal_cheese, sq_cheese_gladiator, which
-# read as protection against skipping the fight), the eight Taken polyp squads and the blight
-# prefabs, the floor and ceiling thrall spawn machines, the cabal turret and doodad prefabs, the
-# locks and keys, the monitors and the kill volume. The doors and the lock devices are ordered
-# at the moments one run of the live capture has them: the outer door and the lock doors as the
-# strike starts, the locks' devices at 0.1 and the last three lock doors open as the scan
-# objective is shown, the inner door shut as the strike starts and open as the beacon and scan
-# phase starts (inferred: the capture opens it during the scan, and the earliest moment shuts
-# nobody out). The capture opens each lock's device to 1 as the party uses that lock; the locks
-# are not written here, so all three go to 1 when our scan is done (inferred). One run of the
-# live capture shuts the inner door again as the party leaves, and opens it two seconds later;
-# the shutting is not written, so that nobody is shut out.
+# (ships.mjs). The boss safeguard (ho_boss_safeguard with its filter of_boss_safeguard) takes
+# every kind of damage times 0, so it goes on the knight, who is Malok, only as he gets away at
+# the end of his health (the threshold is ours), and off as he is gone (safeguard.mjs). That the
+# filter names him is ours (the rows pair them). The objectives of the bundle are obj_wormway,
+# obj_cabal and obj_taken, which are the phases' first three rounds here; which squad answers
+# which objective, and putting the boss in the locked_wormway phase, are ours. Not written: the
+# cheese guards (sq_harvester_cheese, sq_cabal_cheese, sq_cheese_gladiator, which read as
+# protection against skipping the fight), the eight Taken polyp squads and the blight prefabs,
+# the floor and ceiling thrall spawn machines, the cabal turret and doodad prefabs, the locks
+# and keys, the monitors and the kill volume. The doors and the lock devices are ordered at the
+# moments one run of the live capture has them: the outer door and the lock doors as the strike
+# starts, the locks' devices at 0.1 and the last three lock doors open as the scan objective is
+# shown, the inner door shut as the strike starts and open as the beacon and scan phase starts
+# (inferred: the capture opens it during the scan, and the earliest moment shuts nobody out).
+# The capture opens each lock's device to 1 as the party uses that lock; the locks are not
+# written here, so all three go to 1 when our scan is done (inferred). One run of the live
+# capture shuts the inner door again as the party leaves, and opens it two seconds later; the
+# shutting is not written, so that nobody is shut out.
 
 @activity_bundle("strike_kingpin_wormway")
 bool floor_done = false
@@ -797,12 +796,17 @@ def begin_boss():
 script sc_boss():
     pt_boss_intro.reset()
     sleep_until(pt_boss_intro.is_triggered())
-    of_boss_safeguard.add(sq_boss)
-    ho_boss_safeguard.set_filter(of_boss_safeguard)
     place_group([sq_boss])
     sleep_until_timeout(sq_boss__knight.is_alive(), 30)  # open value: ours, as in wait_fall
-    sleep_until(sq_boss__knight.get_health_fraction() < 0.05 or group_dead([sq_boss]))  # he gets away: the safeguard (ho_boss_safeguard) means he cannot be killed, as the same row does in the Founts (mission_rook); the threshold is ours
+    sleep_until(sq_boss__knight.get_health_fraction() < 0.05 or group_dead([sq_boss]))  # the threshold is ours, as in the Founts (mission_rook)
+    # He gets away: nobody can hurt him meanwhile (the content's safeguard); the clock alone ends it (safeguard.mjs)
+    of_boss_safeguard.clear()
+    of_boss_safeguard.add(sq_boss)
+    ho_boss_safeguard.set_filter(of_boss_safeguard)
+    sq_boss.activate_temperament("temper_combat_flee")
+    sleep(8)
     sq_boss.remove()
+    ho_boss_safeguard.clear_filter()
     boss_done = true
 
 def boss_dead():

@@ -550,7 +550,7 @@ describe("no fight waits for the death of a squad it has made invulnerable", () 
           if (verb === "add") filters.set(obj, (filters.get(obj) ?? new Set()).add(arg));
           else if (verb === "remove") filters.get(obj)?.delete(arg);
           else if (verb === "clear") filters.delete(obj);
-          else if (verb === "set_filter" && /invul|invinc/.test(obj)) on.set(obj, arg);
+          else if (verb === "set_filter" && /invul|invinc|safeguard/.test(obj)) on.set(obj, arg);
           else if (verb === "clear_filter") on.delete(obj);
           on.delete(clocked.get(/^\s*(\w+)\.wake\(\)/.exec(line)?.[1]));
           const held = [...on.values()].flatMap((f) => [...(filters.get(f) ?? [])]);
