@@ -8,6 +8,9 @@
 //! field [10]): the store remembers those of everything its Guardians ever held, and they are served with the account.
 //! They stay when the item goes. Those of the character's profile (kind 3) are not set here.
 //!
+//! What is found once in the open world, a dead Ghost for one, sets such a flag too: the one with the name of the incident the
+//! client reports (`progression/found-flags.tsv`, #2090). The activity host passes it on (`found SUB`).
+//!
 //! The store always remembers them; the game is told with `D1_COLLECTIONS=1`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +43,12 @@ fn table() -> &'static BTreeMap<u16, u16> {
 /// The account flags of items with these content indices.
 pub fn flags(contents: impl IntoIterator<Item = u16>) -> BTreeSet<u16> {
     contents.into_iter().filter_map(|c| table().get(&c).copied()).collect()
+}
+
+/// Whether `sub` is the account flag of something found in the open world.
+pub fn can_be_found(sub: u16) -> bool {
+    include_str!("../../../../fixtures/56578/progression/found-flags.tsv").lines()
+        .any(|l| l.split('\t').nth(2).and_then(|s| s.parse().ok()) == Some(sub))
 }
 
 /// The field's struct with `flags` set.
