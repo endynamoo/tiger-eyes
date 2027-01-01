@@ -43,7 +43,7 @@ async function court({ seed = 1, fierce = false } = {}) {
     activity: WORLD, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts, seed,
   });
   assert.deepEqual(session.loaded().compile_errors, []);
-  const w = { said: [], objective: undefined, clock: undefined, objectives: new Set(), here: new Map(), positions: new Map(), switches: new Map(), rows: rows.map((r) => r.name), now: 0 };
+  const w = { said: [], objective: undefined, clock: undefined, objectives: new Set(), orders: [], placed: [], here: new Map(), positions: new Map(), switches: new Map(), rows: rows.map((r) => r.name), now: 0 };
   const later = [];
   const lives = new Map();
   const seconds = () => w.now / session.tickHz;
@@ -58,10 +58,15 @@ async function court({ seed = 1, fierce = false } = {}) {
     if (kind === "object") w.here.set(name, state.present);
     if (kind === "device") w.positions.set(name, state.position);
     if (kind === "triggerGroup") w.switches.set(name, state.state);
+    if (kind === "squad" && state.bodies > 0 && state.placedAt === w.now) w.placed.push({ name, at: seconds() });
     if (fierce) return;
     if (kind === "squad" && state.bodies > 0 && state.placedAt === w.now) {
       at(1, { type: "squad_alive", type_index: item.typeIndex, count: state.bodies });
       if (!/boss|spawner/.test(name)) at(12, { type: "squad_alive", type_index: item.typeIndex, count: 0 });
+    }
+    const script = state.commandScript;
+    if (kind === "actor" && script?.atoms?.length && !w.orders.some((o) => o.name === name && o.cookie === script.cookie)) {
+      w.orders.push({ name, cookie: script.cookie, at: seconds(), sequence: script.atoms[0].kind === 1 ? script.atoms[0].name >>> 0 : undefined });
     }
     const life = state.incarnation ?? 1;
     if (kind === "actor" && state.placed && lives.get(name) !== life && !/pilot/.test(name)) {
@@ -166,6 +171,28 @@ it("the third tier: one of three, another every week", { skip }, async () => {
     Date.now = now;
   }
   assert.deepEqual([...met].sort(), ["mini_crota", "turret_ogre", "vestige"].map((n) => `ring_of_blood_${n}._player_objective`));
+});
+
+// Her shield takes damage of kind 4 only. What deals it is a sequence of her own, and a script has to order it.
+it("Kagoor's shield breaks when her great Ogre is dead, before she calls him back", { skip }, async () => {
+  const now = Date.now;
+  try {
+    for (const week of [0, 1, 2]) {
+      Date.now = () => now() + week * 7 * 24 * 3600 * 1000;
+      const w = await court();
+      w.uses("statue_c", "p1");
+      w.summonerIsIn(true);
+      w.run(12);
+      if (!w.objectives.has("ring_of_blood_turret_ogre._player_objective")) continue;
+      w.run(300, () => w.objective > 2);
+      const hers = w.orders.filter((o) => o.name === "ring_of_blood_turret_ogre.boss_squad__boss");
+      assert.equal(hers[0]?.sequence, 0xcb869062, "break_shield comes first");
+      return;
+    }
+    assert.fail("she comes in one of three weeks");
+  } finally {
+    Date.now = now;
+  }
 });
 
 it("the floor burns while the great one it belongs to is there, and only then", { skip }, async () => {

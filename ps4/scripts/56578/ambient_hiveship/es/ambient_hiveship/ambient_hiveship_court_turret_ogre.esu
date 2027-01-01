@@ -6,12 +6,14 @@
 # Kagoor (rows ring_of_blood_turret_ogre.*): a Taken Wizard whom nothing hurts while her great Ogre
 # stands. Eyes about the ring give whoever kills one "Ogre's Fury": three steps, 11, 16 and 21 s, and with
 # it 2, 4 and 6 times the damage to an Ogre (content; "Strike when your Fury is at its peak.", the row's
-# text). With the Ogre dead her shield is down for a while; then she calls him back. Both effects are the
+# text). With the Ogre dead her shield breaks; then she calls him back. Both effects are the
 # game's, put on the Eyes and on the Ogres by the script.
 #
-# Rows: who comes and where, the orders, the platform's volume. Content: her "summon", and the 31 s until
-# her shield is back. Ours: the other seconds and the three smaller Ogres' turns. Our name for the class.
-# Not written: shadow_thrall_squad (it has no place of its own).
+# Rows: who comes and where, the orders, the platform's volume. Content: her "summon", the 31 s until her
+# shield is back, and that it takes damage of kind 4 only. A sequence of hers deals just that, 500 of it
+# (break_shield), and nothing in her own behaviour starts it. Inferred: that kinds 0 to 3 are what weapons
+# deal (kinetic, Arc, Solar, Void), and that a script orders the sequence. Ours: the other seconds and the three smaller Ogres' turns. Our name for
+# the class. Not written: shadow_thrall_squad (it has no place of its own).
 
 squad boss_squad
 squad_member boss_squad__boss
@@ -58,10 +60,14 @@ def begin():
 command_script cs_summons():
     ability("spell_casting", "summon")
 
+command_script cs_shield_breaks():
+    scripted_sequence("break_shield")
+
 script sc_ogre():
     while true:
         sleep(4)
         sleep_until(ultra_ogre_spawner.is_down(), 0.5)
+        boss_squad__boss.execute(cs_shield_breaks())
         sleep(calls_him_after)
         boss_squad__boss.execute(cs_summons())
         sleep(3)
