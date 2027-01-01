@@ -38,6 +38,8 @@ const LEFT_OUT = {
   "nor took the Relic in it; the same object's rows in the Hall of Souls are recorded at 0.1 while somebody has theirs": [
     "raid_epiphany:slam_dunk.o_receptacle_start[0] 0.1",
   ],
+  "nor lit a rune of its tablet; the first rune of the same kind of tablet at the Ogre is recorded at 1":
+    [0, 1, 2, 3, 4, 5].map((n) => `raid_epiphany:dark_artifact_scoreboard.o_rune[${n}] 1`),
   "the recorded party lit only the first rune, and that one is recorded at 1": [1, 2, 3, 4, 5].map((n) => `raid_epiphany:ogre_boss_phase.dark_artifact.o_rune[${n}] 1`),
   "how the pool looks while it stands is ours; the recording gives only the order that ends it": ["raid_epiphany:boss_pool.o_ultra_ogre_poison 1"],
   "nobody lost this relic in the recordings; the same class's rows beside it are recorded at 0.1 while a lost one is away": [

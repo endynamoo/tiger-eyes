@@ -96,8 +96,11 @@ def begin():
     for i in range(0, 3):
         d_ziggurat[i].set_device_position(0)
     for routine in [sc_lure_0, sc_lure_1, sc_lure_2, sc_rods_a, sc_rods_b, sc_rods_c, sc_rods_d, sc_notch_boss,
-                    sc_plate_0, sc_plate_1, sc_plate_2, sc_spines, sc_secret_door, sc_secret_room]:
+                    sc_plate_0, sc_plate_1, sc_plate_2]:
         routine.wake()
+    sc_spines.wake()
+    sc_secret_door.wake()
+    sc_secret_room.wake()
 
 # (The secret room stays as it is: nothing says that it ends with the way over.)
 def stop_all():
