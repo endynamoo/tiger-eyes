@@ -36,8 +36,8 @@ async function load() {
   return { bs, bundles, scripts, rows: bundles.bundles.find((b) => b.bundle >>> 0 === COURT).rows };
 }
 
-// The Court and a client whose enemies come up, lose health and die; with `fierce` nobody does.
-async function court({ seed = 1, fierce = false } = {}) {
+// The Court and a client whose enemies come up, lose health and die; with `fierce` nobody does, and whoever `spared` names doesn't.
+async function court({ seed = 1, fierce = false, spared = /^$/ } = {}) {
   const { bs, bundles, scripts, rows } = await (shared ??= load());
   const session = await ActivitySession.create({
     activity: WORLD, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts, seed,
@@ -69,7 +69,7 @@ async function court({ seed = 1, fierce = false } = {}) {
       w.orders.push({ name, cookie: script.cookie, at: seconds(), sequence: script.atoms[0].kind === 1 ? script.atoms[0].name >>> 0 : undefined });
     }
     const life = state.incarnation ?? 1;
-    if (kind === "actor" && state.placed && lives.get(name) !== life && !/pilot/.test(name)) {
+    if (kind === "actor" && state.placed && lives.get(name) !== life && !/pilot/.test(name) && !spared.test(name)) {
       lives.set(name, life);
       at(1, { type: "actor_state", type_index: item.typeIndex, generation: life, cookie: 0, pc: 0, failed: false });
       const lasts = /boss_squad|ultra/.test(name) ? 60 : 20;
@@ -188,7 +188,7 @@ it("Kagoor's shield breaks when her great Ogre is dead, before she calls him bac
   try {
     for (const week of [0, 1, 2]) {
       Date.now = () => now() + week * 7 * 24 * 3600 * 1000;
-      const w = await court();
+      const w = await court({ spared: /turret_ogre\.boss_squad/ }); // or she falls in the same moment as he
       w.uses("statue_c", "p1");
       w.summonerIsIn(true);
       w.run(12);
