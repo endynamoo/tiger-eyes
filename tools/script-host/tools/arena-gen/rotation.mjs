@@ -67,6 +67,8 @@ hop_on ho_teleport_${f}
 ${places.map(p => `object ${p}`).join("\n")}
 object ${f}_dome
 object o_warden  # Variks' Servitor, 3 m past the field door: in the way until he has spoken
+object o_door_block  # with the next one: an invisible wall at him, across the tunnel (seen in the lab, 56578)
+object o_door_block_1
 ${world}_gift wardens_gift
 
 def world_up():
@@ -84,12 +86,16 @@ def open_field(final):
         ${f}_dome.set_device_position(0)
     o_warden.create()
     o_warden.set_device_position(0.05)  # recorded, in all five rounds
+    o_door_block.create()
+    o_door_block_1.create()
     ${field}.set_device_position(1)
 
 def give_gift():
     wardens_gift.give()
 
 def clear_way():
+    o_door_block.delete_object()
+    o_door_block_1.delete_object()
     o_warden.set_device_position(1)  # recorded: 14.6 s after the field door, 8 s before the room's own
 
 def enter_field():
@@ -110,6 +116,8 @@ def return_door():
 def close_field():
     wardens_gift.take_away()
     o_warden.delete_object()
+    o_door_block.delete_object()
+    o_door_block_1.delete_object()
     ${f}_door.set_device_position(0)
     sleep(1.8)
     ${field}.set_device_position(0)`;

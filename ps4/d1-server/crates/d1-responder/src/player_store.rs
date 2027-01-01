@@ -2734,7 +2734,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                         Err(e) => tracing::warn!("      ⛔ D1_STORE_SEED_COMPLETED: activity {index} not completed ({e:#})"),
                     }
                 }
-                record_arrival(&mut s);
+                record_cutscenes(&mut s);
                 // Reputation granted while the profile was undecoded, or a record from before the
                 // profile carried it, is folded in first; then a changed object is re-encoded.
                 // At sign-on only the served bytes exist: decode them for this (p1b/p2).
@@ -2797,18 +2797,30 @@ fn global() -> Option<&'static Mutex<Store>> {
 /// The Tower arrival cinematic that follows A Guardian Rises (164).
 const TOWER_ARRIVAL: u16 = 165;
 
-/// Whether A Guardian Rises is completed and the cinematic after it is not.
-fn arrival_unrecorded<T>(completions: &BTreeMap<u16, T>) -> bool {
-    completions.contains_key(&164) && !completions.contains_key(&TOWER_ARRIVAL)
+/// The cinematic activities that follow a story mission, with every difficulty of that mission. The client
+/// launches the cinematic once, as the mission ends, and offers it nowhere again.
+const CUTSCENE_AFTER: [(&[u16], u16); 4] = [
+    (&[164], TOWER_ARRIVAL),
+    (&[184, 185, 616], 186),      // A Stranger's Call: The Awoken
+    (&[193, 194, 526, 584], 195), // Eye of a Gate Lord: A Key Awaits, which shows Mars on the Director
+    (&[204, 205, 530, 588], 206), // The Black Garden: A Hero's Return
+];
+
+/// The cinematics not completed though the mission before them is.
+fn cutscenes_unrecorded<T>(completions: &BTreeMap<u16, T>) -> Vec<u16> {
+    CUTSCENE_AFTER.iter()
+        .filter(|(missions, film)| missions.iter().any(|m| completions.contains_key(m)) && !completions.contains_key(film))
+        .map(|&(_, film)| film)
+        .collect()
 }
 
-/// The Director's Tower node needs the arrival cinematic's completion (165, sub 41). A player who left before its end, or
-/// whose session never ran it, had the Tower locked for good: the client does not launch the cinematic again.
-fn record_arrival(s: &mut Store) {
-    if arrival_unrecorded(&s.chr().completions) {
-        match seed_completion(s, TOWER_ARRIVAL) {
-            Ok(w) => tracing::warn!("      💾 the Tower is open to a Guardian past A Guardian Rises: {w}"),
-            Err(e) => tracing::warn!("      ⛔ the Tower arrival is not recorded ({e:#}): the Tower stays locked"),
+/// The Director reads the cinematic's completion: 165 for the Tower node, 195 for Mars. A player who left before its end,
+/// or whose session never ran it, had that place locked for good.
+fn record_cutscenes(s: &mut Store) {
+    for film in cutscenes_unrecorded(&s.chr().completions) {
+        match seed_completion(s, film) {
+            Ok(w) => tracing::warn!("      💾 a cutscene past its mission is recorded as seen: {w}"),
+            Err(e) => tracing::warn!("      ⛔ cutscene {film} is not recorded ({e:#}): what it opens stays locked"),
         }
     }
 }
@@ -2943,7 +2955,7 @@ fn current(m: &'static Mutex<Store>) -> &'static Mutex<Store> {
 /// The served profile of a player's Guardian about to play, after the edits a sign-on makes. How many of its items were
 /// written anew to match it.
 fn ready_profile(s: &mut Store, player: &str) -> usize {
-    record_arrival(s);
+    record_cutscenes(s);
     let oracle = crate::vendor::oracle_path();
     let light = s.clear_light_override_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-light-other")));
     let slots = s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots-other")));
@@ -6307,6 +6319,14 @@ pub fn items_matching_profile(
                     let had = u16::from_le_bytes([item[ITEM_CONTENT], item[ITEM_CONTENT + 1]]);
                     let id = u64::from_le_bytes(item[0..8].try_into().unwrap());
                     if had == content && id == soid {
+                        use crate::investment::snapshot::element as el;
+                        if item.len() == el::BYTES && crate::content::drop_light_enabled() && crate::rewards::mission_items::spindle_too_weak(content, el::i32_at(&item, el::LEVEL)) {
+                            let light = crate::content::least_light(content);
+                            let level = crate::content::level_for_drop_light(light).ok_or_else(|| anyhow::anyhow!("no level for Light {light}"))?;
+                            el::set_i32(&mut item, el::LEVEL, level);
+                            item[el::CURVE_OFFSET..el::CURVE_OFFSET + 2].fill(0);
+                            return Ok(Some((encode_item(&item)?, format!("the Black Spindle was under its least Light: now {light}"))));
+                        }
                         return Ok(None);
                     }
                     // The old element's grid and stats belong to the other item (possibly another
@@ -13074,10 +13094,13 @@ mod tests {
     /// Run fg2j: a completion is this run's when it comes at or after the activity's start; the
     /// stand-in's completion aside never moves field [6]; the seed completes 164 aside, once.
     #[test]
-    fn a_guardian_past_the_first_mission_gets_the_tower_arrival_once() {
-        assert!(!arrival_unrecorded(&BTreeMap::<u16, ()>::new()), "a new Guardian plays the mission first");
-        assert!(arrival_unrecorded(&BTreeMap::from([(164, ()), (166, ())])));
-        assert!(!arrival_unrecorded(&BTreeMap::from([(164, ()), (165, ())])));
+    fn a_guardian_past_a_mission_gets_the_cutscene_after_it_once() {
+        let missing = |done: &[u16]| cutscenes_unrecorded(&done.iter().map(|&a| (a, ())).collect::<BTreeMap<_, _>>());
+        assert!(missing(&[]).is_empty(), "a new Guardian plays the mission first");
+        assert_eq!(missing(&[164, 166]), [165]);
+        assert!(missing(&[164, 165]).is_empty());
+        assert_eq!(missing(&[164, 165, 193]), [195], "Mars");
+        assert_eq!(missing(&[194, 204]), [195, 206], "the Heroic one counts too");
     }
 
     /// #2039: also for a player beside the responder's own, which on a shared server is everybody.
@@ -13094,12 +13117,75 @@ mod tests {
         let mut s = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
         s.chr_mut().completions.clear();
         seed_completion(&mut s, 164).unwrap();
-        assert!(arrival_unrecorded(&s.chr().completions));
+        std::env::set_var("D1_COMPLETION_FROM_TABLE", "1");
+        seed_completion(&mut s, 193).unwrap();
+        assert_eq!(cutscenes_unrecorded(&s.chr().completions), [165, 195]);
         drop(s);
         let m = open_other(&d.0, &id).expect("a filed player's record opens");
-        assert_eq!(m.lock().unwrap().chr().completions.keys().copied().collect::<Vec<_>>(), [164, 165]);
+        assert_eq!(m.lock().unwrap().chr().completions.keys().copied().collect::<Vec<_>>(), [164, 165, 193, 195]);
         let saved = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
-        assert!(!arrival_unrecorded(&saved.chr().completions), "kept");
+        assert!(cutscenes_unrecorded(&saved.chr().completions).is_empty(), "kept");
+        std::env::remove_var("D1_COMPLETION_FROM_TABLE");
+        let subs = crate::progression::completion_subs(saved.chr().profile_object.as_deref().expect("decoded"));
+        assert_eq!(subs.get(&70), Some(&2), "A Key Awaits is done in the profile the Director reads");
+    }
+
+    /// The Black Spindle of Lost to Light comes at the least Light the manifest gives it, and one given at the item template's level 40
+    /// (Light 200) is raised as its player signs on. One that was infused stays as it is.
+    #[test]
+    fn the_black_spindle_has_its_least_light_and_a_weaker_one_is_raised() {
+        use crate::investment::snapshot::element as el;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if d1_rsat::schemas().is_err() {
+            eprintln!("SKIP: the selected executable is absent; set D1_EBOOT to an owned image");
+            return;
+        }
+        let knobs = ["D1_VENDOR_ITEM_TEMPLATE", "D1_DROP_LIGHT"].map(|k| (k, std::env::var_os(k)));
+        std::env::set_var(knobs[0].0, concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/vendor/vendor-item-template.obj"));
+        std::env::set_var(knobs[1].0, "1");
+        let spindle = crate::content::item_index(3_227_022_822).unwrap();
+        let least = crate::content::least_light(spindle);
+        let oracle = crate::vendor::oracle_path();
+        let d = tempdir("spindle");
+        let id = Identity { account: 0xD101_0000_0AAA_0004, character: 0xD101_0000_0AAA_0104, profile: 0xD101_0000_0AAA_0204 };
+        let id = identity_for(&d.0, "ketch", id).unwrap();
+        let mut s = Store::open(&d.0, id.account, id.character, id.profile, &lab_sources()).unwrap();
+        s.chr_mut().profile_object = Some(profile_object());
+        s.chr_mut().attributes.insert(crate::rewards::mission_items::ATTR_EARNED.to_string(), serde_json::json!([239]));
+        let held = |s: &Store| s.chr().items.iter().find_map(|i| {
+            let e = crate::vendor::decode_object(&oracle, "0x80801732", &i.element, "spindle-test").ok()?;
+            (el::u16_at(&e, el::CONTENT) == spindle).then_some((i.soid, e))
+        }).expect("the Black Spindle is held");
+        let light = |e: &[u8]| crate::content::level_primary(el::i32_at(e, el::LEVEL)).unwrap();
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let given = crate::vendor::give_mission_items_now();
+        TEST_STORE.with(|t| t.set(None));
+        assert!(!given.unwrap(), "nothing waits");
+        let mut s = m.lock().unwrap();
+        let (soid, element) = held(&s);
+        assert!(least > 200 && light(&element) >= least, "{} of {least}", light(&element));
+
+        let high = crate::content::level_for_drop_light(least + 50).unwrap();
+        for (level, want) in [(40, light(&element)), (high, crate::content::level_primary(high).unwrap())] {
+            let mut e = element.clone();
+            el::set_i32(&mut e, el::LEVEL, level);
+            let wire = crate::vendor::encode(&oracle, "0x80801732", &e, "spindle-test").unwrap().0;
+            s.put_item(soid, &wire);
+            s.match_items_to_profile_at_signon(
+                |p| crate::vendor::decode_object(&oracle, "0x80801743", p, "spindle-test"),
+                |e| crate::vendor::decode_object(&oracle, "0x80801732", e, "spindle-test"),
+                |o| Ok(crate::vendor::encode(&oracle, "0x80801732", o, "spindle-test")?.0),
+                None,
+            );
+            assert_eq!(light(&held(&s).1), want, "item level {level}");
+        }
+        for (k, was) in knobs {
+            match was {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 
     /// A listed item without its element empties the client's Director. The Sparrow of The Warmind comes with its own, and a
