@@ -54,6 +54,7 @@ const LEFT = [
     mission_memory: "3 pt_breach_room, 3 pt_breach_blood, 3 pt_breach_bosstrigger, 5 pt_rail",
     mission_microwave: "2 arena_trigger, 3 lure_trigger",
     mission_mutt: "6 mutt_tomb_enter_chamber_trigger_objective",
+    mission_paradox: "8 bundle_ed748528.throne_entered()",
     mission_omen: "5 pt_gate",
     mission_pug: "2 pt_gondola_approach, 5 obj_sepiks_investigate",
     mission_pursuit: "1 pike_trigger_volume_objective, 1 pool_trigger_volume_objective, 2 skolas_trigger_volume_objective, 2 summit_trigger_volume_objective",
@@ -143,7 +144,7 @@ const LEFT_OUT = new Set(LEFT.flatMap(([, list]) => Object.entries(list).flatMap
 
 // Waits on a fight, console or flag left as they are: why, then per world "phase what, phase what". Raids and the elders' arenas are
 // left out whole: their encounters are gates.
-const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish"];
+const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish", "arena_goldfish"];
 const HELD = [
   ["a boss or named target: its death is a step of its own", {
     act_moon_m6_reactor: "2 baron_dead",

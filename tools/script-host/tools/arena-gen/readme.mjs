@@ -89,14 +89,13 @@ twist ends at its limit.
 ## Not written
 
 Area effects (\`ho_*area\`), the performances and the bosses' machine cues (\`boss_machine\`, \`valik_machine\`, \`skolas_machine\`,
-\`qodron_machine\`: no name to cue is in the data), the door blocks (\`o_door_block*\`), the nav points and firing
+\`qodron_machine\`: no name to cue is in the data), the nav points and firing
 areas of the vip twist, squad groups, the skulls (\`script_skulls\`), the step-start incidents 3715 to 3719 and the lifetime value 9 between rounds
 (client and host details), and the airlock's nav point.
 
 ## Not built
 
-The Taken world (\`arena_goldfish\`), and the skulls.
-The Challenge of the Elders (\`arena_angelfish\`) has a generator of its own, \`elders.mjs\`.
+The skulls. The Challenge of the Elders (\`arena_angelfish\`) and the Taken world (\`arena_goldfish\`) have generators of their own, \`elders.mjs\` and \`taken.mjs\`.
 
 Regenerate: \`D1_BUNDLES_DIR=<export> node tools/script-host/tools/arena-gen/gen.mjs\`. The replay test is \`test/arena_champion.test.mjs\`. Offline
 results only: nothing here says how the arena plays in game.

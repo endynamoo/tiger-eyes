@@ -158,6 +158,8 @@ pub struct ConfigTable {
     pub(crate) social_loading: Option<Vec<u8>>,
     /// The wait (f4.1.3) of the social configuration as it is.
     social_wait_ms: u64,
+    /// The default configuration with a minimum of one player, for [`Directory::start_alone`].
+    alone: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,22 +242,26 @@ impl ConfigTable {
                 }
             }
             let body = ProtoTree::encode_all(&tree);
-            let mut own_wait_s = 0;
+            let mut wait = 0;
             if let Some(ProtoTree::Message(_, f41)) = tree.iter_mut().find(|t| matches!(t, ProtoTree::Message(1, _))) {
-                let wait = f41.iter().find_map(|t| if let ProtoTree::Varint(3, n) = t { Some(*n) } else { None }).unwrap_or(0);
-                own_wait_s = wait;
+                wait = f41.iter().find_map(|t| if let ProtoTree::Varint(3, n) = t { Some(*n) } else { None }).unwrap_or(0);
                 set_varint(f41, 3, wait.max(LOADING_WAIT_S));
             }
             let loading = ProtoTree::encode_all(&tree);
             if c.get("default").and_then(serde_json::Value::as_bool) == Some(true) {
                 t.default = Some(body.clone());
+                if let Some(ProtoTree::Message(_, f41)) = tree.iter_mut().find(|t| matches!(t, ProtoTree::Message(1, _))) {
+                    set_varint(f41, 2, 1);
+                    set_varint(f41, 3, wait);
+                }
+                t.alone = Some(ProtoTree::encode_all(&tree));
             }
             for h in c.get("content_hashes").and_then(|h| h.as_array()).into_iter().flatten() {
                 let h = json_u64(h).and_then(|h| u32::try_from(h).ok()).ok_or_else(|| ConfigError(format!("bad content hash {h}")))?;
                 t.by_content.insert(h, body.clone());
                 if h == SOCIAL_CONTENT {
                     t.social_loading = Some(loading.clone());
-                    t.social_wait_ms = own_wait_s.saturating_mul(1000);
+                    t.social_wait_ms = wait.saturating_mul(1000);
                 }
             }
         }
@@ -323,13 +329,16 @@ pub struct Directory {
     next_id: u64,
     pub relaxation: RelaxationRule,
     pub configurations: ConfigTable,
+    /// Activities one player may start: `D1_PVP_BOT_FILL`'s Crucible playlists, whose empty seats the match host gives to
+    /// bots once the match is up. With the captured minimum (6) a lone player's game never starts one.
+    pub start_alone: std::collections::HashSet<u32>,
     /// How many candidates a search returns. The live service returned one.
     pub max_candidates: usize,
 }
 
 impl Default for Directory {
     fn default() -> Self {
-        Self { ads: BTreeMap::new(), setting_off: BTreeMap::new(), next_id: 1, relaxation: RelaxationRule::default(), configurations: ConfigTable::default(), max_candidates: 1 }
+        Self { ads: BTreeMap::new(), setting_off: BTreeMap::new(), next_id: 1, relaxation: RelaxationRule::default(), configurations: ConfigTable::default(), start_alone: Default::default(), max_candidates: 1 }
     }
 }
 
@@ -482,6 +491,7 @@ impl Directory {
                 }
                 let configuration = match &self.configurations.social_loading {
                     Some(c) if loading || ahead => Some(c.as_slice()),
+                    _ if self.start_alone.contains(&activity_hash) => self.configurations.alone.as_deref(),
                     _ => self.configurations.for_content(content_hash),
                 };
                 let (rsp, from_table) = match configuration {
@@ -1175,6 +1185,26 @@ mod tests {
         d.ads.get_mut(&7).unwrap().attributes = None;
         d.configurations.social_loading = None;
         assert_eq!(wait(&mut d, B, tower, SOCIAL_CONTENT, 2_000), Some(15), "D1_MM_WAIT_FOR_LOADING off");
+    }
+
+    #[test]
+    fn a_crucible_playlist_bots_fill_starts_with_one_player() {
+        let mut d = Directory::new();
+        d.configurations = ConfigTable::from_json(include_str!("../../../../fixtures/56578/matchmaking/configurations.json")).unwrap();
+        let (playlist, raid) = (0xC0C0, 0x1234);
+        d.start_alone.insert(playlist);
+        let min = |d: &mut Directory, activity| {
+            let body = MatchmakingCoreRequest {
+                version: Some(13), request_kind: Some(4), nonce: Some(8),
+                matchmaking_key: Some(MatchmakingKey { activity_hash: activity, matchmaking_content_hash: 0x99, skill_bucket_hash: None }),
+                ..Default::default()
+            }.encode();
+            let f4 = MatchmakingCoreResponse::decode(&d.handle(A, &body, &[], 1, 0).unwrap().body).unwrap().configuration.unwrap();
+            // f4.1.2, before the captured default's wait of 30.
+            f4.windows(4).find(|w| w[0] == 0x10 && w[2..] == [0x18, 30]).map(|w| w[1])
+        };
+        assert_eq!(min(&mut d, playlist), Some(1));
+        assert_eq!(min(&mut d, raid), Some(6), "anything else: as captured");
     }
 
     #[test]

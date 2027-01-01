@@ -46,9 +46,10 @@ pub const FACTION_PACKAGE_MOTES: u32 = 4;
 pub const GUNSMITH_PACKAGE_COINS: u32 = 4;
 /// The package token's client bucket: reward pseudo-items, granted and never kept.
 const TEMPORARY: u8 = 0x13;
+const QUEST_ITEMS: u8 = 0x0f;
 pub(crate) const GEAR_BUCKETS: [u8; 8] = [0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0a, 0x0b];
 
-fn sales() -> &'static std::collections::HashMap<(u8, u16), crate::vendor::Sale> {
+pub(super) fn sales() -> &'static std::collections::HashMap<(u8, u16), crate::vendor::Sale> {
     static S: std::sync::OnceLock<std::collections::HashMap<(u8, u16), crate::vendor::Sale>> = std::sync::OnceLock::new();
     S.get_or_init(|| crate::vendor::parse_sales(include_str!("../../../../../fixtures/56578/vendor/vendor-sales.tsv")))
 }
@@ -68,9 +69,16 @@ fn offers() -> &'static std::collections::HashMap<(u8, i16), u32> {
     })
 }
 
-/// Whether a character of `class` may take the sale (a package has no class of its own).
+/// Whether a character of `class` may take the sale (a package has no class of its own, nor has any other item of its bucket:
+/// the item table doesn't know the one a quest's hand-in of materials names).
 pub(super) fn sale_fits(vendor: u8, sale: u16, class: u32) -> bool {
-    sales().get(&(vendor, sale)).is_some_and(|r| (r.bucket == TEMPORARY && !r.instanced) || !r.instanced || class_fits(r.item, class))
+    sales().get(&(vendor, sale)).is_some_and(|r| r.bucket == TEMPORARY || !r.instanced || class_fits(r.item, class))
+}
+
+/// What a quest's hand-in costs with the sale it names, `(content, amount)`.
+pub(super) fn sale_costs(vendor: u8, sale: i32) -> Vec<(u16, u32)> {
+    u16::try_from(sale).ok().and_then(|n| sales().get(&(vendor, n)))
+        .map(|r| r.costs.iter().filter(|c| c.2 != QUEST_ITEMS).map(|c| (c.0, c.1)).collect()).unwrap_or_default()
 }
 
 /// The three packages of the starter quest: Titan's Field Issue, Hunter's Cache, Warlock's Initiation.
@@ -92,7 +100,7 @@ pub(super) fn at_level(template: &[u8], content: u16, level: i32) -> Vec<u8> {
 /// is the cheapest of each armour piece the same vendor sells the class; any other package gives nothing.
 fn quest_gifts(vendor: u8, sale: u16, class: u32) -> Vec<(u16, u32, i32)> {
     let Some(row) = sales().get(&(vendor, sale)) else { return Vec::new() };
-    if row.bucket != TEMPORARY || row.instanced {
+    if row.bucket != TEMPORARY {
         return vec![(row.item, u32::from(!row.instanced), row.item_level)];
     }
     if !STARTER_PACKAGES.contains(&row.item) {
@@ -345,7 +353,10 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
     if let Some(done) = (b == 0 && q::values_enabled()).then(|| super::sleeper::hand_in(s, v.index, a)).flatten() {
         return done;
     }
-    // A quest step's turn-in; the sale it names is its reward, free whatever its price.
+    // A quest step's turn-in; the sale it names is its reward, and has a price for some: 25 Hadium Flakes and 10 Motes of Light
+    // for Lord Shaxx, 25 of a planet's material for a sword. A quest's own item (bucket 0x0f) goes with the quest.
+    // Seen live (1 January 2027): the Speaker's 25 Motes of Light, the only reward on the screen, came back as no sale.
+    let sale = if b == 0 && sale == -1 && q::values_enabled() { q::only_reward(v.index, a).unwrap_or(sale) } else { sale };
     let turn_in = q::values_enabled() && q::turn_in_offers(v.index, a, sale);
     if b == 0 && turn_in {
         let gifts = match u16::try_from(sale) {
@@ -355,7 +366,10 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
             Ok(n) => quest_gifts(v.index, n, s.class_type),
             Err(_) => Vec::new(),
         };
-        if let Some(what) = q::turn_in(s, v.index, a, &gifts, template)? {
+        let mut after = s.clone();
+        if let Some(what) = q::turn_in(&mut after, v.index, a, &gifts, template)? {
+            super::talents::charge(&mut after, &sale_costs(v.index, sale))?;
+            *s = after;
             return Ok(format!("vendor {} interaction {a}: {what}", v.index));
         }
     }
@@ -449,6 +463,25 @@ mod tests {
         let what = interact(&mut s, 9, 31, 0, -1, &T).unwrap();
         std::env::remove_var(q::VALUES_KNOB);
         assert_eq!(q::held(&s, 0).map(|h| h.1), Some(2), "{what}");
+    }
+
+    #[test]
+    fn a_turn_in_with_one_reward_gives_it_when_the_answer_names_none() {
+        use super::super::starter_quest as q;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(q::VALUES_KNOB, "1");
+        let mut s = snapshot();
+        s.minted = vec![0xD100_0000_0000_0901, 0xD100_0000_0000_0902, 0xD100_0000_0000_0903];
+        // The Crux of Darkness, "The Speaker Knows" (8593): its turn-in names sale 148, Motes of Light (889).
+        let (step, motes) = (s.give_instance(8593, T.to_vec()).unwrap(), s.quantity(889));
+        let got = interact(&mut s, 29, 12, 0, -1, &T);
+        let again = interact(&mut s.clone(), 29, 12, 0, -1, &T);
+        std::env::remove_var(q::VALUES_KNOB);
+        let what = got.unwrap();
+        assert_eq!(s.content_of(step), None, "{what}");
+        assert_eq!(s.instances_of(8594).len(), 1, "{what}");
+        assert!(s.quantity(889) > motes, "{what}");
+        assert_eq!(again.unwrap_err().status, Status::NotAvailable, "once");
     }
 
     /// Every sale without a price that quests give as a reward: with no such quest held, neither the turn-in's own
@@ -733,6 +766,8 @@ mod tests {
 
     #[test]
     fn a_turn_in_gives_its_sale_and_unknown_selectors_are_refused() {
+        // `interact` reads the quests' knob.
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = snapshot();
         interact(&mut s, 25, 2, 0, 242, &[0; 0xB8]).unwrap();
         assert_eq!(s.quantity(4563), 1);

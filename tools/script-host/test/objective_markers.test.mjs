@@ -26,6 +26,7 @@ const UNMARKED = {
   act_cosmo_m6_rasputin: ["phase_rasputin_boss/sp_objective_kill"],
   arena_angelfish: ["phase_prison_angelfish_round1/round_1_objective", "phase_prison_angelfish_round2/round_2_objective", "phase_prison_angelfish_round3/round_3_objective"],
   arena_champion: ["phase_prison_main/airlock_objective", "phase_prison_main/round_1_objective", "phase_prison_main/round_2_objective", "phase_prison_main/round_3_objective", "phase_prison_main/round_4_objective", "phase_prison_main/round_5_objective", "phase_prison_treasure_room/treasure_room"],
+  arena_goldfish: ["phase_prison_goldfish_main/round_1_objective", "phase_prison_goldfish_main/round_2_objective", "phase_prison_goldfish_main/round_3_objective", "phase_prison_goldfish_main/round_4_objective", "phase_prison_goldfish_main/round_5_objective", "phase_prison_goldfish_treasure_room/treasure_room"],
   cosmo_portal_2: ["phase02/obj_r1_s2_strike2_phase02_m1", "phase03/obj_r1_s2_strike2_phase03_m1", "phase06/obj_r1_s2_strike2_phase05_m2"],
   mars_portal_1: ["phase01/pf_killsquads_atrium1", "phase03/pf_killsquads_atrium2", "phase06/pf_killsquads_preboss"],
   mars_portal_1_com01: ["phase01/pf_killsquads_atrium1", "phase03/pf_killsquads_atrium2", "phase06/pf_killsquads_preboss"],
