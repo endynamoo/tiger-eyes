@@ -8,6 +8,7 @@
 # A looping piece of music needs a stop that is sure to come. Where the recorded stop hangs on a squad, or differs between recordings, a second stop
 # line with 0 recordings follows: it is ours, at the end of that part of the mission. Whichever of the two comes first stops the piece.
 # A piece that starts with the mission's last objective or with the results needs none: it plays over the results and ends with the activity.
+# A strike nobody recorded has 0 recordings on every line: a note above its lines says which recorded one they follow.
 world	bundle	row	op	event	event_row	delay	recordings	left_out
 ?	13dfffbf	13dfffbf/5/65	start	order	bridge_phase03.om_relic_container	0.0	1	row not named by the export
 ?	13dfffbf	13dfffbf/5/65	stop	order	bridge_phase03.om_relic_container	0.3	1	row not named by the export
@@ -1563,9 +1564,9 @@ mission_paradox	36f21793	dialog_60_sequence	start	objective_up	explore_vault_obj
 mission_paradox	36f21793	dialog_70_sequence	start	objective_done	explore_vault_objective._player_objective	0.0	2	not every recording with the cue has it
 mission_paradox	36f21793	dialog_80_sequence	start	slice	slice 00000088	0.7	2	-
 mission_paradox	36f21793	dialog_80_sequence	stop	order	music	0.0	2	ends by itself
-mission_paradox	36f21793	memory_a_sequence	start	report	memory_objects[0]	1.3	1	a report our scripts do not wait for
-mission_paradox	36f21793	memory_b_sequence	start	report	memory_objects[1]	0.5	1	a report our scripts do not wait for
-mission_paradox	36f21793	memory_c_sequence	start	report	memory_objects[2]	0.8	1	a report our scripts do not wait for
+mission_paradox	36f21793	memory_a_sequence	start	report	memory_objects[0]	1.3	1	our scripts name it: left to them
+mission_paradox	36f21793	memory_b_sequence	start	report	memory_objects[1]	0.5	1	our scripts name it: left to them
+mission_paradox	36f21793	memory_c_sequence	start	report	memory_objects[2]	0.8	1	our scripts name it: left to them
 # mission_pitbull's score: Download Complete. near_door and door begin in the volumes named for the music (known), enabled as the way to that door starts (ours). lab_fight and fight_over follow the two fights' objectives (inferred).
 mission_pitbull	3c1908b9	mission_pitbull_music	mask:1	start	lifetime	0.0	0	-
 mission_pitbull	3c1908b9	mission_pitbull_music	mask:7	objective_up	pitbull_atrium_open_door_phase.pitbull_atrium_open_door_objective._player_objective	0.0	0	-
@@ -2549,6 +2550,23 @@ strike_overlord	d1edbe7a	seq_hss_ovr_040_20	start	report	arena1_door_device	2.8	
 strike_overlord	d1edbe7a	seq_hss_ovr_040_30	start	objective_done	overlord_crux_boss_phase.pf_kill_bosses._player_objective	0.3	1	loops, and no stop of it that is sure to come can be ordered
 strike_overlord	d1edbe7a	seq_hss_ovr_wave_spawn_cabal	start	report	o_device_control_1	0.0	1	plays for different reasons (a pool)
 strike_overlord	d1edbe7a	seq_hss_ovr_wave_spawn_cabal	stop	report	ho_slippery	2.1	1	plays for different reasons (a pool)
+# strike_oyster has no recording. It is the later version of strike_vampire, with the same music rows, the same objectives and the same boss fight: its music
+# follows the same moments (inferred), so its lines are strike_vampire's below, each with 0 recordings of its own, without the three left out there. One delay is ours:
+# 63 comes as the party enters the bay, not 13.8 s later, as our script here puts the next objective up (127) once the party is at the eye.
+strike_oyster	d55d4686	music_cue1	mask:1	with_start	music_cue1	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:1023	objective_up	phase_moonbay_chase.depot_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:127	objective_up	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:2047	objective_up	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:255	objective_done	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:3	objective_up	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:31	objective_done	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:4095	fallen	f35bc347:sq_boss_left_sniper[2]	72.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:511	objective_done	phase_moonbay_tank.kill_tank_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	mask:63	slice	slice 00000038	0.0	0	-
+strike_oyster	d55d4686	music_cue1	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_cue1	stop	objective_done	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_intro	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	0	-
+strike_oyster	d55d4686	music_outro	start	lifetime6	lifetime	0.0	0	-
 strike_pandora	822c64ec	seq_hss_pan_010_20	start	objective_up	pandora_block_goto_phase.pf_objective_block._player_objective	0.0	1	-
 strike_pandora	822c64ec	seq_hss_pan_020_10	start	report	pandora_tower_arena_door_device	0.5	1	a report our scripts do not wait for
 strike_pandora	822c64ec	seq_hss_pan_020_40	start	report	pandora_tower_arena_door_device	0.0	1	a report our scripts do not wait for
@@ -2594,6 +2612,11 @@ strike_reliquary	43d0e587	russian_music_1	stop	objective_done	access_minda_phase
 strike_reliquary	43d0e587	russian_music_2	start	objective_up	fodder_crypt_phase.trigger_volume_objective_crypt._player_objective	0.0	1	-
 strike_reliquary	43d0e587	russian_music_2	stop	report	device_crypt_lights_arenaright_floor	0.3	1	follows lights that change more than once: which change is not known
 strike_reliquary	43d0e587	russian_music_2	stop	objective_done	fodder_crypt_phase.trigger_volume_objective_crypt._player_objective	0.0	0	-
+# strike_starfish has no recording, and these are the only two pieces its content has. Inferred: both have the names of cosmo_portal_1's, the strike in the same
+# places, whose recording starts music_intro01 as its first objective comes up and seq_music_ascent after its last. Here that one starts with the results, as recorded
+# in mars_portal_1, mars_portal_2 and moon_portal_2: it loops, and nothing stops it.
+strike_starfish	85ecd423	music_intro01	start	objective_up	phase00.obj_s1_phase00_m1._player_objective	0.0	0	-
+strike_starfish	85ecd423	seq_music_ascent	start	lifetime6	lifetime	0.0	0	-
 strike_tracker	726e51de	seq_ambient_music	start	created	vex_infinity_portal_gate	0.0	2	cued by an object appearing: no question on our host
 strike_tracker	de6a20d5	vns_trk_010_020_seq	start	start	lifetime	0.0	2	-
 strike_tracker	de6a20d5	vns_trk_020_010_seq	start	objective_done	goto_southerntides_phase.pf_obj_goto_southerntides._player_objective	4.8	2	nothing recorded within 3 s before it
@@ -2616,6 +2639,10 @@ strike_tracker	ebdaafc6	pf_intro_skiff[5].seq_dropship_skiff	start	fallen	sq_vex
 strike_tracker	ebdaafc6	pf_intro_skiff[5].seq_dropship_skiff	stop	after	pf_intro_skiff[2].seq_dropship_skiff	0.0	2	plays for different reasons (a pool)
 strike_tracker	ebdaafc6	pf_intro_skiff[6].seq_dropship_skiff	start	fallen	sq_vex_hill[0]	9.3	2	nothing recorded within 3 s before it
 strike_tracker	ebdaafc6	pf_intro_skiff[6].seq_dropship_skiff	stop	after	pf_intro_skiff[4].seq_dropship_skiff	0.0	2	plays for different reasons (a pool)
+# strike_turtle_dlc03 has no recording, and these are the only two pieces its content has. Inferred: both have the names of moon_portal_2's, the strike that
+# begins with the same objective, and start at the moments of its recording.
+strike_turtle_dlc03	8fe8b05f	cue_intro	start	objective_up	phase00.pf_tv_uppercitadel_entrance._player_objective	0.0	0	-
+strike_turtle_dlc03	8fe8b05f	seq_music_ascent	start	lifetime6	lifetime	0.0	0	-
 strike_vampire	9f24395b	seq_boss_taunt	start	fallen	sq_eye_snipers	0.4	1	loops, and no stop of it that is sure to come can be ordered
 strike_vampire	b4046ff3	seq_boss_taunt	start	order	o_teleporter_illum	1.0	1	loops, and no stop of it that is sure to come can be ordered
 strike_vampire	c33d6bb8	mns02_100_100	start	fallen	sq_exit_dregs	28.0	1	a nudge after a long wait
@@ -2629,22 +2656,32 @@ strike_vampire	c33d6bb8	mns02_100_60	start	order	o_teleporter_illum	0.0	1	an ord
 strike_vampire	c33d6bb8	mns02_100_70	start	objective_done	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	1	-
 strike_vampire	c33d6bb8	mns02_100_80	start	slice	slice 00000038	13.8	1	a nudge after a long wait
 strike_vampire	c33d6bb8	mns02_100_90	start	objective_done	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	1	-
-strike_vampire	c33d6bb8	music_cue1	mask:1	with_start	music_cue1	0.0	1	its start is not written
-strike_vampire	c33d6bb8	music_cue1	mask:1023	objective_up	phase_moonbay_chase.depot_trigger_volume_objective._player_objective	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:127	order	ho_invincibility	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:15	order	o_teleporter_illum	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:2047	monitor	pm_boss_room	0.5	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:255	objective_done	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:3	objective_up	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:31	objective_done	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:4095	fallen	sq_boss_left_sniper[2]	72.0	1	nothing recorded within 3 s before it
-strike_vampire	c33d6bb8	music_cue1	mask:511	objective_done	phase_moonbay_tank.kill_tank_generic_objective._player_objective	0.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	mask:63	slice	slice 00000038	13.8	1	nothing recorded within 3 s before it
-strike_vampire	c33d6bb8	music_cue1	mask:7	order	o_teleporter_illum	1.0	1	nothing here starts the piece
-strike_vampire	c33d6bb8	music_cue1	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
-strike_vampire	c33d6bb8	music_cue1	stop	report	ho_boss_damage_final	1.1	1	nothing here starts the piece
+# strike_vampire's music_cue1 below: one looping piece from the first objective to Taniks's death; twelve parts come in one after the other.
+# - 127: recorded at an order of ho_invincibility, after the party is in the bay (63) and before the goto to it is done (255). Our scripts do not
+#   give that order. Moved to when that goto comes up: the eye's fight is over by then (inferred).
+# - 2047: recorded as the party enters pm_boss_room, which no script of ours reads. Moved to when the boss's objective comes up: ours does as the
+#   goto to the depot, his room, is done (inferred).
+# - 4095: recorded 72 s after a sniper of his left side fell, in his last stand; nothing recorded is nearer, so it is written as it is.
+# - 7 and 15: recorded as Taniks comes to the teleporter and as it opens. In ours it stands open and he comes once the goto is done: 31 brings both in.
+# - the stop: recorded 1.1 s after the effect on him ends, which nothing of ours asks. The second one is ours, at the end of his objective.
+# music_outro: recorded at the end of that objective. It loops and is never stopped, so it starts with the results, some 3 s later (ours).
+strike_vampire	c33d6bb8	music_cue1	mask:1	with_start	music_cue1	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:1023	objective_up	phase_moonbay_chase.depot_trigger_volume_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:127	objective_up	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:15	order	o_teleporter_illum	0.0	1	an order our scripts give no one position for (nothing to ask)
+strike_vampire	c33d6bb8	music_cue1	mask:2047	objective_up	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:255	objective_done	phase_moonbay_pretank.bay_trigger_volume_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:3	objective_up	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:31	objective_done	phase_moonthrone_main.ketch_trigger_volume_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:4095	fallen	9f24395b:sq_boss_left_sniper[2]	72.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:511	objective_done	phase_moonbay_tank.kill_tank_generic_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:63	slice	slice 00000038	13.8	1	-
+strike_vampire	c33d6bb8	music_cue1	mask:7	order	o_teleporter_illum	1.0	1	an order our scripts give no one position for (nothing to ask)
+strike_vampire	c33d6bb8	music_cue1	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	1	-
+strike_vampire	c33d6bb8	music_cue1	stop	report	ho_boss_damage_final	1.1	1	a report our scripts do not wait for
+strike_vampire	c33d6bb8	music_cue1	stop	objective_done	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	0	-
 strike_vampire	c33d6bb8	music_intro	start	objective_up	phase_launchtubes_main.kill_bowl_generic_objective._player_objective	0.0	1	-
-strike_vampire	c33d6bb8	music_outro	start	objective_done	phase_moonbay_boss.kill_bay_generic_objective._player_objective	0.0	1	loops, and no stop of it that is sure to come can be ordered
+strike_vampire	c33d6bb8	music_outro	start	lifetime6	lifetime	0.0	1	-
 venus_portal_1	a8608b10	ascent	start	lifetime6	lifetime	0.0	1	-
 venus_portal_1	a8608b10	intro	start	objective_up	engineering_phase.engineering_bubble_objective._player_objective	0.0	1	-
 venus_portal_1	a8608b10	md_s1_m1_d020	start	objective_up	engineering_phase.engineering_bubble_objective._player_objective	0.0	1	-

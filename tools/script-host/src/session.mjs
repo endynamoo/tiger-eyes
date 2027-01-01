@@ -281,6 +281,8 @@ export class ActivitySession {
     this.tempers = options.recordedTempers ? recordedTempers(this.activity.name) : undefined;
     // With the generations off no member row may go out that did not before.
     this.gateGlow = comeAndGo() ? new GateGlow(this.bundles, this.types) : undefined;
+    this.bundleArea = areasOf(options.bundles?.slices);
+    this.markers = new Map(); // by objective row, the waypoints of nav_points_activate
     this.runtime = new Runtime({
       bundles: this.bundles.map((t) => this.pointsAtObjects(t)),
       clock: { activityTicks: () => this.now },
@@ -297,6 +299,7 @@ export class ActivitySession {
       onItemChange: (change) => {
         if (change.kind === "passenger" && memberStates()) change = this.passengerChange(change);
         if (change.kind === "squad") change = splitSquad(change, this.cells?.get(this.api.itemKey(change.item.bundle, change.item.typeIndex)));
+        if (change.kind === "playerObjective") change = this.withMarkers(change);
         change = this.rowReports?.outgoing(change) ?? change;
         if (change.kind === "squad") {
           const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
@@ -402,7 +405,7 @@ export class ActivitySession {
     bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
       activityHash: options.activityHash, shieldBreaks: this.shieldBreaks,
       spawnFrom: this.spawnFrom, objectPlaces: this.objectPlaces,
-      down: this.squadDown, lost: this.squadLost, said: this.eventSaid, calls: this.eventCalls, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, zeros: this.zeros, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers, points: this.points, firingAreas: this.firingAreas, bundles: this.bundles,
+      down: this.squadDown, lost: this.squadLost, said: this.eventSaid, calls: this.eventCalls, markers: this.markers, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, zeros: this.zeros, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers, points: this.points, firingAreas: this.firingAreas, bundles: this.bundles,
       publicArea: /^ambient_/.test(this.activity.name),
     });
     bindDeviceReset(this.runtime);
@@ -669,6 +672,19 @@ export class ActivitySession {
     const rows = tag.rows.map((r) => (r.typeId !== this.types.Object || r.objectPosition ? r
       : { ...r, objectPosition: { ref: { bundle, typeId: r.typeId, typeIndex: r.typeIndex } } }));
     return { ...tag, rows };
+  }
+
+  // An objective with more than one waypoint (nav_points_activate): the others stand behind the first. One on an object also says
+  // which area that is in, if its bundle belongs to one alone (row_encoders.rs `waypoint_area`).
+  withMarkers(change) {
+    const first = change.state.navPoints?.[0];
+    if (!first) return change;
+    const all = this.markers.get(this.api.itemKey(change.item.bundle, change.item.typeIndex)) ?? [];
+    const navPoints = [first, ...all.slice(1)].map((p) => {
+      const area = p.ref?.typeId === this.types.Object ? this.bundleArea.get(p.ref.bundle) : undefined;
+      return area === undefined ? p : { ...p, area };
+    });
+    return { ...change, state: { ...change.state, navPoints } };
   }
 
   // The runtime sends seat/release actions. Build 56578 applies a fresh generation for each.
@@ -1665,6 +1681,16 @@ export function raidPlaces(path) {
 
 // Reads a content export file (the private ActivityBundleTag[] JSON, or
 // tools/export-bundles.mjs's per-world document).
+// The area (slice set by eight) of each bundle that belongs to one area alone.
+function areasOf(slices = []) {
+  const areas = new Map();
+  for (const { slice_set, bundles } of slices) {
+    const area = Math.floor(slice_set / 8);
+    for (const b of bundles) areas.set(b, areas.has(b) && areas.get(b) !== area ? undefined : area);
+  }
+  return areas;
+}
+
 export function readBundlesFile(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }

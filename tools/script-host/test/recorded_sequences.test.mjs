@@ -26,8 +26,10 @@ const list = lines();
 const written = list.filter((l) => l.left_out === "-");
 const callOf = (l) => (l.op.startsWith("mask:") ? `cue_mask(${l.op.slice(5)})` : `cue_${l.op}()`);
 const escape = (s) => s.replace(/[()[\].]/g, "\\$&");
-// the activities' own scores (rows of type 11), whose sections a cue enables: masks no recording has
-const isScore = (l) => l.recordings === "0" && l.op.startsWith("mask:");
+// strikes no recording exists of, and the recorded one each takes its music's moments from
+const LIKE = { strike_oyster: "strike_vampire", strike_starfish: "cosmo_portal_1", strike_turtle_dlc03: "moon_portal_2" };
+// the activities' own scores (rows of type 11), whose sections a cue enables: masks no recording has, but for the parts of a piece in LIKE
+const isScore = (l) => l.recordings === "0" && l.op.startsWith("mask:") && !LIKE[l.world];
 const scores = Map.groupBy(written.filter(isScore), (l) => l.world);
 const maskOf = (l) => Number(l.op.slice(5));
 const leafOf = (l) => l.row.split(".").at(-1).replace(/\[.*$/, "");
@@ -77,8 +79,21 @@ describe("recorded sequences in the scripts", () => {
     assert.deepEqual(bad, []);
   });
 
+  it("a strike with no recording has its music at the moments of the strike it is like", () => {
+    const moment = (l) => [l.row, l.op, l.event, l.event_row.replace(/^[0-9a-f]{8}:/, "")].join(" ");
+    for (const [world, model] of Object.entries(LIKE)) {
+      const [ours, theirs] = [world, model].map((w) => list.filter((l) => l.world === w));
+      assert.ok(ours.length > 0, world);
+      assert.deepEqual(ours.filter((l) => l.recordings !== "0").map((l) => `${l.world} ${l.row} ${l.op}`), [], "it has no recording");
+      const known = new Set(theirs.map(moment));
+      // cosmo_portal_1's end piece came right after its last objective; in the other strikes one of that name starts with the results
+      if (world === "strike_starfish") known.add("seq_music_ascent start lifetime6 lifetime");
+      assert.deepEqual(ours.map(moment).filter((m) => !known.has(m)), [], `${world}, as ${model}`);
+    }
+  });
+
   it("a line no recording has is a stop of ours, for a piece whose recorded stop is in the list too", () => {
-    const ours = list.filter((l) => l.recordings === "0" && !isScore(l));
+    const ours = list.filter((l) => l.recordings === "0" && !isScore(l) && !LIKE[l.world]);
     assert.ok(ours.length > 3, `${ours.length} stops of ours`);
     assert.deepEqual(ours.filter((l) => l.op !== "stop" || !list.some((r) => r.world === l.world && r.bundle === l.bundle && r.row === l.row && r.op === "stop" && r.recordings !== "0"))
       .map((l) => `${l.world} ${l.row} ${l.op}`), []);
@@ -131,8 +146,9 @@ describe("recorded sequences in the scripts", () => {
   });
 });
 
-// A replay of one world: the plays and stops of its sequence rows as [name, "play"|"stop", part, script seconds, wiped].
-async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad", "trigger", "interactable", "cinematic", "ready"], script = () => undefined, scripts = SCRIPTS, phaseIndex = 0, untilDone = false }) {
+// A replay of one world: the plays and stops of its sequence rows as [name, "play"|"stop", part, script seconds, wiped]. `parts` is each part a
+// playing row has been given, as [name, part, script seconds]; `at` sends the client's message at that script second.
+async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad", "trigger", "interactable", "cinematic", "ready"], script = () => undefined, scripts = SCRIPTS, phaseIndex = 0, at = [], untilDone = false }) {
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(world, process.env));
   const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(scripts, world)), bundles);
@@ -151,6 +167,7 @@ async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad",
   }
   const seen = [];
   const sections = []; // of a score: [mask, script seconds]
+  const parts = [];
   const playing = new Map(); // row -> the playing id: a part change keeps it
   let wiped = false;
   let tick = 0;
@@ -167,7 +184,12 @@ async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad",
         const what = id === undefined ? (playing.has(key) ? "stop" : undefined) : playing.get(key) === id ? undefined : "play";
         if (what) seen.push([rows.get(key)?.name, what, c.state.pairs?.[0]?.name, tick / session.tickHz, wiped]);
         if (id === undefined) playing.delete(key);
-        else playing.set(key, id);
+        else {
+          playing.set(key, id);
+          const part = c.state.pairs?.[0]?.name;
+          const name = rows.get(key)?.name;
+          if (part !== undefined && parts.findLast((p) => p[0] === name)?.[1] !== part) parts.push([name, part, tick / session.tickHz]);
+        }
       }
     }
   };
@@ -180,9 +202,10 @@ async function replay(world, { seconds, wipeAt, assist = true, kinds = ["squad",
       send({ type: "hard_wipe" });
     }
     script({ tick, hz: session.tickHz, send, rows: all });
+    for (const [second, message] of at) if (tick === Math.round(second * session.tickHz)) send(message);
     send({ now: tick, type: "tick" });
   }
-  return { seen, rows, sections, completeAt, plays: (name) => seen.filter((s) => s[0] === name && s[1] === "play") };
+  return { seen, rows, sections, parts, completeAt, plays: (name) => seen.filter((s) => s[0] === name && s[1] === "play") };
 }
 
 const world = "act_mars_m01_valley";
@@ -501,6 +524,46 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
     cue("0x7", "no_such_row", "0x1");
     assert.deepEqual(sent, [[31, 3], [31, 7], [31, 0]]);
   });
+
+  // the party walks through the strike: the launch tubes, the throne, the moon bay
+  const areas = (world, walk) => {
+    const { slices } = readBundlesFile(bundlesPathFor(world, process.env));
+    return walk.map(([second, set]) => [second, { type: "active_bundles", bundles: slices.find((s) => s.slice_set === set).bundles }]);
+  };
+  for (const [world, bay, walk] of [
+    ["strike_vampire", 0x9f24395b, [[1, 24], [100, 64], [125, 56]]],
+    ["strike_oyster", 0xf35bc347, [[1, 24], [35, 64], [60, 56]]],
+  ]) {
+    it(`replay: The Shadow Thief's music (${world}) brings in one part after the other and stops with Taniks, then the end piece plays`, async () => {
+      const { seen, parts, plays, completeAt } = await replay(world, { seconds: 600, at: areas(world, walk) });
+      assert.ok(completeAt, "the strike completes");
+      assert.deepEqual(parts.filter((p) => p[0] === "music_cue1").map((p) => p[1]), [1, 3, 31, 63, 127, 255, 511, 1023, 2047]);
+      const music = seen.filter((s) => /^music_/.test(s[0]));
+      assert.deepEqual(music.map((s) => `${s[0]} ${s[1]}`), ["music_cue1 play", "music_intro play", "music_cue1 stop", "music_outro play"]);
+      assert.ok(music[2][3] <= completeAt && music[3][3] >= completeAt, `stops at ${music[2][3]}, complete at ${completeAt}, the end piece at ${music[3][3]}`);
+      assert.equal(plays("music_cue1")[0][2], 1);
+    });
+
+    it(`replay: the last part of The Shadow Thief's music (${world}) comes 72 s after a sniper of his left side falls`, async () => {
+      const { bundles } = readBundlesFile(bundlesPathFor(world, process.env));
+      const row = bundles.find((b) => b.bundle >>> 0 === bay).rows.find((r) => r.name === "sq_boss_left_sniper[2]");
+      const alive = (count) => ({ type: "squad_alive", bundle: bay, type_index: row.typeIndex, count });
+      // nobody plays here: only this squad is reported, so the first part is the one before
+      const { parts } = await replay(world, { seconds: 100, kinds: ["ready"], at: [[10, alive(1)], [20, alive(0)]] });
+      assert.deepEqual(parts.filter((p) => p[0] === "music_cue1").map((p) => p[1]), [1, 4095]);
+      assert.ok(Math.abs(parts.at(-1)[2] - 92) < 1, `${parts.at(-1)[2]} s`);
+    });
+  }
+
+  for (const [world, intro] of [["strike_starfish", "music_intro01"], ["strike_turtle_dlc03", "cue_intro"]]) {
+    it(`replay: ${world} begins with its opening piece, and its end piece waits for the results`, async () => {
+      const { seen, plays, completeAt } = await replay(world, { seconds: 900 });
+      assert.ok(completeAt, "the strike completes");
+      assert.deepEqual(seen.filter((s) => [intro, "seq_music_ascent"].includes(s[0])).map((s) => `${s[0]} ${s[1]}`), [`${intro} play`, "seq_music_ascent play"]);
+      assert.ok(plays(intro)[0][3] < 10, `${plays(intro)[0][3]} s`);
+      assert.ok(plays("seq_music_ascent")[0][3] >= completeAt, `${plays("seq_music_ascent")[0][3]} s, complete at ${completeAt} s`);
+    });
+  }
 
   it("replay: music that starts at a part starts there, and is stopped", async () => {
     const { seen, plays } = await replay("act_cosmo_m1_dome_a", { seconds: 200 });

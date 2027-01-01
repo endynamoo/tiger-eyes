@@ -21,6 +21,7 @@ encounter_handle bundle_cc212d95
 encounter_handle bundle_f35bc347
 trigger_volume tv_to_moonthrone
 player_trigger pt_to_moonthrone bind(tv_to_moonthrone)
+encounter_handle strike_oyster  # recorded sequences
 
 script init(): pass
 
@@ -40,3 +41,15 @@ script main():
     ketch_trigger_volume_objective.finish()
     bundle_cc212d95.begin_boss()
     sleep_until(bundle_cc212d95.boss_cleared() or bundle_f35bc347.passed())
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(ketch_trigger_volume_objective.seq_is_up())
+    strike_oyster.music_cue1.cue_mask(3)
+
+@startup()
+script seq_cue_2():
+    sleep_until(ketch_trigger_volume_objective.seq_is_done())
+    strike_oyster.music_cue1.cue_mask(31)
+# end of recorded sequences
