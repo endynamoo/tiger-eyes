@@ -57,7 +57,7 @@ function factionVip(src) {
 }
 
 // Allow a full 30 seconds per object plus announcements, gaps, cleanup and polling.
-const DEFEND = `
+export const DEFEND = `
 bool run_done = false
 
 def _disarm(mine, radius):
@@ -103,7 +103,7 @@ def finish():
     _player_objective.set_complete()
     _player_objective.clear()
 `;
-const DESTROY = `
+export const DESTROY = `
 player_objective _player_objective
 sequence _incoming_sequence
 sequence _completion_sequence
@@ -163,7 +163,7 @@ def gone():
 def finish():
     pass  # each pass completes its own objective
 `;
-const VIP = `
+export const VIP = `
 player_objective _player_objective_vip
 object o_vip_target_c
 object o_capture_radius_c
