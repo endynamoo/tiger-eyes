@@ -5277,10 +5277,18 @@ impl ScriptBridge {
     /// Start (or restart) the run of `activity`: its list loaded, its sidecar due.
     fn begin_run(&mut self, activity: ScriptedActivity, activity_index: u16, now: Instant) {
         if let Some(run) = self.run.as_ref() {
-            if run.activity.index == activity_index && run.halted.is_none() && !run.ended {
+            if run.activity.index == activity_index && run.halted.is_none() {
                 // The same world joined again: the client set its world up again, so every row
-                // goes out once more, with its current value.
-                tracing::info!("script bridge: {} joined again; the full list goes out again", activity.activity);
+                // goes out once more, with its current value. A run that has ended is not
+                // started again either (issue 2131): the list carries its ended lifetime (7),
+                // so one who joins while somebody is still inside is told the activity is over
+                // and goes back to orbit. Once the last one has left the instance is forgotten
+                // and a launch makes a new one.
+                tracing::info!(
+                    "script bridge: {} joined again{}; the full list goes out again",
+                    activity.activity,
+                    if run.ended { " to a run that has ended" } else { "" }
+                );
                 self.name_later_players();
                 self.rows.request_full();
                 return;
@@ -9974,23 +9982,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_scoreboard_counts_start_again_with_a_new_run() {
+    fn a_finished_run_keeps_its_scoreboard_counts_when_somebody_joins() {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let mut b = scoreboard_bridge(&shared, true);
         let (mut t, mut wire) = (Instant::now(), Vec::new());
         b.on_client_message(&join(7), 165, HOST, t);
         play_reveal(&mut b, &mut t, &mut wire, &[chain_by(&[734, 1825], 0x0707_0707_0707_0707)]);
         assert_eq!(f32_at(&scoreboard_frames(&shared)[0].1, stat_at(0)), 1.0);
-        // The run ended; the same activity joined again is a new run with zero counts.
+        // The run ended; the same activity joined again does not start it over (issue 2131): the counts are the run's own.
+        let counts = b.run.as_ref().map(|r| r.score.clone()).expect("run");
         b.on_client_message(&join(7), 165, HOST, t);
-        assert_eq!(b.run.as_ref().map(|r| r.score.len()), Some(0));
+        assert_eq!(b.run.as_ref().map(|r| r.score.clone()), Some(counts.clone()));
         // Two players joined: a death counts for the one who reports it, and not at all without one.
         b.on_client_message(&join(8), 165, HOST, t);
         b.on_client_message(&chain(&[2079]), 165, HOST, t);
-        assert_eq!(b.run.as_ref().map(|r| r.score.len()), Some(0));
+        assert_eq!(b.run.as_ref().map(|r| r.score.clone()), Some(counts.clone()));
         b.set_reporter(Some([8; 8]));
         b.on_client_message(&chain(&[2079]), 165, HOST, t);
-        assert_eq!(b.run.as_ref().map(|r| r.score.clone()), Some(HashMap::from([([8; 8], MissionScore { deaths: 1, ..Default::default() })])));
+        let mut score = counts;
+        score.insert([8; 8], MissionScore { deaths: 1, ..Default::default() });
+        assert_eq!(b.run.as_ref().map(|r| r.score.clone()), Some(score), "the death counts for the one who reports it");
     }
 
     // ── D1_AH_SCRIPTS_INTERACTABLE: the activity flag and the placement ──
@@ -14919,14 +14930,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_run_starts_from_the_first_generation() {
+    fn a_finished_run_is_not_started_again_while_somebody_is_inside() {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let mut rig = WipeRig::new(&shared, true);
         let first = rig.b.rows.generation();
         rig.b.rows.bump_generation();
         rig.b.run.as_mut().unwrap().ended = true;
         rig.b.on_client_message(&join(7), 165, HOST, rig.t);
-        assert_eq!((rig.b.rows.generation(), rig.b.world_restart()), (first, None), "its membership names no epoch");
+        assert_eq!(rig.b.rows.generation(), first + 1, "the run is not started again: its membership keeps its generation");
+        assert!(rig.b.run.as_ref().is_some_and(|r| r.ended), "the join finds the run ended, not a new one");
+        assert!(rig.b.world_restart().is_none(), "a join arms no restart");
     }
 
     #[test]
