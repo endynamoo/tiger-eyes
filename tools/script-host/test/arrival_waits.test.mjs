@@ -144,7 +144,7 @@ const LEFT_OUT = new Set(LEFT.flatMap(([, list]) => Object.entries(list).flatMap
 
 // Waits on a fight, console or flag left as they are: why, then per world "phase what, phase what". Raids and the elders' arenas are
 // left out whole: their encounters are gates.
-const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish"];
+const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish", "arena_goldfish"];
 const HELD = [
   ["a boss or named target: its death is a step of its own", {
     act_moon_m6_reactor: "2 baron_dead",
