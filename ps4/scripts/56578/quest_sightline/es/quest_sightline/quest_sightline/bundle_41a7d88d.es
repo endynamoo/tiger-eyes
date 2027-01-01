@@ -437,12 +437,9 @@ script sc_echo():
     sleep_until(squads_dead([wave_2_spawn_owner_squad, wave_2_turret_squad], [wave_2_squads]) or squads_low([wave_2_spawn_owner_squad, wave_2_turret_squad], [wave_2_squads], 2))
     place_squads([wave_3_spawn_owner_squad], [wave_3_squads])
     sleep_until(squads_dead([wave_3_spawn_owner_squad], [wave_3_squads]) or squads_low([wave_3_spawn_owner_squad], [wave_3_squads], 2))
-    invulnerability_filter.clear()
-    invulnerability_filter.add(boss_squad)
-    invulnerability_hop_on.set_filter(invulnerability_filter)
+    sc_entrance.wake()
     place_squads([boss_squad], [wave_4_squads])
     boss_performance.start_performance("0xF1FD5203", "complete")
-    sc_entrance.wake()
     shade_spawner_object.set_device_position(1)
     sleep_until(squads_dead([boss_squad], []))
     taken_fx_object.set_device_position(0)
@@ -454,5 +451,8 @@ def echo_cleared():
 # His entrance: the content's own (elevator_taken_ultra_knight_spawn). That nobody can hurt him meanwhile is inferred from the names of
 # the rows; the 5 s are ours. They run on the clock alone, so he cannot stay out of reach.
 script sc_entrance():
+    invulnerability_filter.clear()
+    invulnerability_filter.add(boss_squad)
+    invulnerability_hop_on.set_filter(invulnerability_filter)
     sleep(5)
     invulnerability_hop_on.clear_filter()

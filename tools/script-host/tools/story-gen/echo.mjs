@@ -18,11 +18,14 @@ export const echoComes = ({ squad, performance, hopOn, filter }) => ({
     e.decl("hop_on", hopOn);
     e.decl("object_filter", filter);
   },
-  before: [`${filter}.clear()`, `${filter}.add(${squad})`, `${hopOn}.set_filter(${filter})`],
-  after: [`${performance}.start_performance("${ENTRANCE}", "complete")`, "sc_entrance.wake()"],
+  before: ["sc_entrance.wake()"],
+  after: [`${performance}.start_performance("${ENTRANCE}", "complete")`],
   script: `# His entrance: the content's own (elevator_taken_ultra_knight_spawn). That nobody can hurt him meanwhile is inferred from the names of
 # the rows; the ${SECONDS} s are ours. They run on the clock alone, so he cannot stay out of reach.
 script sc_entrance():
+    ${filter}.clear()
+    ${filter}.add(${squad})
+    ${hopOn}.set_filter(${filter})
     sleep(${SECONDS})
     ${hopOn}.clear_filter()`,
 });

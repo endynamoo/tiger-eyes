@@ -551,12 +551,9 @@ script sc_boss():
     darkness_pool_high_object.create()
     darkness_pool_low_object.create()
     shade_spawner_object.create()
-    invulnerable_filter.clear()
-    invulnerable_filter.add(boss_squad)
-    invulnerable_hop_on.set_filter(invulnerable_filter)
+    sc_entrance.wake()
     place_squads([boss_squad, boss_shadow_squad, boss_turret_squad, boss_ammo_spawn_owner_squad], [boss_minion_squads])
     boss_performance.start_performance("0xF1FD5203", "complete")
-    sc_entrance.wake()
     place_squads([], [boss_wave_1_squads])
     seq_at_1fbb2492 = true  # recorded sequences
     sleep_until(squads_dead([], [boss_wave_1_squads]))
@@ -576,6 +573,9 @@ def boss_cleared():
 # His entrance: the content's own (elevator_taken_ultra_knight_spawn). That nobody can hurt him meanwhile is inferred from the names of
 # the rows; the 5 s are ours. They run on the clock alone, so he cannot stay out of reach.
 script sc_entrance():
+    invulnerable_filter.clear()
+    invulnerable_filter.add(boss_squad)
+    invulnerable_hop_on.set_filter(invulnerable_filter)
     sleep(5)
     invulnerable_hop_on.clear_filter()
 

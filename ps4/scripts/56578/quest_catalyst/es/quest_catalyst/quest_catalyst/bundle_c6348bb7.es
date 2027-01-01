@@ -502,12 +502,9 @@ def begin_echo():
     sc_echo.wake()
 
 script sc_echo():
-    invulnerable_filter.clear()
-    invulnerable_filter.add(shade_squad)
-    invulnerable_hop_on.set_filter(invulnerable_filter)
+    sc_entrance.wake()
     place_squads([shade_squad], [])
     shade_performance.start_performance("0xF1FD5203", "complete")
-    sc_entrance.wake()
     sc_minions.wake()
     sc_places.wake()
     sleep_until(squads_dead([shade_squad], []))
@@ -519,6 +516,9 @@ def echo_cleared():
 # His entrance: the content's own (elevator_taken_ultra_knight_spawn). That nobody can hurt him meanwhile is inferred from the names of
 # the rows; the 5 s are ours. They run on the clock alone, so he cannot stay out of reach.
 script sc_entrance():
+    invulnerable_filter.clear()
+    invulnerable_filter.add(shade_squad)
+    invulnerable_hop_on.set_filter(invulnerable_filter)
     sleep(5)
     invulnerable_hop_on.clear_filter()
 
