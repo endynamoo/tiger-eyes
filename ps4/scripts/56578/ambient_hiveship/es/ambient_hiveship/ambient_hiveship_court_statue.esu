@@ -12,6 +12,10 @@
 
 device statue_device
 object rune_object
+interactable _use
+
+def user_import():
+    _use.import_only_bind(rune_object)
 
 # It takes a rune. What was used before counts no more.
 def waits():
@@ -19,11 +23,13 @@ def waits():
         rune_object.next_user()
     statue_device.set_device_position(0)
     rune_object.create()
+    _use.enable_all_players()      # without it nobody gets the prompt (seen in the game, 31 December 2026)
 
 def next_user():
     return rune_object.next_user()
 
 def rests():
+    _use.disable_all_players()
     rune_object.delete_object()
 
 # (Recorded: the statue whose rune was taken stands at 1, the others at 0.)
