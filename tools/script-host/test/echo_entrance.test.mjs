@@ -26,6 +26,7 @@ const skip = !findBullshcript() ? "no built BullShcript checkout" : !WORLDS.ever
 
 // [second, what]: "comes" (the squad is placed), "entrance", "on" and "off" (the hop-on), "done". `wipeAfter`: seconds after he first comes.
 async function play(w, { wipeAfter, seconds = 500 } = {}) {
+  process.env.D1_AH_SCRIPTS_HOP_ONS = "1"; // as on our servers: without the row settings a performance's second name does not go out
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(w.world, process.env));
   const rows = bundles.bundles.find((b) => b.bundle >>> 0 === w.bundle).rows;
@@ -50,7 +51,7 @@ async function play(w, { wipeAfter, seconds = 500 } = {}) {
         if (name === w.filter) filter = c.state;
         if (name === w.performance && c.state.performance?.generation !== scene) {
           scene = c.state.performance.generation;
-          events.push([now, c.state.performance.name >>> 0 === ENTRANCE ? "entrance" : "another scene"]);
+          events.push([now, c.state.performance.name >>> 0 === ENTRANCE && c.state.performance.override >>> 0 === bs.api.fnv1("complete") >>> 0 ? "entrance" : "another scene"]);
         }
         if (name === w.squad && c.state.bodies > 0 && c.state.placedAt !== placed) {
           placed = c.state.placedAt;

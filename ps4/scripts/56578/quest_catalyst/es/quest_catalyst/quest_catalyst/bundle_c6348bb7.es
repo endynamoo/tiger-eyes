@@ -506,7 +506,7 @@ script sc_echo():
     invulnerable_filter.add(shade_squad)
     invulnerable_hop_on.set_filter(invulnerable_filter)
     place_squads([shade_squad], [])
-    shade_performance.start_performance("0xF1FD5203")
+    shade_performance.start_performance("0xF1FD5203", "complete")
     sc_entrance.wake()
     sc_minions.wake()
     sc_places.wake()

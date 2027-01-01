@@ -441,7 +441,7 @@ script sc_echo():
     invulnerability_filter.add(boss_squad)
     invulnerability_hop_on.set_filter(invulnerability_filter)
     place_squads([boss_squad], [wave_4_squads])
-    boss_performance.start_performance("0xF1FD5203")
+    boss_performance.start_performance("0xF1FD5203", "complete")
     sc_entrance.wake()
     shade_spawner_object.set_device_position(1)
     sleep_until(squads_dead([boss_squad], []))

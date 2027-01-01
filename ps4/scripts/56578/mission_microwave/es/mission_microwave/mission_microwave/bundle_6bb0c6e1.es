@@ -555,7 +555,7 @@ script sc_boss():
     invulnerable_filter.add(boss_squad)
     invulnerable_hop_on.set_filter(invulnerable_filter)
     place_squads([boss_squad, boss_shadow_squad, boss_turret_squad, boss_ammo_spawn_owner_squad], [boss_minion_squads])
-    boss_performance.start_performance("0xF1FD5203")
+    boss_performance.start_performance("0xF1FD5203", "complete")
     sc_entrance.wake()
     place_squads([], [boss_wave_1_squads])
     seq_at_1fbb2492 = true  # recorded sequences

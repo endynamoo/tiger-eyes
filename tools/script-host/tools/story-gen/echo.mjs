@@ -6,6 +6,7 @@
 // The content: the three are different actors with one list of sequences, and in it stands elevator_taken_ultra_knight_spawn, the one
 // that brings somebody in, with the key 0xF1FD5203 (tables 0x80CC1D38, 0x812A7411, 0x80FEBEA5; its own name is not known, as with
 // Skolas' escape). Inferred from the names: that the row `<boss>_performance` is for it, and that he cannot be hurt while it plays.
+// The second name, "complete", is what every boss's entrance has: without it the scene never lets go of him (Vurok hung on the spot, #2519).
 // Ours: the five seconds. They run on the clock alone, so he cannot stay out of reach.
 export const ENTRANCE = "0xF1FD5203";
 export const SECONDS = 5;
@@ -18,7 +19,7 @@ export const echoComes = ({ squad, performance, hopOn, filter }) => ({
     e.decl("object_filter", filter);
   },
   before: [`${filter}.clear()`, `${filter}.add(${squad})`, `${hopOn}.set_filter(${filter})`],
-  after: [`${performance}.start_performance("${ENTRANCE}")`, "sc_entrance.wake()"],
+  after: [`${performance}.start_performance("${ENTRANCE}", "complete")`, "sc_entrance.wake()"],
   script: `# His entrance: the content's own (elevator_taken_ultra_knight_spawn). That nobody can hurt him meanwhile is inferred from the names of
 # the rows; the ${SECONDS} s are ours. They run on the clock alone, so he cannot stay out of reach.
 script sc_entrance():
