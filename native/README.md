@@ -61,6 +61,13 @@ No upload, Vulkan command recording, real driver latency, render result or missi
 Use the same compiler, flags and machine for comparisons. `shader_reuse_test.c` builds with the
 same command after substituting the test's name for the benchmark's in both places.
 
+`reader_test bench` times what the reading thread does for table dumps and flattened loads, on made-up draws:
+
+```sh
+make CHECK_PLATFORM=linux build/check/reader_test
+./build/check/reader_test bench
+```
+
 **Ordering boundary:** Parallel preparation must not reorder a target's writes relative to reads
 or a pass boundary; image layout transitions, DMA and writebacks must stay ordered with accesses
 they make visible. A label must follow its preceding work, and a flip cannot publish until that
@@ -247,6 +254,7 @@ Useful environment variables:
 | `D1_DRAW_SPLIT=0` | one thread instead of two between the game's command buffers and Vulkan. By default `d1 GPU` reads the command buffers, tables and shaders, `d1 GPU draws` records, submits and signals, in the same order. That helps when this work limits the frame rate (`[timeline]` names the GPU thread), not the graphics card. `[split]` in the log every 10 s says how often the first had to wait for the second |
 | `D1_DRAW_SPLIT_AB=1` | turn the second thread on and off every 20 s in one run, to compare: `[split]` logs the frame rate of each stretch, and `[timeline]` lines say `split on`, `split off` or `split changed` |
 | `D1_DRAW_SPLIT_CHECK=1` | with both threads: read every draw a second time the way it is read without the split, and count the ones that differ (`[split] compared ...`). Slow |
+| `D1_DUMP_CHAINS=0`, `D1_FLAT_GROUPS=0`, `D1_CODE_RECHECK=1` | each takes back one saving of the thread that reads the command buffers, to compare: table dumps are looked up in the older index, flattened loads are read one by one, and a shader's code is looked at again for every draw |
 | `D1_DRAW_RECORD_THREADS=N` | threads that record the draws of long render passes for the drawing thread (0 to 4). `0` or not set: it records everything itself. Worth a try (`1` or `2`) where the drawing thread holds the picture rate back. A pass of 128 draws or more is handed over in runs of 128; targets, barriers, uploads and reads of game memory stay on the drawing thread, in the same order. Off during a frame capture and with `D1_GPU_PASSES`. `[record]` in the log says how much was handed over and how long the drawing thread waited for it |
 | `D1_JOB_THREADS=6,2` | the game's own job threads: how many for its frame work and how many for loading. Its own numbers are `4,4`, of 8 at most, which leaves three threads for the picture work; `6,2` makes that five. Worth a try on a processor with 12 or more threads. `[jobs]` in the log says what it runs with |
 | `D1_DRAW_RECORD_AB=1` | turn those threads on and off every 20 s in one run, to compare: `[record] last ... s on` / `off` gives the frame rate and the drawing thread's CPU time for each draw |
@@ -338,7 +346,8 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
   "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Auto (last used)* follows
   whichever you touched last; prompts in menus change at once, ones in the world the next time they
   appear. The other two keep to the keyboard and mouse or to the controller.
-  Icons with no key of their own keep the controller's picture.
+  Icons with no key of their own keep the controller's picture. The picture of the D-pad ("Tracked items" beside the Ghost)
+  becomes the four emote keys, laid out as on the D-pad.
   The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
   d1native: off is the controller's buttons, on is the choice made here (*Auto (last used)* if that was the
   controller). `D1_KBM_PROMPTS=0` or `1` does the same by hand.
@@ -372,7 +381,7 @@ F10 saves general choices in `<user dir>/settings.ini` and KBM keybindings in De
 that 0.1.37 and earlier builds do not read `key.26`+ or mouse bind codes from `settings.ini`).
 In cursor menus the arrow keys also move the cursor, unless you move with them, `F` dismantles,
 discards, or abandons items and bounties (Square), `Q` compares items (R2), Interact (`E`) shows
-damage types (L2), holding Shift for a moment locks or unlocks hovered items (R3, separate from in-world
+damage types (L2; not when it is on `F` or `Q`), holding Shift for a moment locks or unlocks hovered items (R3, separate from in-world
 Highlight Player), holding Ctrl toggles Hide Menu on Inspect screens (L3; neither when the key is another
 action's), and a hold-triangle prompt such as the results screen's Continue is held with
 the right mouse button. Sliders save on
@@ -728,6 +737,7 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
 - `D1_CRASH_GUARDS=0`: leave out the null-pointer guards in the entity-bucket update loop (eboot+0x4cd7ea, a mid-mission crash with fault address 0x8) and the two handle-slot lookups that share its pattern (eboot+0x336b67, eboot+0xd2348). With them on, a null entry is skipped the way the game skips an empty one; the log says `[guard] ... caught a null pointer` when one fires.
 - `D1_CRASH_GUARDS` also covers the render guards (the fork's): a stale node in the per-frame cull loop (eboot+0x935322), a stale id array when a world is left (eboot+0x7d6aa6), an unregistered slice set on loading (eboot+0x3458d3) and the game's call-stack capture following a bad link (eboot+0x5d2ef..0x6494e). A guard whose bytes do not match is left out and the `[guard] render guards` line says NOT FOUND.
 - `D1_CRASH_GUARDS` also covers the session result (eboot+0x2b6294): a new session whose good answer arrives while the game asks about it no longer counts as failed, which put the player back at the title. The log says `[guard] session result` when it happens.
+- `D1_CRASH_GUARDS` also covers list counts: a count larger than its list's room becomes 0 where the game checks a state's resources (eboot+0x1022d00) and where it copies a state (the four walks that call eboot+0x102e470). The log says `[guard] list count past its room` or `copied list count past its room` when it happens.
 - `D1_HITCH_HALT=1`: keep the game's own halt after a long pause. The game watches its jobs, and one that stood still for about 30 s made it write a report and stop itself (the thread `BLOCK_DETECT`, eboot+0xb40799). By default it writes the report and carries on, as the emulator does under the project's launchers. `D1_CRASH_GUARDS=0` keeps the halt too.
 - Ammo Synthesis (the fork's): using one fills that ammunition on your own Guardian; `[ammo]` in the log. `D1_AMMO_SYNTHESIS=0` turns it off.
 - Doors: an order also reaches a device the game holds as not active, and such a door opens for who comes near (the Exclusion Zone's garage door and the first door of The Coming War stayed shut); `D1_DEVICE_ORDERS_ALL=0` (or `D1_CRASH_GUARDS=0`) keeps the game's skip (eleven places from eboot+0x5d18c4 to +0x5d3eda, and +0x404178).
@@ -738,7 +748,7 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
 - `D1_FPS=N` (30..240): the game's frame rate, set at boot. Without it the patch file decides (60 with the lab-orbit 60 Hz patch, 30 without). Above 60 the 60 Hz patch's 60 fps cap on the present deadline is undone. The log shows `[rate] frame rate N` at start and, every 10 s, `[rate] last 10 s: ... frames/s, the engine at N ticks/s took X a second, game time Y x real`: game time below 1.00x means the engine can't simulate that many ticks a second there and the game runs in slow motion.
 - `D1_TEST_PUSH=1` (lab): 40 s after the game registers its web API push callbacks, hands it a friend push and then a presence push from a made-up friend, to exercise those callbacks when nobody else is online.
 - `D1_FPS_GUARD=0` / `1` / `2`: what happens when the PC can't hold the frame rate (no effect with interpolation; in F10 "Do nothing", "Lower the rate", "Follow the picture"). 1: when game time falls below real time, lower the rate to what the engine achieves, and try higher again after 10 s at real time. 2, the default: the frame limit stays, and while fewer frames are drawn the game takes one step a frame, with the step's length following the frames drawn, down to 30. Under 30 drawn it paces 30, two steps a frame, as rule 1 does (real time down to 15), and tries the limit again after 10 s at 30. At a time scale other than 1 it leaves the game as it is. The log shows `[rate] frame limit L: the clock steps N a second`. 0: off. The launcher's switch is off (0) or on (1); F10 has all three.
-- Rules the game counts in 30 Hz ticks are scaled to the rate (on by default; `D1_RATE_RULES=0` leaves them alone): the jump's hold boost and its 10-tick press buffer (at 60 a normal press jumped 15-19% higher than on PS4), the ground window after leaving a ledge, weapon shot intervals at rates that aren't multiples of 30, and the times in a grenade throw, which the game keeps in single bytes (at 144 the grenade never left the hand). The loading spinner and the menu cursor's smoothing follow real time too, with or without interpolation, and so does the cloth step (`D1_CLOTH_FIX=0` alone leaves that one). `D1_RECOIL_FIX=0` keeps the recoil the 60 Hz patch gives (about double the PS4's).
+- Rules the game counts in 30 Hz ticks are scaled to the rate (on by default; `D1_RATE_RULES=0` leaves them alone): the jump's hold boost and its 10-tick press buffer (at 60 a normal press jumped 15-19% higher than on PS4), the ground window after leaving a ledge, weapon shot intervals at rates that aren't multiples of 30, a weapon's cycle and the recoil of each round (rounded to the PS4's 1/30 s), waits as long as an animation (at 60 they ended halfway), and the times in a grenade throw, which the game keeps in single bytes (at 144 the grenade never left the hand). The loading spinner and the menu cursor's smoothing follow real time too, with or without interpolation, and so does the cloth step (`D1_CLOTH_FIX=0` alone leaves that one). `D1_RECOIL_FIX=0` keeps the recoil the 60 Hz patch gives (about double the PS4's).
 - `D1_CLOCK_CONTINUITY=0`: let a live frame-rate change (F10, the FPS guard) move the game's elapsed time, as it did before. By default time of day and the time already elapsed on running timers stay as they were. Timers the game stores as a deadline tick, or compares as raw tick counts, still run faster or slower after a change.
 - `D1_FLIP_IMMEDIATE=0`: present on a fixed 60 Hz timer as before. By default each frame is presented as it arrives, so the game's own pacing reaches the screen (the timer was 60.00 Hz against the game's 59.94, which dropped a frame every ~17 s, and capped every rate at 60).
 - Render size and upscaling: `D1_RESOLUTION=720p` or `864p` draws the scene smaller than the display, for a graphics card that is the limit. The interface keeps its full size (1080p, or `D1_DISPLAY=1440p` / `4k`, which is where the scene is upscaled to). In fullscreen on a 1440p or 4K screen it takes the screen's size by itself when AMD's files are there, so that FSR 4 or 3.1 makes the large picture. The game has separate sizes for the two itself (src/d1scene.c). F10 > Video changes the scene's size at once, up to the display's.

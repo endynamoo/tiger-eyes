@@ -66,7 +66,7 @@ python3 tools/rewards_tables/gen_rewards_tables.py --manifest <dim-d1-manifest> 
 | Table | From | Rows |
 |---|---|---|
 | `items.tsv` | Items in the gear, engram, material and currency buckets: tier, bucket, class, grid, stack, primary-stat range, armour-stat ranges | 6,376 |
-| `drop_bands.tsv` | From which level Strike and Crucible drop each Common, Uncommon and Rare weapon and piece of armour, and with what Attack or Defense | 1,181 |
+| `drop_bands.tsv` | From which level Strike and Crucible drop each Common, Uncommon and Rare weapon, piece of armour, Ghost and artifact, and with what Attack or Defense | 1,215 |
 | `progressions.tsv` | All progressions' step costs | 252 |
 | `talent_grids.tsv` | The grids those items use, with each node's level, flags, prerequisites and exclusions | 1,167 |
 | `activities.tsv` | Every activity's level and reward list | 653 |
@@ -115,12 +115,15 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `loot.display_map` | A display item stands for the same-named stackable | Manifest names | verified |
 | `loot.weekly_bonus` | The weekly-bonus marker limits the list to N a week, per account | Manifest marker; account scope from cryptarch-guide | community |
 | `loot.weekly_items` | An item a reward list names as itself (Armor Core, Etheric Light) is paid once a week per character and activity; the `House of Judgment` line adds to that reputation on every clear | Items from the manifest list; the weekly limit needs evidence | placeholder |
-| `loot.strike_engrams` | The end of a strike leaves 2 to 5 Rare engrams (up to level 15 Uncommon ones) and up to 3 Legendary ones, instead of one chance for each tier | cryptarch-guide, the Boss Drop Rewards of every strike playlist; that the Rare ones are engrams and the chances within those numbers are ours | community |
+| `loot.strike_engrams` | The end of a strike leaves 2 to 5 finished Rare items, a Ghost or an artifact among them (up to level 15 Uncommon engrams), and up to 3 Legendary engrams, instead of one chance for each tier | cryptarch-guide, the Boss Drop Rewards of every strike playlist ("2-5 Rare Items"), a player's memory that they came decrypted, and the items' own sources for which; the chances within those numbers are ours | community |
 | `loot.elders_engram` | The first Challenge of the Elders of an account's week gives a Legendary engram for certain | cryptarch-guide ("(Guaranteed) Legendary Engram (Account Weekly Limit: 1)"); the activity's reward list in the manifest names one | community |
 | `loot.mark_limits` | Per-activity Mark grants and daily/weekly limits | cryptarch-guide `activityPageData` | community |
 | `loot.mission_gear` | The first clear of a mission of the first campaign gives a weapon and a piece of armour (Common below level 15, Uncommon from there on), no engram roll | Project Golden Age's recordings of eleven of the missions (`progression/mission-gear.tsv`); which piece is drawn is not known | community |
+| `gold.chest` | The five gold chests of a planet give five things in a fixed order, whichever is opened first, beside their Glimmer and material | Players' lists: the Destiny wiki's "Golden Loot Chests", Chapter Cheats and GosuNoob (`rewards/gold_chest.rs` says which pieces are inferred) | community |
 | `loot.drop_chance` | End-of-activity engrams: Rare 400‰, Legendary 100‰, Exotic 10‰ | Needs evidence | placeholder |
 | `husk.drop` | A Blade of Crota (a Knight with a yellow bar) in Fist of Crota leaves the year 1 Husk of the Pit, an Ogre one of the three year 3 ones (level 40, 350 Light), one time in ten | Where from: community; how often: needs evidence | placeholder |
+| `coins.exotic` | A used Three of Coins gives an Exotic engram from the next Ultra defeated or Crucible match finished 5 times in 100, 5 more for each coin since the last Exotic | What it waits for and that it stacks: the item's own text; that a miss raises the next chance and an Exotic starts it over: a guide of 2015; how often: needs evidence (fitted to players' counts of about five coins for one) | placeholder |
+| `husk.kills` | A year 3 Husk of the Pit is full after about 40 Knights, 20 Wizards or 500 Thrall, by its kind; the year 1 one after 500 Hive | Bar length: 56578 content; worth of a kill: players' memories, needs evidence | placeholder |
 | `relic.drop` | One kill in a hundred leaves a relic of the Sleeper Simulant at any level, until all four are the Gunsmith's | What: the items' own objectives and a public guide; how often: needs evidence | placeholder |
 | `crux.drop` | Crota at level 33 gives a Crux of Crota one time in twenty | Where from: manifest; how often: needs evidence | placeholder |
 | `loot.strike_key` | A strike of the SIVA Crisis or SIVA Crisis Heroic playlist gives a Skeleton Key one time in five | One player's count after update 2.5.0: about one in 4.5 over 46 strikes in each playlist (video cpd2Q3-4DVw); a small sample | community |
@@ -153,6 +156,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `grimoire.score` | Unlocked cards' points plus stat ranks reached; 5,610 in all | Manifest (card totals agree with the cardBriefs) | verified |
 | `grimoire.triggers` | What unlocks a card | Server-side; callers unlock explicitly | placeholder |
 | `records.complete` | A record completes when every objective reaches its value | Manifest | verified |
+| `reputation.bonus` | A worn class item's Champion perk, and a reputation booster for two hours, each give 10 % more of their reputation | The texts name no number; 10 % is a player's memory of the class items | placeholder |
 | `records.book_points` | 1,000 book progression per record | Needs evidence | placeholder |
 | `records.rewards` | Rank rewards from the manifest, each claimed once | Manifest | verified |
 | `quests.advance` | A step completes with its objectives; the next in the questline follows | Manifest (questline order) | community |
@@ -160,7 +164,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 Count:
 - 24 verified;
 - 21 community;
-- 23 placeholder.
+- 26 placeholder.
 
 ## Evidence needed, by rule
 

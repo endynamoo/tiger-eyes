@@ -188,11 +188,11 @@ int main() {
 
         // the Game page
         EXPECT(parseClientAction(R"({"type":"settings/get-game"})").type == ActionType::GetGame);
-        a = parseClientAction(R"({"type":"settings/save-game","payload":{"discord":false,"native":true,"towerNpcs":false,"noIdleKick":true,"ascendToLight":true,"startItems":true}})");
-        EXPECT(a.type == ActionType::SaveGame && a.game.noIdleKick && a.game.ascendToLight && !a.game.discord && a.game.native && !a.game.towerNpcs && a.game.startItems);
-        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":1,"native":true,"towerNpcs":false,"noIdleKick":true,"ascendToLight":true,"startItems":true}})").type == ActionType::Invalid);
-        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":true,"native":true,"towerNpcs":false,"startItems":true}})").type == ActionType::Invalid);
-        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":true,"native":true,"towerNpcs":false,"noIdleKick":true,"startItems":true}})").type == ActionType::Invalid);
+        a = parseClientAction(R"({"type":"settings/save-game","payload":{"discord":false,"direct":false,"native":true,"towerNpcs":false,"noIdleKick":true,"ascendToLight":true,"startItems":true}})");
+        EXPECT(a.type == ActionType::SaveGame && a.game.noIdleKick && a.game.ascendToLight && !a.game.discord && !a.game.direct && a.game.native && !a.game.towerNpcs && a.game.startItems);
+        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":1,"direct":false,"native":true,"towerNpcs":false,"noIdleKick":true,"ascendToLight":true,"startItems":true}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":true,"direct":false,"native":true,"towerNpcs":false,"startItems":true}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":true,"direct":false,"native":true,"towerNpcs":false,"noIdleKick":true,"startItems":true}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":true}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"settings/save-game"})").type == ActionType::Invalid);
         EXPECT(has(encodeGameMessage(a.game, false, true, ""), R"("unsupported":["native"])") && has(encodeGameMessage(a.game, false, true, ""), R"("native":true)"));
@@ -278,6 +278,17 @@ int main() {
         EXPECT(has(encodeFriendsMessage(0, ""), "no connection"));
         EXPECT(has(encodeFriendsMessage(200, "{}"), "does not understand"));
         EXPECT(friendsRequestBody("Ada") == R"({"name":"Ada"})");
+
+        a = parseClientAction(R"({"type":"clan/action","payload":{"op":"create","name":"Night Owls","tag":"OWL"}})");
+        EXPECT(a.type == ActionType::Clan && a.target == "create" && a.name == "Night Owls" && a.tag == "OWL");
+        EXPECT(parseClientAction(R"({"type":"clan/action","payload":{"op":"leave"}})").type == ActionType::Clan);
+        EXPECT(parseClientAction(R"({"type":"clan/action","payload":{"op":"../internal"}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"clan/action","payload":{"op":"create","name":"Owls","tag":"OWLSX"}})").type == ActionType::Invalid);
+        const std::string clan = encodeClanMessage(200, R"({"clan":null,"invites":["Owls"],"clans":[]})");
+        EXPECT(has(clan, R"("type":"state/clan")") && has(clan, R"("invites":["Owls"])") && has(clan, R"("error":"")"));
+        EXPECT(has(encodeClanMessage(400, R"({"error":"You are in no clan."})"), "You are in no clan."));
+        EXPECT(has(encodeClanMessage(0, ""), "no connection"));
+        EXPECT(clanRequestBody("Night Owls", "OWL") == R"({"name":"Night Owls","tag":"OWL"})");
     }
 
     // 5b. The public info endpoints.

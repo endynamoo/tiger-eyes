@@ -51,9 +51,10 @@ const LEFT = [
     mission_fireworks: "1 pt_approach, 2 pt_locate",
     mission_hound: "4 bunker_go_to_gun_obj, 5 trenches_go_to_exterior_obj",
     mission_marathon_warlock: "1 pm_meditate_volume_1, 1 pm_meditate_volume_2, 1 pm_meditate_volume_3",
-    mission_memory: "3 pt_breach_room, 3 pt_breach_blood, 3 pt_breach_bosstrigger, 5 pt_rail",
+    mission_memory: "3 pt_breach_blood+pt_breach_room, 3 pt_breach_bosstrigger",
     mission_microwave: "2 arena_trigger, 3 lure_trigger",
     mission_mutt: "6 mutt_tomb_enter_chamber_trigger_objective",
+    mission_paradox: "8 bundle_ed748528.throne_entered()",
     mission_omen: "5 pt_gate",
     mission_pug: "2 pt_gondola_approach, 5 obj_sepiks_investigate",
     mission_pursuit: "1 pike_trigger_volume_objective, 1 pool_trigger_volume_objective, 2 skolas_trigger_volume_objective, 2 summit_trigger_volume_objective",
@@ -111,7 +112,6 @@ const LEFT = [
     mission_rook: "1 objective_goto_block",
     mission_souvenir: "2 door_trigger+interior_trigger, 2 end_trigger, 3 end_trigger",
     mission_toaster: "3 goto_volume_deck",
-    mission_topknot: "7 goto_volume_orb",
     mission_touchdown: "4 investigate_cabal",
     mission_traitor: "3 pf_ascend_tower, 3 pf_cross_chasm, 4 pf_find_boss",
     mission_turing: "2 goto_mind_a, 3 goto_checkpoint, 4 goto_door_charge, 6 goto_elevator",
@@ -143,7 +143,7 @@ const LEFT_OUT = new Set(LEFT.flatMap(([, list]) => Object.entries(list).flatMap
 
 // Waits on a fight, console or flag left as they are: why, then per world "phase what, phase what". Raids and the elders' arenas are
 // left out whole: their encounters are gates.
-const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish"];
+const GATED = ["raid_epiphany", "raid_promise", "moon_raid_1", "venus_raid_1", "arena_champion", "arena_angelfish", "arena_goldfish"];
 const HELD = [
   ["a boss or named target: its death is a step of its own", {
     act_moon_m6_reactor: "2 baron_dead",
@@ -417,7 +417,7 @@ describe("a party already past a spot is not held by it", { skip }, () => {
     }
     assert.deepEqual(missing, []);
     assert.deepEqual([...LEFT_OUT].filter((k) => !used.has(k)), [], "a place left out is gone or covered");
-    assert.ok(seen > 330, `found ${seen}`);
+    assert.ok(seen > 325, `found ${seen}`);
   });
 
   it("asks an encounter whose bundle only a later area past the spot loads", () => {

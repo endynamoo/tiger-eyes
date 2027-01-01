@@ -66,7 +66,6 @@ int away_at_most = 15
 int safe_for = 20          # how long the floor is safe where an Acolyte of Balwur fell
 int next_acolyte_after = 12
 
-# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
 def open_recorded():
     gateway.gateway_device.create()
     gateway.gateway_device.set_device_position(1)

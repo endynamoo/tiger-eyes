@@ -5,6 +5,11 @@
 // final boss. These choices live beside the checkpoint, outside the wiped phase.
 const twists = ["vip", "destroy", "defend"];
 const seq = "arena_champion_sequences";
+// Where a room's teleport puts people: four objects of the room's bundle. The effect makes a teleporter on the player,
+// and the client (56578 0x6bb980) takes one of the destinations of its channel that stand, at random. It moves nobody
+// if there is none, and looks in the whole world: so only the room that is played has them, or who is late may end up in another
+// one, behind a shut door.
+const places = [2, 3, 4, 5].map(n => `teleport_${n}`);
 const indent = lines => lines.map(l => "    " + l);
 const permutations = a => a.length ? a.flatMap(x =>
   permutations(a.filter(y => y !== x)).map(tail => [x, ...tail])) : [[]];
@@ -42,7 +47,7 @@ export function pool(levels, rounds) {
 
 // Our travel allowance starts with the open door. A missing monitor report
 // must never pull someone already inside. Let the client filter by volume.
-function transfer(pm, tv, filter, effect) {
+export function transfer(pm, tv, filter, effect) {
   return `    sleep_until_timeout(${pm}.test_any_inside() and ${pm}.test_all_inside(), 30)
     if not ${pm}.test_any_inside() or not ${pm}.test_all_inside():
         ${filter}.clear()
@@ -54,14 +59,18 @@ function transfer(pm, tv, filter, effect) {
         sleep_until(${pm}.test_any_inside())`;
 }
 
-export function room(f, field) {
+// One room of the arena. The Taken world (taken.mjs) has the same rows, and its own class for the gift.
+export function room(f, field, world = "arena_champion") {
   return `trigger_volume tv_${f}
 player_monitor pm_${f} bind(tv_${f})
 object_filter of_teleport
 hop_on ho_teleport_${f}
+${places.map(p => `object ${p}`).join("\n")}
 object ${f}_dome
 object o_warden  # Variks' Servitor, 3 m past the field door: in the way until he has spoken
-arena_champion_gift wardens_gift
+object o_door_block  # with the next one: an invisible wall at him, across the tunnel (seen in the lab, 56578)
+object o_door_block_1
+${world}_gift wardens_gift
 
 def world_up():
     if not ${field}.is_alive():
@@ -77,12 +86,17 @@ def open_field(final):
         ${f}_dome.set_device_position(0)
     o_warden.create()
     o_warden.set_device_position(0.05)  # recorded, in all five rounds
+    o_door_block.create()
+    o_door_block_1.create()
     ${field}.set_device_position(1)
+${places.map(p => `    ${p}.create()`).join("\n")}
 
 def give_gift():
     wardens_gift.give()
 
 def clear_way():
+    o_door_block.delete_object()
+    o_door_block_1.delete_object()
     o_warden.set_device_position(1)  # recorded: 14.6 s after the field door, 8 s before the room's own
 
 def enter_field():
@@ -102,7 +116,10 @@ def return_door():
 
 def close_field():
     wardens_gift.take_away()
+${places.map(p => `    ${p}.delete_object()`).join("\n")}
     o_warden.delete_object()
+    o_door_block.delete_object()
+    o_door_block_1.delete_object()
     ${f}_door.set_device_position(0)
     sleep(1.8)
     ${field}.set_device_position(0)`;

@@ -193,6 +193,9 @@ pub enum HostMsg {
         /// Where the scripts' random numbers start; without it every run draws the same ones.
         #[serde(skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// [`crate::playlist_entries::week`]: the week the content's calendar has, for the activity that differs by it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        week: Option<u32>,
     },
     Start,
     Tick { now: u64 },
@@ -852,6 +855,9 @@ pub enum SidecarMsg {
         xp: u32,
         #[serde(default)]
         incident: Option<u32>,
+        /// Strange Coins.
+        #[serde(default)]
+        coins: u32,
     },
     /// A round of the Prison of Elders is won: every present member is paid for it.
     PrisonRound { round: u32 },
@@ -1730,6 +1736,15 @@ pub(crate) fn pay_kills(rewards: &Mutex<dyn ActivityRewards + Send>, killer: &Ch
     if let Ok(mut rewards) = rewards.lock() {
         if let Err(e) = rewards.enemy_killed(killer, kills, of) {
             tracing::warn!("kill XP for {killer:?}: {e}");
+        }
+    }
+}
+
+/// `who` died: the word that ends what they did in one life.
+pub(crate) fn tell_death(rewards: &Mutex<dyn ActivityRewards + Send>, who: &CharacterRef) {
+    if let Ok(mut rewards) = rewards.lock() {
+        if let Err(e) = rewards.medal(who, "died", 0) {
+            tracing::warn!("the death of {who:?}: {e}");
         }
     }
 }
@@ -2651,6 +2666,8 @@ struct Run {
     board_items: Option<BoardItems>,
     /// F52: device armings due (when, object), and the props already armed.
     device_arming: Vec<(Instant, RowKey)>,
+    /// Devices told to stand at rest first, and when their order is due.
+    device_orders: Vec<(Instant, RowKey)>,
     devices_armed: std::collections::HashSet<RowKey>,
     /// `D1_AH_SCRIPTS_INTERACTABLE`: the activity flags the scripts hold raised, in raise order.
     activity_flags: Vec<u32>,
@@ -2849,6 +2866,8 @@ pub struct ScriptBridge {
     frame_member: Option<u64>,
     /// Authority tables owed to members of a shared instance, each in a frame of its own.
     grants_wanted: VecDeque<(u64, d1_oracle::sensor::SensorAuthority)>,
+    /// The rows of squads that fell go out before the next grant ([`Self::area_passes`]).
+    fallen_first: bool,
     /// Full lists sent to every member.
     shared_lists: u64,
     codec_retry: Option<Instant>,
@@ -2987,6 +3006,9 @@ pub struct ScriptBridge {
     status: Option<crate::status_file::StatusFile>,
     /// `D1_AH_PUBLIC_AMBIENT`: this bridge runs a public instance's ambient world ([`Self::start_ambient_world`]).
     ambient: Option<AmbientRun>,
+    /// A mission's bridge where public areas run their own squads: its squads there count their generations from this, the time it
+    /// was made, which no area's run and no earlier mission's reaches ([`RowEncoders::set_squads_from`]).
+    beside_ambient: Option<u32>,
     /// The zone to capture a mission's scripts opened last, and the number of its last reset.
     mission_zone: Option<((u32, i16), u32)>,
 }
@@ -3339,7 +3361,7 @@ impl ScriptBridge {
         let assist_env = config.assist.as_ref().map(AssistKnob::sidecar_env);
         Box::new(move |a: &ScriptedActivity| {
             let (command, own) = config.sidecar_for(a);
-            let mut env = vec![("D1_SCRIPT_ACTIVITY".to_string(), a.activity.clone())];
+            let mut env = vec![("D1_SCRIPT_ACTIVITY".to_string(), a.activity.clone()), ("D1_SCRIPT_ACTIVITY_INDEX".to_string(), a.index.to_string())];
             env.extend(own);
             // LAB ONLY: the assist knob, only when it is set.
             env.extend(assist_env.clone().unwrap_or_default());
@@ -3393,6 +3415,7 @@ impl ScriptBridge {
             copy_in_flight: None,
             frame_member: None,
             grants_wanted: VecDeque::new(),
+            fallen_first: false,
             shared_lists: 0,
             codec_retry: None,
             run: None,
@@ -3464,6 +3487,9 @@ impl ScriptBridge {
             granted: crate::checkpoints::granted_file_from_env(),
             status: if ambient { None } else { crate::status_file::StatusFile::from_env(Instant::now()) },
             ambient: None,
+            beside_ambient: (!ambient && crate::state::public_ambient()).then(|| {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32 & 0x3FFF_FFFF)
+            }),
             mission_zone: None,
         }
     }
@@ -4555,9 +4581,10 @@ impl ScriptBridge {
                 }
                 if let (Some(index), Some(hash)) = (u(0xB8), u(0xBC)) {
                     let region = index & 0x3FF;
+                    // Slice set 0 has no name in it either: `current_set` tells it from the unset record.
+                    let here = crate::shared_scripts::current_set(struct_image).flatten();
                     if let Some(run) = self.run.as_mut() {
-                        let unset = hash == 0 || (hash == 0x811C_9DC5 && region == 0);
-                        if !unset && matches!(run.arrival, Some(Arrival::Moving { region: r, .. } | Arrival::Cushion { region: r, .. }) if r == region) {
+                        if matches!(run.arrival, Some(Arrival::Moving { region: r, .. } | Arrival::Cushion { region: r, .. }) if here == Some(r)) {
                             run.arrival_in.insert(self.reporter);
                         }
                     }
@@ -4977,14 +5004,23 @@ impl ScriptBridge {
     }
 
     /// An area's list goes out: the squads that fell are asked for no more, or they would all stand there again (Our servers, 30 Dec:
-    /// up to 31 squads of a strike, each time somebody walked back into its last area).
-    fn keep_the_fallen_down(&mut self) {
+    /// up to 31 squads of a strike, each time somebody walked back into its last area). Whether a row changed.
+    fn keep_the_fallen_down(&mut self) -> bool {
+        let mut changed = false;
         for key in self.encoders.squads_down() {
             let Some(row) = self.rows.get(&key).cloned() else { continue };
             if let Some(row) = self.encoders.fallen(&key, &row) {
-                self.rows.set(key, row);
+                changed |= self.rows.set(key, row);
             }
         }
+        changed
+    }
+
+    /// Another member's game gets an area, maybe with its player in it already, so with no list to come. Only the last owner's
+    /// game counted who fell there: the next one fills every squad by its row as it is granted the area (56578 `0x2A1440`,
+    /// `0x102C10`), so the rows of those that fell go out first (#1306).
+    pub fn area_passes(&mut self) {
+        self.fallen_first |= self.keep_the_fallen_down();
     }
 
     /// The squads and named members whose row, as it stands, the client last reported with nobody left.
@@ -5363,6 +5399,7 @@ impl ScriptBridge {
             own_rules: self.own_rules,
             board_items: None,
             device_arming: Vec::new(),
+            device_orders: Vec::new(),
             devices_armed: Default::default(),
             activity_flags: Vec::new(),
             player_flags: HashMap::new(),
@@ -5453,6 +5490,9 @@ impl ScriptBridge {
             self.count_reports(image, counts);
         }
         self.enemy_kills(image, counts.kills);
+        if counts.deaths > 0 {
+            self.member_died(crate::state::incident_victim(image));
+        }
         self.medals(image, n);
         self.patrol_deed(image, n, counts.orbs_created);
         self.mission_dropped(image, n);
@@ -5767,13 +5807,20 @@ impl ScriptBridge {
         }
     }
 
+    /// `victim` of the members, or who sent the report if it names nobody, died: what has to be done in one life begins again.
+    fn member_died(&self, victim: Option<[u8; 8]>) {
+        let Some(key) = victim.or(self.reporter) else { return };
+        let Some(who) = self.players.iter().find(|c| crate::scoreboard_rows::native_identity(&c.identity) == Some(key)) else { return };
+        tell_death(&self.config.rewards, who);
+    }
+
     /// The medals and Orbs in one report, for the player who sent it: each client reports its own player's.
     fn medals(&self, image: &[u8], n: u32) {
         let reporter = self.reporter.or_else(|| crate::state::incident_sender(image));
         let Some(who) = self.players.iter().find(|c| self.players.len() == 1 || reporter.is_some() && crate::scoreboard_rows::native_identity(&c.identity) == reporter) else { return };
         for name in medal_names(&self.config.incidents, image, n) {
             if let Ok(mut rewards) = self.config.rewards.lock() {
-                if let Err(e) = rewards.medal(who, name) {
+                if let Err(e) = rewards.medal(who, name, 0) {
                     tracing::warn!("medal {name} for {who:?}: {e}");
                 }
             }
@@ -5920,15 +5967,17 @@ impl ScriptBridge {
         tracing::info!("⭐ script bridge: scoreboard: the item of {shown} more of {} player(s) is on it", self.players.len());
     }
 
-    /// F52: the armings that are due: the position goes to 1, animated.
+    /// F52: the armings that are due: the position goes to 1, animated. And the orders of the devices that were told to stand at
+    /// rest before them.
     fn devices_due(&mut self, now: Instant) {
         let Some(run) = self.run.as_mut() else { return };
-        let due: Vec<RowKey> = run.device_arming.iter().filter(|(t, _)| *t <= now).map(|(_, k)| *k).collect();
-        if due.is_empty() {
-            return;
-        }
-        run.device_arming.retain(|(t, _)| *t > now);
-        for key in due {
+        let due = |queue: &mut Vec<(Instant, RowKey)>| -> Vec<RowKey> {
+            let keys = queue.iter().filter(|(t, _)| *t <= now).map(|(_, k)| *k).collect();
+            queue.retain(|(t, _)| *t > now);
+            keys
+        };
+        let (armed, orders) = (due(&mut run.device_arming), due(&mut run.device_orders));
+        for key in armed {
             self.run.as_mut().expect("checked").devices_armed.insert(key);
             let Some(mut row) = self.rows.get(&key).cloned() else { continue };
             let Some((_, image)) = row.a.as_mut() else {
@@ -5939,6 +5988,9 @@ impl ScriptBridge {
                 self.set_device_row(key, row);
                 tracing::info!("⭐ script bridge: prop {key} armed: its position goes to 1 (F52)");
             }
+        }
+        for key in orders {
+            self.say_device(key);
         }
     }
 
@@ -6070,6 +6122,10 @@ impl ScriptBridge {
                 Ok(mut link) => {
                     let seed = run_seed();
                     tracing::info!("script bridge: {}: random seed {seed}", run.activity.activity);
+                    let week = crate::playlist_entries::week(run.activity.index, d1_bap::modifier_weeks::now());
+                    if let Some(week) = week {
+                        tracing::info!("script bridge: {}: week {week} of the content's calendar", run.activity.activity);
+                    }
                     let hello = HostMsg::Hello {
                         proto: PROTO,
                         build: "56578".into(),
@@ -6081,6 +6137,7 @@ impl ScriptBridge {
                         tick_hz: TICK_HZ,
                         phase_index: self.start_phase.get(&run.activity.index).copied(),
                         seed: Some(seed),
+                        week,
                     };
                     match link.send(&hello) {
                         Ok(()) => {
@@ -6564,7 +6621,7 @@ impl ScriptBridge {
         let named = |region| {
             let world = &run.activity.world;
             let phase = self.phase_name_hash().and_then(|p| crate::spawn_transitions::phase(world, p));
-            phase.or_else(|| crate::spawn_transitions::area(world, region)).or_else(|| self.entrances.get(&region).copied()).filter(|_| self.spawn_transitions)
+            phase.or_else(|| crate::spawn_transitions::area(world, region)).or_else(|| self.entrances.get(&region).copied().filter(|&e| !crate::spawn_transitions::is_no_point(world, region, e))).filter(|_| self.spawn_transitions)
         };
         run.respawn_point.flatten().or(run.phase_region.map(|r| (r, named(r).unwrap_or(crate::spawn_transitions::UNNAMED))))
     }
@@ -7135,15 +7192,19 @@ impl ScriptBridge {
                     a.prize = Some((prize, caller));
                 }
             }
-            SidecarMsg::PatrolMission { reputation, glimmer, xp, incident } => {
+            SidecarMsg::PatrolMission { reputation, glimmer, xp, incident, coins } => {
+                let kind = incident.and_then(|name| self.config.incidents.index_of(name)).and_then(crate::completion::patrol_kind);
                 if let Ok(mut rewards) = self.config.rewards.lock() {
                     for c in present_of(&self.players, &self.left_players) {
-                        if let Err(e) = rewards.patrol_mission(c, reputation, glimmer, xp) {
+                        if let Err(e) = rewards.patrol_mission(c, reputation, glimmer, xp, coins) {
                             tracing::warn!("patrol mission for {c:?}: {e}");
+                        }
+                        if let Some(Err(e)) = kind.map(|k| rewards.medal(c, k, 0)) {
+                            tracing::warn!("patrol mission's kind for {c:?}: {e}");
                         }
                     }
                 }
-                tracing::info!("⭐ script bridge: a patrol mission is done: {reputation} Vanguard reputation, {glimmer} Glimmer and {xp} XP each");
+                tracing::info!("⭐ script bridge: a patrol mission is done: {reputation} Vanguard reputation, {glimmer} Glimmer, {coins} Strange Coins and {xp} XP each");
                 if let Some(name) = incident {
                     self.say_patrol_done(name);
                 }
@@ -7570,6 +7631,8 @@ impl ScriptBridge {
             let stamp = zone.get("resetStamp").and_then(serde_json::Value::as_u64).unwrap_or(0);
             self.mission_zone = Some(((c.item.bundle, c.item.type_index), stamp as u32));
         }
+        let shared = self.ambient.is_none() && self.beside_ambient.is_some() && !self.rows.is_listed(&key);
+        self.encoders.set_squads_from(self.beside_ambient.filter(|_| shared).unwrap_or(0));
         match self.encoders.encode(key, &c.kind, &c.state, base.as_ref(), ctx, &map) {
             Encoded::Row(mut row) => {
                 // F52: a rule's prop carries the live host's device command (at rest until armed), unless the scripts order it.
@@ -7584,6 +7647,12 @@ impl ScriptBridge {
                                 crate::row_encoders::rest_device(image);
                             }
                         }
+                    }
+                }
+                if self.encoders.device_rests(&key, ctx.stamp_tick) {
+                    let run = self.run.as_mut().expect("checked");
+                    if !run.device_orders.iter().any(|(_, k)| *k == key) {
+                        run.device_orders.push((now + Duration::from_millis(u64::from(1000 / TICK_HZ * crate::row_encoders::REST_TICKS)), key));
                     }
                 }
                 let created = key.kind == crate::row_encoders::KIND_OBJECT
@@ -7817,7 +7886,10 @@ impl ScriptBridge {
         }
         let backing_off = self.codec_retry.is_some_and(|t| now < t);
         if self.in_flight.is_none() && !backing_off {
-            let grant = self.grants_wanted.pop_front().and_then(|(member, table)| {
+            let fallen = if self.fallen_first { self.rows.plan() } else { None };
+            self.fallen_first = fallen.is_some();
+            let grant = fallen.or_else(|| {
+                let (member, table) = self.grants_wanted.pop_front()?;
                 let plan = self.rows.plan_grant(table)?;
                 self.copy_in_flight = Some(member);
                 Some(plan)
@@ -8590,7 +8662,7 @@ pub(crate) mod tests {
         );
         let hello = host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), wrath_cache: None, activity_hash: None, activity: "cine_reveal".into(),
-            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None, seed: None,
+            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None, seed: None, week: None,
         });
         assert_eq!(hello, r#"{"type":"hello","proto":1,"build":"56578","activity":"cine_reveal","incidents_path":"i.tsv","tick_hz":10}"#);
     }
@@ -8611,10 +8683,15 @@ pub(crate) mod tests {
     fn start_phase_hello_json_and_region() {
         let hello = |p| host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), wrath_cache: None, activity_hash: None, activity: "a".into(),
-            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p, seed: None,
+            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p, seed: None, week: None,
         });
         assert_eq!(hello(None), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10}"#);
         assert_eq!(hello(Some(5)), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10,"phase_index":5}"#);
+        let elders = host_line(&HostMsg::Hello {
+            proto: 1, build: "56578".into(), wrath_cache: None, activity_hash: None, activity: "a".into(),
+            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: None, seed: None, week: Some(3),
+        });
+        assert_eq!(elders, r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10,"week":3}"#);
 
         // Through the bridge (activity 165 here): unset and another index send none; 165:1 sends 1.
         for (table, want) in [(vec![], None), (vec![(164u16, 5u32)], None), (vec![(165, 1)], Some(1))] {
@@ -8873,8 +8950,9 @@ pub(crate) mod tests {
         lifecycle: Vec<(&'static str, u32, usize)>,
         /// `(character key, kills)` from `enemy_killed`.
         kills: Vec<(u64, u32)>,
-        /// `(character key, reputation, Glimmer, XP)` from `patrol_mission`.
+        /// `(character key, reputation, Glimmer, XP)` from `patrol_mission`, and its Strange Coins.
         patrols: Vec<(u64, u32, u32, u32)>,
+        coins: u32,
         wrath: Vec<(String, u32)>,
         launches: u32,
         /// The fake sidecar sets pregame and the cinematic hold in its answer to `start`.
@@ -9036,8 +9114,10 @@ pub(crate) mod tests {
             s.lifecycle.push(("subclass", hash, at));
             Ok(())
         }
-        fn patrol_mission(&mut self, c: &CharacterRef, reputation: u32, glimmer: u32, xp: u32) -> Result<(), String> {
-            self.0.lock().unwrap().patrols.push((c.key(), reputation, glimmer, xp));
+        fn patrol_mission(&mut self, c: &CharacterRef, reputation: u32, glimmer: u32, xp: u32, coins: u32) -> Result<(), String> {
+            let mut s = self.0.lock().unwrap();
+            s.patrols.push((c.key(), reputation, glimmer, xp));
+            s.coins += coins;
             Ok(())
         }
         fn prison_round(&mut self, c: &CharacterRef, round: u32) -> Result<(), String> {
@@ -9577,6 +9657,9 @@ pub(crate) mod tests {
         let done = parse_sidecar_line(r#"{"type":"patrol_mission","reputation":40,"glimmer":50,"xp":250}"#).unwrap().unwrap();
         b.apply(done, t);
         assert_eq!(shared.lock().unwrap().patrols, [(u64::from_le_bytes([7; 8]), 40, 50, 250)]);
+        assert_eq!(shared.lock().unwrap().coins, 0);
+        b.apply(parse_sidecar_line(r#"{"type":"patrol_mission","reputation":100,"glimmer":500,"xp":750,"coins":2}"#).unwrap().unwrap(), t);
+        assert_eq!(shared.lock().unwrap().coins, 2);
         shared.lock().unwrap().patrols.clear();
         b.apply(parse_sidecar_line(r#"{"round":3,"type":"prison_round"}"#).unwrap().unwrap(), t);
         assert_eq!(shared.lock().unwrap().patrols, [(u64::from_le_bytes([7; 8]), 3, 0, 0)], "a round of the Prison");
@@ -9584,7 +9667,7 @@ pub(crate) mod tests {
         shared.lock().unwrap().bodies.clear();
         // With the incident of its kind (the test catalogue's name for 2840) he is told as well; another incident is not sent.
         for incident in [0x1000_0000 + 2840, 0x1000_0000 + 2841] {
-            b.apply(SidecarMsg::PatrolMission { reputation: 40, glimmer: 50, xp: 250, incident: Some(incident) }, t);
+            b.apply(SidecarMsg::PatrolMission { reputation: 40, glimmer: 50, xp: 250, incident: Some(incident), coins: 0 }, t);
         }
         run_for(&mut b, &mut t.clone(), 1.0, &mut Vec::new());
         let bodies = shared.lock().unwrap().bodies.clone();
@@ -10801,6 +10884,68 @@ pub(crate) mod tests {
         }
     }
 
+    /// #1306: two players, one goes ahead, clears the next area and walks back when the other is there as well. The other's game
+    /// gets the area then. It counted none of the dead, and no list goes out, as its player is in the area already.
+    #[test]
+    fn who_fell_stays_down_when_the_area_passes_to_the_other_player() {
+        use crate::shared_scripts::SharedScripts;
+        let list = format!("{LIST}0x2fe7dbe6 0x1 9 1 0\n0x2fe7dbe6 0x1 11 1 0\n");
+        let activity = ScriptedActivity::parse_with(GAMEPLAY_LINE, &base(), &|_| Ok(list.clone()), None).unwrap();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let reg = SharedScripts::new();
+        let a = reg.join(HOST, || {
+            // Its own scripts stay out of it.
+            let mut b = bridge_delayed(&shared, false, false, activity, Duration::from_secs(3600));
+            b.encoders.set_squad_generation(true);
+            b
+        });
+        let b = reg.join(HOST, || unreachable!("the instance has its bridge"));
+        let mut t = Instant::now();
+        // The frames made in the two seconds after these reports.
+        let mut step = |reports: &[(&crate::shared_scripts::ScriptHandle, u32)]| {
+            let before = shared.lock().unwrap().frames.len();
+            for (h, set) in reports {
+                h.on_client_message(&slice(*set), 165, HOST, t);
+            }
+            for _ in 0..8 {
+                t += Duration::from_millis(250);
+                [&a, &b].iter().for_each(|h| drop(h.sensor_due(t)));
+            }
+            shared.lock().unwrap().frames[before..].to_vec()
+        };
+        a.on_client_message(&join(7), 165, HOST, Instant::now());
+        b.on_client_message(&join(8), 165, HOST, Instant::now());
+        step(&[(&a, 56), (&b, 56)]);
+        // B goes on to slice set 48 (area 6) alone: its game runs that area.
+        assert!(step(&[(&b, 48)]).iter().any(|p| p.authority.is_some()), "the area is B's");
+        let place = |index| change("squad", index, 1, serde_json::json!({"wave": 0, "bodies": 3, "roster": [2, 1], "placedAt": 10}));
+        let keys = a.bridge(|x| {
+            x.apply(SidecarMsg::Rows { changes: vec![place(9), place(11)] }, Instant::now());
+            [9, 11].map(|i| *x.rows.rows().find(|(k, _)| k.kind == 1 && k.index == i).unwrap().0)
+        });
+        let [down, hurt] = keys;
+        let placed = step(&[]);
+        assert!(keys.iter().all(|k| placed.iter().any(|p| p.entries.iter().any(|(e, _)| e == k))), "both groups go out");
+        for (k, lost) in [(down, vec![2, 1]), (hurt, vec![2, 0])] {
+            b.on_squad_tallies(&[crate::sense::SquadTally { group: k.group, index: k.index, generation: 1, at_area: 0, engaged: false, lost, drop: (0, false) }]);
+        }
+        let row_of = |p: &FramePlan, k: &RowKey| {
+            let (_, r) = p.entries.iter().find(|(e, _)| e == k)?;
+            let image = &r.a.as_ref()?.1;
+            Some((le(image, 0x44), image[0x30], image[0x32]))
+        };
+        let quiet = step(&[(&a, 48)]);
+        assert!(quiet.iter().all(|p| row_of(p, &down).is_none()), "B is in it still, and its game counted them");
+        // B walks back to 56 (area 7), and A is alone in area 6.
+        let frames = step(&[(&b, 56)]);
+        let at = |wanted: &dyn Fn(&FramePlan) -> bool| frames.iter().position(wanted);
+        let told = at(&|p| row_of(p, &down).is_some()).expect("the row of the squad that fell goes out");
+        let granted = at(&|p| p.authority.is_some()).expect("the area is A's");
+        assert!(told < granted, "before the area: {told}, {granted}");
+        assert_eq!(row_of(&frames[told], &down), Some((2, 0, 0)), "nobody is asked for any more");
+        assert!(frames.iter().all(|p| row_of(p, &hurt).is_none()), "one still stands: the row stays as it is");
+    }
+
     /// `D1_AH_SCRIPTS_RELIST_PUBLIC_SLICES` (offline): the row counts (lifetime included) and the trigger
     /// each mission waits on are those of the live captures' lists on entering the same slice set. The
     /// Black Garden's live list had one row more (a kind-6 cinematic the 56578 tables leave out).
@@ -11413,6 +11558,64 @@ pub(crate) mod tests {
             assert!(b.holding_for_arrival());
             run_for(&mut b, &mut t, seconds - 1.5, &mut Vec::new());
             assert_eq!(b.holding_for_arrival(), !reported);
+        }
+    }
+
+    /// The subclass missions (#2082): content puts the film's phase in slice set 1 and the last fight back in 0. The way
+    /// back ends two seconds after the player answered there, as every other move does; the unset record, which looks
+    /// like slice set 0, is no arrival and leaves the cushion as it is.
+    #[test]
+    fn the_way_back_to_slice_set_0_after_a_film_ends_with_the_players_answer() {
+        let in_0 = |target: u32, token: u8| {
+            let mut b = vec![0u8; 0x220];
+            for (at, v) in [(0xB8, 0), (0xBC, 0x811C_9DC5u32), (0x158, target), (0x15C, 0x811C_9DC5)] {
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b[0x1F8] = token;
+            ClientMessage::ClientAuthoritativeDataUpdate { struct_image: b }
+        };
+        for (activity, film, fight) in [
+            (247u16, "phase_longshot_cinematic", "phase_longshot_kill"),
+            (248, "phase_solarforge_cinematic", "phase_solarforge_kill"),
+            (249, "attune_arc_cinematic_02a_phase", "unleash_arc_03_phase"),
+        ] {
+            for (report, seconds) in [(in_0(u32::MAX, 3), 2.5), (in_0(0, 0), 19.0)] {
+                let (a, _) = profile_activity(activity);
+                let slice = a.bubble_slices.iter().find(|(_, s)| **s == 0).map(|(h, _)| *h).expect("the region of slice set 0");
+                let at = |index: u32, name: &str| SidecarMsg::Phase {
+                    index,
+                    name: Some(name.into()),
+                    name_hash: Some(crate::incident_catalog::fnv1(name).into()),
+                    slice_hash: Some(slice.into()),
+                    region: None,
+                };
+                let shared = Arc::new(Mutex::new(Shared::default()));
+                let mut b = bridge_of(&shared, false, false, a);
+                Arc::get_mut(&mut b.config).unwrap().arrival_cushion = Duration::from_secs(20);
+                b.set_served_start(Some(0));
+                let mut t = Instant::now();
+                b.on_client_message(&join(3), 165, HOST, t);
+                b.set_reporter(Some([3; 8]));
+                run_for(&mut b, &mut t, 3.0, &mut Vec::new());
+                b.apply(at(1, film), t);
+                assert_eq!(b.take_region_request(), Some(1), "{activity}: the film's own set");
+                b.on_client_message(&slice_unnamed(1), 165, HOST, t);
+                run_for(&mut b, &mut t, 0.5, &mut Vec::new());
+                b.client_sensed_by(Some([3; 8]), t);
+                b.teleport_finished(1, t);
+                run_for(&mut b, &mut t, 2.5, &mut Vec::new());
+                assert!(!b.holding_for_arrival(), "{activity}: the film plays");
+
+                b.apply(at(2, fight), t);
+                assert_eq!(b.take_region_request(), Some(0), "{activity}: back for the last fight");
+                b.on_client_message(&report, 165, HOST, t);
+                b.teleport_finished(0, t);
+                run_for(&mut b, &mut t, 0.5, &mut Vec::new());
+                b.client_sensed_by(Some([3; 8]), t);
+                assert!(b.holding_for_arrival());
+                run_for(&mut b, &mut t, seconds, &mut Vec::new());
+                assert_eq!(b.holding_for_arrival(), seconds > 3.0, "{activity}: {seconds} s after the answer");
+            }
         }
     }
 
@@ -13002,6 +13205,33 @@ pub(crate) mod tests {
         assert!(report(&mut b, KIND_DEVICE, 9, door(0.0, 7)).is_empty(), "off");
     }
 
+    /// A door the scripts made earlier: the client hears that it stands at rest, and 0.2 s later where it is to go.
+    #[test]
+    fn a_doors_first_order_goes_out_after_its_rest() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut b = interactable_bridge(&shared, true);
+        b.encoders.device_rest = true;
+        let t = Instant::now();
+        b.on_client_message(&join(7), 165, HOST, t);
+        let say = |b: &mut ScriptBridge, state: serde_json::Value, at: Instant| {
+            let item = ItemRef { bundle: PLACED, type_id: 4, type_index: 52 };
+            b.apply(SidecarMsg::Rows { changes: vec![ItemChange { item, kind: "object".into(), state, initial: false, wire: None }] }, at);
+        };
+        let key = RowKey { group: b.run.as_ref().expect("run").activity.group_of(PLACED), kind: 4, index: 52 };
+        let device = |b: &ScriptBridge| {
+            let image = b.rows().get(&key).unwrap().a.clone().unwrap().1;
+            assert_eq!(u32_at(&image, 0x30), crate::row_encoders::TAG_DEVICE_COMMAND);
+            (u32_at(&image, 0x58), f32::from_bits(u32_at(&image, 0x60)))
+        };
+        say(&mut b, serde_json::json!({"incarnation": 1, "present": true}), t);
+        let later = t + Duration::from_secs(5);
+        say(&mut b, serde_json::json!({"incarnation": 1, "present": true, "device": {"position": 1, "revision": 1}}), later);
+        b.devices_due(later);
+        assert_eq!(device(&b), (0, 0.0));
+        b.devices_due(later + Duration::from_millis(200));
+        assert_eq!(device(&b), (1, 1.0));
+    }
+
     /// A safe zone says how many objects are inside, a player monitor whether everybody is; both on a change only.
     #[test]
     fn zones_report_their_changes() {
@@ -14050,6 +14280,31 @@ pub(crate) mod tests {
         let (n, first, second, image) = flags_of(&p.take_routed_delta());
         assert_eq!((n, first, second), (0, 0, 0), "cleared with the objective");
         assert_eq!(image, before.1);
+    }
+
+    /// The area's own run may have placed the squad already: the mission's first placement has to differ from that one.
+    #[test]
+    fn a_missions_squad_in_a_public_area_counts_from_a_number_of_its_own() {
+        const MISSION: u64 = 0xD1A0_0000_0000_7F06;
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (mut b, t) = routing_bridge(&shared, MISSION, true);
+        b.encoders.set_squad_generation(true);
+        b.beside_ambient = Some(5_000);
+        let group = b.run.as_ref().expect("run").activity.group_of(PLACED);
+        let change = |index: i16, wave: u64| {
+            let mut c = placement_change();
+            c.kind = "squad".into();
+            (c.item.type_id, c.item.type_index) = (crate::row_encoders::KIND_SQUAD, index);
+            c.state = serde_json::json!({"wave": wave, "bodies": 1, "roster": [1], "placedAt": 10 + wave});
+            c
+        };
+        let listed = RowKey { group, kind: crate::row_encoders::KIND_SQUAD, index: 61 };
+        b.rows.list_for_test(listed);
+        b.apply(SidecarMsg::Rows { changes: vec![change(60, 0), change(61, 0)] }, t);
+        let of = |b: &ScriptBridge, index: i16| b.encoders.squad_wire(&RowKey { index, ..listed }).unwrap().generation;
+        assert_eq!((of(&b, 60), of(&b, 61)), (5_001, 1));
+        b.apply(SidecarMsg::Rows { changes: vec![change(60, 1)] }, t);
+        assert_eq!(of(&b, 60), 5_002, "the next wave is the next number");
     }
 
     #[test]

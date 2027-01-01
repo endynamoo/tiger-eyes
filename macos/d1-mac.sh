@@ -699,8 +699,8 @@ EOF
       echo "d1-mac: Vulkan driver: KosmicKrisp (bundled)"
       # Mods that are not for our servers (mod.json "servers") may run here: these servers are This PC's
       export D1_MODS_SERVER=this-pc
-      # Bots: the client without the emulator starts them itself (native/src/d1bots.c), on This PC alone
-      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT
+      # Bots: the client without the emulator starts them itself (native/src/d1bots.c)
+      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT D1_BOTS_SERVER_FILL
       if emu_has D1_BOTS_SCRIPT; then
           export D1_BOTS_PYTHON=python3 D1_BOTS_SCRIPT="$D1_SRC/lab/crucible-bots/bodylab/matchbots.py" D1_SHAD_LOG="$out/emulator.log"
       fi
@@ -968,7 +968,9 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
     local statusfile; statusfile="$(sed -n 's/^D1_DISCORD_STATUS_FILE=//p' "$out/profile/emulator.env" | tail -n 1)"
     [[ "${D1_LAUNCHER_DISCORD:-}" != 0 ]] || statusfile=""
     # The address is on d1-relay's own command line and nowhere else.
-    D1_DISCORD_STATUS_FILE="$statusfile" "$bin/d1-relay" ${_d1_relay_args[@]+"${_d1_relay_args[@]}"} </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
+    # The Settings switch "Connect straight to other players" (D1_LAUNCHER_DIRECT, on unless 0).
+    local direct=1; [[ "${D1_LAUNCHER_DIRECT:-}" != 0 ]] || direct=0
+    D1_DISCORD_STATUS_FILE="$statusfile" D1_DIRECT="$direct" "$bin/d1-relay" ${_d1_relay_args[@]+"${_d1_relay_args[@]}"} </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
     unset _d1_relay_url _d1_relay_args
     if (( RELAY80 )); then
         local r specs=()
@@ -1109,7 +1111,11 @@ start_emulator_hosted() {
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"   # see run: gamepads as HID devices
       native_emu_env
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
-      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT      # bots are for This PC alone (cmd_run)
+      # On hosted servers it only plays the bots the server puts in a Crucible match (native/src/d1bots.c)
+      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT
+      if emu_has D1_BOTS_SCRIPT; then
+          export D1_BOTS_PYTHON=python3 D1_BOTS_SCRIPT="$D1_SRC/lab/crucible-bots/bodylab/matchbots.py" D1_BOTS_SERVER_FILL=1 D1_SHAD_LOG="$run/emulator.log"
+      fi
       export D1_GUEST_IP="$LAB_IP"
       if [[ "$NET" == contained ]]; then
           # The emulator reads D1_NET_HOSTS as a plain path; it fails closed (refuses everything) on a bad value.

@@ -34,9 +34,9 @@ pub const ACTIVITY_ENGRAM_PER_MILLE: &[(Tier, u32)] = &[(Tier::Rare, 400), (Tier
 /// Uncommon engram. ⚠ STAND-IN, ours: the Rare chance above reused; the source of the level rule states no rates.
 pub const LOW_LEVEL_ENGRAM_PER_MILLE: u32 = 400;
 
-/// `loot.strike_engrams`: how many Rare engrams the end of a strike leaves, at least and at most, and how many Legendary ones at
+/// `loot.strike_engrams`: how many Rare items the end of a strike leaves, at least and at most, and how many Legendary engrams at
 /// most, each of those at the chance above. The numbers are cryptarch-guide's for every strike playlist ("2-5 Rare Items",
-/// "(Possible) 0-3 Legendary Engrams"). ⚠ That the Rare ones come as engrams and that 2 to 5 are equally likely is ours.
+/// "(Possible) 0-3 Legendary Engrams"). ⚠ That 2 to 5 are equally likely is ours.
 pub const STRIKE_RARE_ENGRAMS: (u32, u32) = (2, 5);
 pub const STRIKE_LEGENDARY_ENGRAMS: usize = 3;
 
@@ -52,6 +52,10 @@ pub const DISMANTLE_MARKS_ARMOR: u32 = 3;
 
 /// `grid.xp_share`: per mille of the character's XP each equipped grid item gains.
 pub const XP_SHARE_PER_MILLE: u32 = 1000;
+
+/// `reputation.bonus`: how much more reputation a class item's Champion perk gives, and a reputation booster. ⚠ STAND-IN:
+/// both texts say "increases" and no number; 10 is what a player remembers of the class items, and is reused for the boosters.
+pub const REPUTATION_BONUS_PER_CENT: u32 = 10;
 
 /// `kill.xp`: the XP a kill pays whose report names no enemy (`D1_KILL_XP`, set to this in the full-game profile).
 /// ⚠ STAND-IN: the commonest amount of 1008 kills in six live captures (build 51539): 20 (353 kills),
@@ -79,6 +83,16 @@ pub const LOW_KILL_DROP_UNCOMMON: u32 = KILL_DROP_RARE + KILL_DROP_LEGENDARY;
 pub const HUSK_DROP_PER_CENT: u32 = 10;
 pub const CRUX_DROP_PER_CENT: u32 = 5;
 
+/// `coins.exotic`: of 1000 Ultras or Crucible matches, those that give an Exotic engram after the first Three of Coins; twice as
+/// many after the second in a row that gave none, and so on. ⚠ OURS: it comes to one for 5.3 coins, where players counted about five.
+pub const COIN_PER_MILLE: u32 = 50;
+
+/// `husk.kills`: the steps a year 3 Husk gains for a kill of its kind, of 500 (Knights, Wizards) and 1000 (Thrall). ⚠ OURS:
+/// players remember about 40 Knights, 20 Wizards and 500 Thrall; no guide read gives a number.
+pub const HUSK_KNIGHT: u32 = 13;
+pub const HUSK_WIZARD: u32 = 25;
+pub const HUSK_THRALL: u32 = 2;
+
 /// `relic.drop`: of 1000 kills, those that leave a relic of the Sleeper Simulant. ⚠ OURS: "pretty common" in a guide.
 pub const RELIC_PER_MILLE: u32 = 10;
 
@@ -104,7 +118,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("kill.xp", "KILL_XP = 20 (D1_KILL_XP; the commonest amount of six live captures, 51539; for a kill whose report names no enemy)"),
     ("item.stat_roll", "uniform between the manifest minimum and maximum"),
     ("husk.drop", "HUSK_DROP_PER_CENT = 10"),
+    ("coins.exotic", "COIN_PER_MILLE = 50, times the coins used since the last Exotic"),
+    ("husk.kills", "HUSK_KNIGHT = 13, HUSK_WIZARD = 25, HUSK_THRALL = 2"),
     ("relic.drop", "RELIC_PER_MILLE = 10"),
     ("crux.drop", "CRUX_DROP_PER_CENT = 5"),
+    ("reputation.bonus", "REPUTATION_BONUS_PER_CENT = 10"),
     ("records.book_points", "BOOK_POINTS_PER_RECORD = 1000"),
 ];

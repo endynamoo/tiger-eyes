@@ -673,9 +673,11 @@ start_emulator() {
       apply_emu_env "$envfile"
       # d1native-emu.sh looks for the update itself (<game>-UPDATE) unless it is told: this script may have found <game>-patch.
       if is_native_emu; then export D1_UPDATE; fi
-      # The native game offers bots on This PC alone (cmd_run), and starts them itself (native/src/d1bots.c)
-      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT
-      if is_native_emu && [[ "${THIS_PC:-}" == 1 ]]; then
+      # The native game offers bots on This PC (cmd_run); on hosted servers it only plays those the server puts in a
+      # Crucible match. It starts them itself (native/src/d1bots.c).
+      unset D1_BOTS_PYTHON D1_BOTS_SCRIPT D1_BOTS_SERVER_FILL
+      if is_native_emu; then
+          [[ "${THIS_PC:-}" == 1 ]] || export D1_BOTS_SERVER_FILL=1
           export D1_BOTS_PYTHON=python3 D1_BOTS_SCRIPT="$D1_SRC/lab/crucible-bots/bodylab/matchbots.py"
       fi
       # Its button prompts have a setting of their own (F10), so the launcher's switch being off must be said: nothing set means that one decides.
@@ -1340,7 +1342,9 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
     local statusfile; statusfile="$(sed -n 's/^D1_DISCORD_STATUS_FILE=//p' "$out/profile/emulator.env" | tail -n 1)"
     [[ "${D1_LAUNCHER_DISCORD:-}" != 0 ]] || statusfile=""
     # The address is on d1-relay's own command line and nowhere else.
-    D1_DISCORD_STATUS_FILE="$statusfile" "$bin/d1-relay" "${_d1_relay_args[@]}" </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
+    # The Settings switch "Connect straight to other players" (D1_LAUNCHER_DIRECT, on unless 0).
+    local direct=1; [[ "${D1_LAUNCHER_DIRECT:-}" != 0 ]] || direct=0
+    D1_DISCORD_STATUS_FILE="$statusfile" D1_DIRECT="$direct" "$bin/d1-relay" "${_d1_relay_args[@]}" </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
     unset _d1_relay_url _d1_relay_args
     say "connecting to our servers (the first start of a session can take a few minutes)..."
     local t=0 line="" bad=""

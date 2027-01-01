@@ -112,6 +112,23 @@ have the packages read again.
 
 Known gap: the game's enemies stay in their areas, so its map ends at doorways. The planner steps over a gap of up to 4 m there, and that guess leads into a wall at times.
 
+## The map the bots feel out (`lidar.py`, off unless `CB_LIDAR=1`)
+
+The walking maps say where there is floor, not what stands on it. With `CB_LIDAR=1` the bots, and your Guardian, look all round them with the game's own rays, as a LIDAR does, and
+share what they find:
+
+- **The sweep.** Rays go out at three heights and a little up and down, each a golden angle on from the last. A direction the map knows already is not asked again, but every eighth is, because
+  doors open. Beside them, rays straight down find the floor within 4.5 m, and where there is none.
+- **The map.** Cubes of half a metre that count for and against: a hit makes one full, a ray that goes through empties it, so a door that has opened is forgotten after a few looks. Each full
+  cube keeps the surface that was met in it, and only a ray that goes through that surface counts against it.
+- **What it answers.** Is the line from here to there clear, blocked, or not known? Is what blocks it the level or a thing (a door, worth one "use")? Where does the floor end? Where is the
+  nearest place on foot that none of these eyes sees, and does one have to crouch there?
+- **What the bots do with it so far.** Only one thing: whoever breaks off a fight goes behind the nearest cover on this map, corner by corner; without one it is as before.
+- **What it costs.** At most `CB_LIDAR_RATE` rays a second for all bots together, in what their own questions leave of each batch of 64, and 0.1 to 0.2 ms of Python a ray.
+
+The level's walls are kept for the next run in `bodylab/lidar-<world>.json`: made from your game, on your PC, git-ignored; delete it and they look again. The cost was measured and the answers
+were held against walls offline only. Nobody has seen it in the game yet.
+
 ## The zones of Control (`modeplaces.py`)
 
 In Control and Zone Control the bots go for the map's own three zones. Where they are is read once for each map from your packages (`bodylab/modeplaces.py WORLD`, about
@@ -147,6 +164,31 @@ without the second, and with the servers' zones switched off (`D1_AH_CRUCIBLE_ZO
 
 Seen in a Skirmish with five of them: names, reactions, teams, guns with their own magazines, armour, and the score. Not seen: strikes and raids with `people`, more than five, and
 whether they feel right to play with.
+
+## Your friends list (`friends.py`)
+
+Twelve of them are in the game's own roster, as friends: on or off, doing something, and you invite them with the game's own "Invite to Fireteam".
+
+1. **Turn it on** in two places, both off by default: `"friends": true` in `mod.json` (or `CB_FRIENDS=1` for one run; both with `people`), and `D1_BOT_FRIENDS=<a file, for example
+   friends.json in %LOCALAPPDATA%\matchmaking-bots>` for the responder, which needs `D1_MP=1`. `D1_ROSTER_ACTIVITY=1` lets their Player Details page name what they do.
+2. **Who.** Up to seven people you have played with, and new ones for the rest; kept in `friend-list.json` beside `people.json`. They are on by their own hours. In between they are in
+   orbit, in the Tower, on patrol, in a strike, in a raid or in the Crucible, by what their kind likes.
+3. **Asked.** They answer after some seconds, later when they have a match to finish. Whether they come depends on their kind, on how often you have played together, on what they
+   are doing, and on how long they are still on. `bodylab/matchbots.txt` says what they said; the game shows nothing of a no, as it does with people.
+4. **With you.** They are in the platform's session of your fireteam, and their roster card has your fireteam's number, by which the game tells who belongs to you. In the next
+   activity they are the first bots beside you (outside the Crucible only with `"pve_bots": true`). They stay until their evening is over, and never go in the middle of something. `python bodylab/friends.py leave NAME` (or `all`)
+   sends them home, `... come NAME` brings them without an invitation, and without words it lists everybody.
+5. **In the orbit's roster.** The game fills "Fireteam" there from its own session, which no server can write to. `"friends_in_orbit": true` (or `CB_FRIENDS_IN_ORBIT=1`) puts them on
+   that list in the game's memory (`together.py orbit`) and takes them off as soon as you leave orbit. Off. A bot's
+   entry there is a copy of yours, and yours changes with the destination you pick, so they get a new copy then: with the old one Launch stays red ("Synchronizing your Fireteam...").
+   What the list and the roster make of it is also run offline with the game's own code (`tests/test_crucible_bots_together.py`).
+
+Seen in the game (56578, d1native on Windows, 29 Dec, one person): twelve friends with level, Light and emblem; invited with the game's own button, some come and some are busy; two of them
+in orbit's roster, each with a ship beside the player's; a destination picked, the launch, and both beside the player on patrol. Not there yet: taking one out with the game's own option; on
+patrol they have the player's level over their heads, and in orbit the player's ship.
+
+They exist on your PC only. The responder refuses the setting unless every address it listens on is this machine's loopback and nothing about it is a hosted set's, and it drops
+them for good before it answers a second player. The tool does nothing unless the live session's `server.env` names the file.
 
 ## Bots every player sees (`together.py`)
 
@@ -374,6 +416,7 @@ Off unless you ask for them:
 |---|---|
 | `CB_DAMAGE_TEAMS=1` | A new bot's damage goes out with its team, so its shots spare its own side. Unset: in the raid only; `0`: nowhere |
 | `CB_RUN=1` | In the Crucible whoever is on the way to somewhere runs, half a second after the last sight of an enemy. Off: not seen in the game yet; watch whether more of them fall off edges |
+| `CB_LIDAR=1` | The bots feel out the place around them and keep a map of it (`lidar.py`, below). `CB_LIDAR_RATE`: rays a second for all of them together, 480 unless you say otherwise |
 | `CB_CRASHCATCH=1` | `crashcatch.py` keeps who called whom when the game ends (`_private/crashes`, the game's memory: it stays on your PC) |
 | `CB_AIMLOG=1` | What every bot's aim did with the game's own enemies (`_private/tmp/aimlog-*.csv.gz`) |
 
@@ -464,8 +507,10 @@ a row says otherwise.
 | `bodylab/dmghook.py` | Damage-event tap |
 | `bodylab/spawnmap.py`, `bodylab/spawnscan.py` | Spawn map, and fast spawn discovery |
 | `bodylab/brainsrun.py` | Runs a match on an open game |
+| `bodylab/friends.py` | Your friends list: who is on, what they do, whether they come |
 | `bodylab/goto.py`, `bodylab/shot.py`, `bodylab/noafk.py` | Positions, window screenshots, the inactivity kick |
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
+| `bodylab/lidar.py` | A map of walls, edges and cover, felt with the game's own rays all round |
 | `bodylab/edges.py` | Not walking off cliffs, and what everybody learns from somebody's fall |
 | `bodylab/gamelog.py` | Where you are, by the game's log |
 | `bodylab/navmaps.py`, `bodylab/navmesh.py` | The game's own walking maps, from your packages, and routes on them |

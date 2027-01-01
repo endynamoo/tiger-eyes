@@ -189,6 +189,8 @@ if ($nativeRun -and -not $knobs['D1_RESOLUTION']) { $knobs['D1_RESOLUTION'] = if
 # The Settings switch "Show what I'm playing in Discord" is D1_LAUNCHER_DISCORD (0 = off; the launcher's own key, so it is in $own).
 if ($own['D1_LAUNCHER_DISCORD'] -eq '0') { $knobs['D1_DISCORD'] = '0' }
 elseif (-not $knobs.Contains('D1_DISCORD') -or $knobs['D1_DISCORD'] -eq '') { $knobs['D1_DISCORD'] = '1' }
+# The Settings switch "Connect straight to other players" (D1_LAUNCHER_DIRECT, 0 = off): the relay client reads D1_DIRECT, the same way.
+$knobs['D1_DIRECT'] = if ($own['D1_LAUNCHER_DIRECT'] -eq '0') { '0' } else { '1' }
 # Hosted servers: the relay client writes the live status into the emulator's D1_DISCORD_STATUS_FILE; it gets both knobs by
 # inheriting the boot's environment (Start-D1ContainedBoot.ps1), so nothing is passed to it here.
 if (-not $knobs.Contains('D1_DISCORD_STATE')) {
@@ -529,7 +531,8 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
     # This PC only: an address of its own, and new players start as a copy of yours, so the games of Add-LocalGuardians.ps1 can join.
     if (-not $Hosted) {
         $import = Join-Path $Repo 'tools\launcher\.generated\local-guardians.tsv'
-        if (-not $DryRun -and -not (Test-Path -LiteralPath $import)) { New-Item -ItemType Directory -Force (Split-Path $import) | Out-Null; [IO.File]::WriteAllLines($import, [string[]]@('# player name<TAB>store folder to copy')) }
+        # in a dry run too: the launcher makes one before every start, and its check wants the file to be there
+        if (-not (Test-Path -LiteralPath $import)) { New-Item -ItemType Directory -Force (Split-Path $import) | Out-Null; [IO.File]::WriteAllLines($import, [string[]]@('# player name<TAB>store folder to copy')) }
         $set += @('emulator:D1_NET_SELF=10.78.0.1', "server:D1_STORE_IMPORT=$import")
     }
     $planned = @()   # what a dry run says it would write
@@ -664,9 +667,13 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
             & $pwsh @fullArgs -DryRun
             exit $LASTEXITCODE
         }
-        # The native game offers bots on This PC alone, and starts them itself (native/src/d1bots.c)
+        # The native game offers bots on This PC; on hosted servers it only plays those the server puts in a Crucible match.
+        # It starts them itself (native/src/d1bots.c).
         $env:D1_BOTS_PYTHON = $env:D1_BOTS_SCRIPT = $null
-        if ($nativeRun -and -not $Hosted -and $python) {
+        $env:D1_BOTS_SERVER_FILL = $(if ($Hosted) { '1' })
+        $python = Join-Path $Repo 'bin\python\python.exe'
+        if (-not (Test-Path -LiteralPath $python)) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }
+        if ($nativeRun -and $python) {
             $env:D1_BOTS_PYTHON = $python
             $env:D1_BOTS_SCRIPT = Join-Path $Repo 'lab\crucible-bots\bodylab\matchbots.py'
         }

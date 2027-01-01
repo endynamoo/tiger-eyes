@@ -22,6 +22,7 @@ pub mod arena;
 pub mod currencies;
 pub mod enemy_drops;
 pub mod engrams;
+pub mod gold_chest;
 pub mod grimoire;
 pub mod item_instance;
 pub mod light;
@@ -222,7 +223,7 @@ pub const RULES: &[Rule] = &[
     rule("loot.display_map", "A reward display item stands for the stackable item of the same name", "Manifest: item names (reward_display.tsv)", Verified),
     rule("loot.weekly_bonus", "A '(Weekly Bonus Remaining: N)' marker limits the activity's bonus rewards to N a week, per account", "Manifest marker items; per-account scope from cryptarch-guide", Community),
     rule("loot.weekly_items", "An item a reward list names as itself (Armor Core, Etheric Light) is paid once a week per character and activity", "Manifest: DestinyActivityDefinition.rewards; the weekly limit is a placeholder, needs evidence", Placeholder),
-    rule("loot.strike_engrams", "The end of a strike leaves 2 to 5 Rare engrams (up to level 15 Uncommon ones) and up to 3 Legendary ones, instead of one chance for each tier", "cryptarch-guide, the Boss Drop Rewards of every strike playlist; that the Rare ones are engrams and the chances within those numbers are ours", Community),
+    rule("loot.strike_engrams", "The end of a strike leaves 2 to 5 finished Rare items, a Ghost or an artifact among them (up to level 15 Uncommon engrams), and up to 3 Legendary engrams, instead of one chance for each tier", "cryptarch-guide, the Boss Drop Rewards of every strike playlist (\"2-5 Rare Items\"), a player's memory that they came decrypted, and the items' own sources for which; the chances within those numbers are ours", Community),
     rule("loot.elders_engram", "The first Challenge of the Elders of an account's week gives a Legendary engram for certain", "cryptarch-guide activityPageData: '(Guaranteed) Legendary Engram (Account Weekly Limit: 1)'; the activity's reward list in the manifest names one", Community),
     rule("loot.mark_limits", "Per-activity Legendary Mark grants and their daily/weekly limits", "cryptarch-guide activityPageData (mark_limits.tsv)", Community),
     rule("loot.drop_chance", "End-of-activity engram chances by tier: up to level 15 only Uncommon (Common dropped too in the original, but no Cryptarch sale we have opens one), above it only Rare and higher", "Level split: community, Destinypedia 'Engram', Destiny table (https://www.destinypedia.com/Engram). Chances: placeholder, needs evidence (not public)", Placeholder),
@@ -253,6 +254,8 @@ pub const RULES: &[Rule] = &[
     rule("kill.drops_low_level", "Up to level 15 a kill leaves an Uncommon engram or, with D1_ENEMY_GEAR_DROPS, a Common weapon or piece of armour (no Cryptarch opens a white engram: the pickup is the item)", "Levels: Destinypedia 'Engram', and the Common rows of the manifest's item sources end at level 15. How often: placeholder, needs evidence (a player's memory, #2043)", Placeholder),
     rule("kill.xp", "A kill pays by its enemy and its yellow bar (data/social/kill-xp.tsv), a boss 250, cut by how far the Guardian stands above the activity's level; the other equipped items gain it uncut; 20 (D1_KILL_XP) when the report names no enemy", "Measured in the original by Project Golden Age (the XP on screen and the public API); six live captures, 51539, have the same 20, 35 and 55. Ours, needs evidence: that all three weapons gain it", Placeholder),
     rule("husk.drop", "A Blade of Crota (a sword Knight) in Fist of Crota leaves the year 1 Husk of the Pit, an Ogre one of the three year 3 ones (level 40, 350 Light), one time in ten", "Where from: community (GameRant, destinygamewiki); that finished gear drops: live captures; how often: placeholder, needs evidence", Placeholder),
+    rule("coins.exotic", "A used Three of Coins gives an Exotic engram from the next Ultra defeated or Crucible match finished 5 times in 100, 5 more for each coin since the last Exotic", "What it waits for and that it stacks: the item's own text; that a miss raises the next chance and an Exotic starts it over: a guide of 2015; how often: placeholder, needs evidence (fitted to players' counts of about five coins for one)", Placeholder),
+    rule("husk.kills", "A year 3 Husk of the Pit is full after about 40 Knights, 20 Wizards or 500 Thrall, by its kind; the year 1 one after 500 Hive", "How long the bar is: 56578 content; what a kill is worth: placeholder, needs evidence (players' memories)", Placeholder),
     rule("relic.drop", "One kill in a hundred leaves a relic of the Sleeper Simulant at any level, until all four are the Gunsmith's", "What: the items' own objectives and a public guide; how often: placeholder, needs evidence", Placeholder),
     rule("crux.drop", "Crota at level 33 gives a Crux of Crota one time in twenty", "Where from: manifest (the item's source line); how often: placeholder, needs evidence", Placeholder),
     rule("item.element_fields", "Element 0x80801732: SOID +0x00, level +0x18, content index +0x24, XP +0x38, progression ordinal +0x44, grid index +0x58, stat values +0x98", "Client reading (ps4/design/items-and-gear.md section 2)", Verified),
@@ -265,6 +268,7 @@ pub const RULES: &[Rule] = &[
     // Records and quests
     rule("records.complete", "A record completes when every objective reaches its completionValue", "Manifest: DestinyRecordDefinition objectives, DestinyObjectiveDefinition", Verified),
     rule("records.book_points", "Each completed record adds 1000 to its book's progression", "Placeholder, needs evidence", Placeholder),
+    rule("reputation.bonus", "A worn class item's Champion perk, and a reputation booster for two hours, each give 10 % more of their reputation", "The perks' and items' texts, which name no number; 10 % is a player's memory of the class items, needs evidence", Placeholder),
     rule("records.rewards", "Book rank rewards (rank, item, quantity), each claimed once", "Manifest: DestinyRecordBookDefinition rewards", Verified),
     rule("quests.advance", "A quest step completes when all its objectives do, and the next step in its questline replaces it", "Manifest: quest step objectives and questline setItemHashes order; semantics community", Community),
 ];

@@ -74,7 +74,9 @@ counts up and a squad is switched to it.
 In level 28 the field opens on the round announcement. The inner door stays open for entry. At each field and airlock
 we wait up to 30 seconds for the party, then use the destination's teleport effect once on players outside its volume,
 including a solo player. We allow two seconds for the effect and require an arrival before continuing. These timings are
-estimates. The boss room alone gets a closed dome for the reveal. The film starts after entry, opens the dome and removes it
+estimates. The client brings people to one of the teleporter destinations of the effect's channel that stand (read from its
+code, 56578 \`0x6bb980\`). A room's are four objects of its bundle, \`teleport_2\` to \`teleport_5\`, there only while the room is played, as the client looks for them in the whole world. They are
+in the captured levels. Not yet seen in the game. The boss room alone gets a closed dome for the reveal. The film starts after entry, opens the dome and removes it
 on release. The recording shows the Hive approach and reveal around 22:10–22:44. The script uses the client film completion report.
 The individual countdown remains 30 seconds. The fallback limits of 135 seconds for three disarms and 285 for six
 destroy targets include time for announcements, cleanup and gaps. A boss round goes on when its boss falls, killing its adds. The defend twist shows one mine at a time and the
@@ -89,14 +91,13 @@ twist ends at its limit.
 ## Not written
 
 Area effects (\`ho_*area\`), the performances and the bosses' machine cues (\`boss_machine\`, \`valik_machine\`, \`skolas_machine\`,
-\`qodron_machine\`: no name to cue is in the data), the door blocks (\`o_door_block*\`), the nav points and firing
+\`qodron_machine\`: no name to cue is in the data), the nav points and firing
 areas of the vip twist, squad groups, the skulls (\`script_skulls\`), the step-start incidents 3715 to 3719 and the lifetime value 9 between rounds
 (client and host details), and the airlock's nav point.
 
 ## Not built
 
-The Taken world (\`arena_goldfish\`), and the skulls.
-The Challenge of the Elders (\`arena_angelfish\`) has a generator of its own, \`elders.mjs\`.
+The skulls. The Challenge of the Elders (\`arena_angelfish\`) and the Taken world (\`arena_goldfish\`) have generators of their own, \`elders.mjs\` and \`taken.mjs\`.
 
 Regenerate: \`D1_BUNDLES_DIR=<export> node tools/script-host/tools/arena-gen/gen.mjs\`. The replay test is \`test/arena_champion.test.mjs\`. Offline
 results only: nothing here says how the arena plays in game.

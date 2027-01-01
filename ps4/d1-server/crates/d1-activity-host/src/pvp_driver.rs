@@ -18,17 +18,12 @@
 //!   metadata body; the dying player's `player_died` (2079); `player_resurrected` (3615). The
 //!   Crucible adds `suicide`, `betrayal`, `assist_damage` and the zone captures, which the
 //!   catalogue names. [`classify`] turns one udt 18 into [`Report`]s.
-//! * **Who did it.** ⚠ **STAND-IN ATTRIBUTION.** The kill body is selector 1's metadata: the
-//!   worldserver kill metadata class (`c_incident_metadata_worldserver_kill_interface`, vptr
-//!   `0x190AF20`) names the type `0x80800AAB` (its slot 3 reads cell `0x26AAD40`, paired with
-//!   name hash `0x3240684C`, which `0x80800AAB`'s descriptor carries), two `0x80800E70`
-//!   participants at `+0x18` and `+0x58` whose `+0x28` is the activity player id (the rifle-pickup
-//!   runs). Neither codec decodes a live body yet: d1-rsat lacks field kind `0x19`, and the
-//!   client's codec faults (`0x7201F`) on the live bodies. So the driver credits **the reporting
-//!   connection**: a `kill` chain to the reporter as killer, a `player_died` to the reporter as
-//!   victim, and pairs a kill with a death from another team inside [`DriverConfig::pair_window_ms`].
-//!   This is right only if each console reports its own player's kills and deaths; if the physics
-//!   host reports every kill, it is wrong, and the note's evidence list says what settles it.
+//! * **Who did it** is in the report of a death ([`MatchDriver::death`]): its body names who died, by
+//!   whose hand and who helped ([`Heard`]). Who sends it says nothing: a player's own game tells of
+//!   their death, and the game that simulates a match tells of every bot's as well (two recorded
+//!   matches, 104 deaths). A report that names nobody counts for **the reporting connection**: a
+//!   `kill` chain for the reporter as killer, a `player_died` for the reporter as victim, and a kill
+//!   is paired with a death from another team inside [`DriverConfig::pair_window_ms`].
 //! * **Rounds** (Elimination, Trials) end from the deaths themselves: the clients report no round
 //!   end, so [`crate::pvp`]'s alive count decides.
 //! * **The lifetime** goes 1 (pregame) at the instance's start, 2 (countdown, BullShcript's mapping,
@@ -45,7 +40,7 @@
 //!   migration.
 //!
 //! **Placeholders.** Score and time limits, round counts and most points are the content's ([`pvp::RecordRules`]). Every
-//! mercy lead, reputation amount, the countdown, the round break, the pairing window and the rematch delay is
+//! reputation amount, the countdown, the round break, the pairing window and the rematch delay is
 //! a labelled stand-in (`crucible.json`'s evidence, [`DriverConfig`]). The notes say what a captured
 //! match would settle (notes/ps4-56578-crucible-wire-2026-11-06.md).
 
@@ -93,6 +88,12 @@ pub mod incidents {
     pub const ROUND_WON: (u32, u32) = (2450, 0x9EDC_1669);
     pub const ROUND_LOST: (u32, u32) = (1329, 0x5A55_5365);
     pub const ROUND_TIED: (u32, u32) = (164, 0x09FC_74E1);
+    /// What is said when a round's time is over and a zone decides it, both about nobody (0): `pvp_sudden_death`, whose text in the content
+    /// is "Overtime!", and one the catalogue has no name for, "Capture the Zone!".
+    pub const OVERTIME: (u32, u32) = (2720, 0xB1A2_03CA);
+    pub const CAPTURE_THE_ZONE: (u32, u32) = (1882, 0x7C85_275A);
+    /// "Mercy Rule Active", about nobody (0). The catalogue has no name for it; which it is was found by Project Golden Age.
+    pub const MERCY_RULE: (u32, u32) = (2401, 0x9C36_D571);
 }
 
 /// What one client report says about the match.
@@ -145,6 +146,11 @@ pub fn classify(names: &[u32]) -> Vec<Report> {
 
 /// The kills a zone's own object reports for its defenders and attackers, and what they are in the mode record's points.
 const ZONE_KILLS: [(&str, &str); 2] = [("pvp_dominion_zone_defense_kill", "zone_defense_kill"), ("pvp_dominion_zone_offense_kill", "zone_offense_kill")];
+
+/// The kinds of a kill, by the incidents its report lists: a precision kill with a heavy weapon is both.
+fn kinds_of(of: &[u32]) -> Vec<&'static str> {
+    pvp::KILL_KINDS.iter().filter(|(_, rows)| rows.iter().any(|r| of.contains(r))).map(|(name, _)| *name).collect()
+}
 
 /// The faction a match's reputation goes to, with its progression name in the manifest
 /// (`ps4/fixtures/56578/progression/progression-curves.tsv`).
@@ -208,7 +214,15 @@ pub struct CrucibleOutcome {
     pub team_place: u8,
     /// Another member of the player's fireteam played too.
     pub fireteam: bool,
+    /// The best place any of the fireteam has, the player's own with nobody else.
+    pub fireteam_place: u8,
+    /// How many of the fireteam are among the first three of the player's team; 0 if the player isn't.
+    pub podium: u8,
     pub score: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    /// Of the kills, those with a primary weapon.
+    pub primary: u32,
     pub assists: u32,
     /// The rounds the player's team won, in a mode that has them.
     pub rounds: u32,
@@ -219,7 +233,7 @@ pub struct CrucibleOutcome {
     /// server only records it.
     pub level_advantages: bool,
     pub trials: Option<TrialsCard>,
-    /// What the Trials bounties count, of a match on a card.
+    /// What the Trials bounties count, of a match in rounds.
     pub tally: Option<Tally>,
 }
 
@@ -464,8 +478,10 @@ pub enum Publish {
     Restart { n: u8 },
     /// The next round begins: everybody stands, its clock runs.
     Round,
-    /// The round's time is over: the zone that decides it opens.
+    /// The round's time is over: the zone that decides it opens, and the clock has its time.
     Tiebreaker,
+    /// The clock has another time left than it had.
+    Clock,
     /// An incident of the game's by its index, and the side it names.
     Incident { index: u32, team: Option<i32> },
     /// An incident the match host says itself, by its name.
@@ -492,14 +508,62 @@ pub mod kill_facts {
     pub const SECOND_IN_LIFE: u32 = 100_005;
     /// Another player had hurt the one defeated.
     pub const ASSISTED: u32 = 100_006;
+    pub const FIFTH_IN_LIFE: u32 = 100_007;
+    pub const THIRD_PRECISION_IN_LIFE: u32 = 100_008;
+    pub const SECOND_HEAVY_IN_LIFE: u32 = 100_009;
+    /// Two or more teammates, and every one of them alive.
+    pub const MATES_ALIVE: u32 = 100_011;
+    /// The killer's side holds two zones or more.
+    pub const ADVANTAGE: u32 = 100_012;
+    /// Rift: the one defeated carried the Spark; the killer or a teammate does.
+    pub const RUNNER_STOPPED: u32 = 100_013;
+    pub const WITH_RUNNER: u32 = 100_014;
+    /// The second Super kill within [`SUPER_MS`](super::SUPER_MS) of the one before.
+    pub const SUPER_MULTI: u32 = 100_015;
+    /// The sixth of the match with this type of weapon.
+    pub const SIXTH_WITH_TYPE: u32 = 100_016;
+    /// Another of the killer's fireteam had hurt the one defeated.
+    pub const FIRETEAM_ASSISTED: u32 = 100_017;
+    /// Every fifth of a fireteam while none of it dies.
+    pub const FIRETEAM_FIFTH: u32 = 100_018;
 }
 /// Project Golden Age's choice: the game's own time isn't known.
 const RAPID_MS: Millis = 5_000;
+/// How long after a Super kill another counts as the same Super's: Project Golden Age's choice, as no report says when one began.
+const SUPER_MS: Millis = 10_000;
+
+/// What a client reports of its player's part in a mode, and the word a goal knows it by (`medal:` in the responder's
+/// objective-counts.tsv).
+const DEEDS: [(&str, &str); 8] = [
+    ("pvp_dominion_zone_defense_kill", "zone_defense"),
+    ("pvp_singularity_flag_capture", "spark"),
+    ("pvp_singularity_dunk_complete", "rift_ignited"),
+    ("pvp_salvage_zone_captured", "probe"),
+    ("pvp_salvage_probe_complete", "relic"),
+    ("pvp_salvage_probe_canceled", "probe_disabled"),
+    ("zone_planted_probe_defended", "probe_defended"),
+    ("pvp_heavy_picked_up", "heavy_ammo"),
+];
+/// Where the Spark leaves its Runner's hands ([`DEEDS`] has where it comes into them).
+const SPARK_GONE: [&str; 2] = ["pvp_singularity_flag_drop", "pvp_singularity_dunk_complete"];
+/// A Crest of one's own side taken (incident 2956, no name known; the board's column `0x470B8BA5` counts it).
+const CREST_DENIED: u32 = 0xBFC5_D739;
+const ZONE_B: u32 = 0x9AB1_7028;
+
+/// The words of a kill that [`kill_facts::SIXTH_WITH_TYPE`] and the match's own count go by.
+const WEAPON_TYPES: [&str; 5] = ["primary", "auto_rifle", "pulse_rifle", "scout_rifle", "hand_cannon"];
+/// The Supers a report names without the word `super`.
+const SUPERS: [&str; 8] = ["golden_gun", "arc_blade", "void_bow", "fist_of_havoc", "thermal_hammer", "nova_bomb", "radiance", "arc_lightning"];
 
 /// A player's kills since they last died.
 #[derive(Clone, Copy, Debug, Default)]
 struct Life {
     kills: u32,
+    precision: u32,
+    heavy: u32,
+    /// Super kills, each within [`SUPER_MS`] of the one before, and when the last was.
+    supers: u32,
+    super_at: Millis,
     rapid: u32,
     last: Millis,
     by: Option<CharacterId>,
@@ -538,8 +602,17 @@ pub struct MatchDriver {
     runs: HashMap<i32, TeamRun>,
     revives: HashMap<CharacterId, u32>,
     first_blood: bool,
+    /// Who waits to stand again, each player's kills by weapon type, each fireteam's since its last death, who carries the
+    /// Spark, and whether a zone was taken.
+    down: BTreeSet<CharacterId>,
+    with_type: HashMap<(CharacterId, &'static str), u32>,
+    fireteam_runs: HashMap<u64, u32>,
+    runner: Option<CharacterId>,
+    zone_taken: bool,
     deaths: VecDeque<(CharacterId, Millis)>,
     assists: VecDeque<(CharacterId, Millis)>,
+    /// When a client last told of somebody's death.
+    told: HashMap<CharacterId, Millis>,
     published: Vec<Publish>,
     last_board: Option<ScoreboardState>,
     grants: Vec<(CharacterId, CrucibleOutcome)>,
@@ -613,8 +686,14 @@ impl MatchDriver {
             runs: HashMap::new(),
             revives: HashMap::new(),
             first_blood: false,
+            down: BTreeSet::new(),
+            with_type: HashMap::new(),
+            fireteam_runs: HashMap::new(),
+            runner: None,
+            zone_taken: false,
             deaths: VecDeque::new(),
             assists: VecDeque::new(),
+            told: HashMap::new(),
             published: Vec::new(),
             last_board: None,
             grants: Vec::new(),
@@ -693,6 +772,11 @@ impl MatchDriver {
     /// The match has run its course (8 published).
     pub fn over(&self) -> bool {
         self.lifetime == 8
+    }
+
+    /// When the clock on the clients' screens is at 0:00 ([`CrucibleMatch::ends_at`]).
+    pub fn ends_at(&self) -> Option<Millis> {
+        self.m.ends_at()
     }
 
     /// When play started: every client's clock counts from here.
@@ -784,7 +868,10 @@ impl MatchDriver {
         self.kills.clear();
         self.deaths.clear();
         self.assists.clear();
+        self.told.clear();
         self.zones.clear();
+        self.down.clear();
+        self.runner = None;
         if round > 1 {
             self.published.push(Publish::Round);
         }
@@ -1010,6 +1097,9 @@ impl MatchDriver {
             return;
         }
         let about = self.about(reporter, heard);
+        if ["player_spawned", "player_spawned_initial"].iter().any(|n| heard.has(n)) {
+            self.down.remove(&about[0]);
+        }
         for r in classify(&heard.names) {
             match r {
                 Report::Kill | Report::Suicide | Report::Betrayal => {
@@ -1018,10 +1108,17 @@ impl MatchDriver {
                 Report::Died => self.deaths.push_back((reporter, now)),
                 Report::Assist => self.assists.push_back((reporter, now)),
                 Report::Revived => {
+                    // Whoever stands again can die again at once.
+                    self.told.remove(&reporter);
+                    self.down.remove(&reporter);
                     // shortcut: a revive goes to the only living teammate, with two alive to nobody; read who it was from the
                     // reviver's own report if the bounty must count those. A round's spawn reports this too: only the dead count.
                     if let Some(by) = self.m.only_living_mate(reporter) {
                         *self.revives.entry(by).or_default() += 1;
+                        self.deed(by, "revive");
+                        if self.fireteam_of(by).contains(&reporter) {
+                            self.fireteam_of(by).into_iter().for_each(|p| self.deed(p, "fireteam_revive"));
+                        }
                     }
                     let fx = self.m.handle(MatchEvent::Revive(reporter));
                     self.apply(fx);
@@ -1047,10 +1144,104 @@ impl MatchDriver {
                 self.m.credit(incident, *p);
             }
         }
+        if self.lifetime == 3 {
+            self.deeds(&about, heard);
+        }
+        // A Crest falls, is seen and is taken in the clients: this is all there is to do for one.
+        if self.mode.objective.as_deref() == Some("crests") && heard.has(pvp_objectives::CREST_SECURED) {
+            tracing::info!("⭐ crucible: host {:#018x}: {:#x} has a Crest of {:x?}, killed by {:x?}", self.setup.host, about[0], heard.victim, heard.killer);
+            // One for who takes it and one for who made the kill, who may be the same.
+            let killer = heard.killer.filter(|k| self.members.contains_key(k));
+            for player in std::iter::once(about[0]).chain(killer) {
+                let fx = self.m.handle(MatchEvent::Incident { name: "crest_collected".into(), player: Some(player), team: None });
+                self.apply(fx);
+            }
+        }
         self.count(reporter, heard);
         self.pair();
         if self.lifetime == 3 {
             self.publish_board();
+        }
+    }
+
+    /// What a report says that only a goal counts.
+    fn deeds(&mut self, about: &[CharacterId], heard: &Heard) {
+        for (_, deed) in DEEDS.iter().filter(|(name, _)| heard.has(name)) {
+            about.iter().for_each(|p| self.deed(*p, deed));
+        }
+        if incidents::ZONE_CAPTURED.iter().any(|z| heard.names.contains(z)) {
+            let first = !std::mem::replace(&mut self.zone_taken, true) && heard.names.contains(&ZONE_B);
+            for p in about {
+                self.deed(*p, "zone_captured");
+                if first {
+                    self.deed(*p, "zone_b_first");
+                }
+            }
+        }
+        if heard.has("pvp_singularity_flag_capture") {
+            self.runner = Some(about[0]);
+        } else if SPARK_GONE.iter().any(|n| heard.has(n)) {
+            self.runner = None;
+        }
+        // Whoever of the side takes it, the one who made the kill has the credit.
+        if let Some(k) = heard.killer.filter(|_| heard.has(pvp_objectives::CREST_SECURED)) {
+            self.deed(k, "crest");
+        }
+        if heard.names.contains(&CREST_DENIED) {
+            self.deed(about[0], "crest_denied");
+        }
+    }
+
+    /// A goal's word for `who`, in this match's playlist; a bot has no store.
+    fn deed(&self, who: CharacterId, word: &str) {
+        let Some(m) = self.members.get(&who).filter(|m| !m.character.identity.starts_with(BOT)) else { return };
+        let Some(Ok(mut rewards)) = self.shared.rewards.as_ref().map(|r| r.lock()) else { return };
+        if let Err(e) = rewards.medal(&m.character, word, self.playlist.hash) {
+            tracing::warn!("crucible: {word} for {:?}: {e}", m.character);
+        }
+    }
+
+    /// Everybody here of `who`'s fireteam, and nobody for a player without another.
+    fn fireteam_of(&self, who: CharacterId) -> Vec<CharacterId> {
+        let Some(team) = self.members.get(&who).map(|m| m.fireteam).filter(|f| *f != 0) else { return Vec::new() };
+        let all: Vec<_> = self.members.iter().filter(|(_, m)| m.present && m.fireteam == team).map(|(id, _)| *id).collect();
+        if all.len() > 1 { all } else { Vec::new() }
+    }
+
+    /// Somebody died, says `reporter`'s game: whoever its body names, else the reporter. Told again within the window it is the same
+    /// death, if nobody got them up in between. A kill of one's own side is a betrayal, and one that names no killer who plays here a misadventure.
+    pub fn death(&mut self, reporter: CharacterId, heard: &Heard, now: Millis) {
+        self.advance_clock(now);
+        let here = |id: &CharacterId| self.members.contains_key(id);
+        let Some(victim) = heard.victim.or(Some(reporter)).filter(here) else { return };
+        let killer = heard.killer.filter(|k| *k != victim && here(k));
+        let helped: Vec<_> = heard.assists.iter().copied().filter(here).map(|a| (a, now)).collect();
+        self.deaths.retain(|d| d.0 != victim);
+        if self.told.insert(victim, now).is_some_and(|at| now.saturating_sub(at) < self.shared.config.pair_window_ms) {
+            return;
+        }
+        let Some(killer) = killer else { return self.heard(victim, heard, now) };
+        tracing::info!("crucible: {victim:#x} was killed by {killer:#x}");
+        self.count(victim, heard);
+        let team = |id| self.members.get(&id).and_then(|m| m.team);
+        let friendly = !self.mode.is_ffa() && team(killer) == team(victim);
+        if !friendly {
+            self.assists.extend(helped);
+        }
+        let kind = if friendly { Report::Betrayal } else { Report::Kill };
+        self.defeated(PendingKill { killer, kind, of: heard.of.clone(), at: now }, victim);
+        if self.lifetime == 3 {
+            self.publish_board();
+        }
+    }
+
+    /// What a bot tells of itself. A client tells of its kills and deaths too ([`Self::death`]), and only a client says who else had a
+    /// part in them: so the bot's kill doesn't count, and its death does if no client tells of it.
+    pub fn bot_report(&mut self, bot: CharacterId, names: &[u32], now: Millis) {
+        let told = self.told.get(&bot).is_some_and(|at| now.saturating_sub(*at) < self.shared.config.pair_window_ms);
+        let names: Vec<u32> = names.iter().copied().filter(|n| ![incidents::ANY_KILL, incidents::KILL].contains(n) && !(told && *n == incidents::PLAYER_DIED)).collect();
+        if !names.is_empty() {
+            self.report(bot, &names, now);
         }
     }
 
@@ -1115,8 +1306,13 @@ impl MatchDriver {
         }
     }
 
-    /// A death ends the run of kills of the victim's team.
+    /// A death ends the run of kills of the victim's team and fireteam, and the run with the Spark.
     fn streak_ends(&mut self, victim: CharacterId) {
+        self.down.insert(victim);
+        self.runner = self.runner.filter(|r| *r != victim);
+        if let Some(m) = self.members.get(&victim) {
+            self.fireteam_runs.remove(&m.fireteam);
+        }
         if let Some(t) = self.members.get(&victim).and_then(|m| m.team) {
             self.runs.entry(t).or_default().kills = 0;
         }
@@ -1137,17 +1333,24 @@ impl MatchDriver {
                 Some(k) => {
                     let k = self.kills.remove(k).expect("found");
                     self.deaths.remove(i);
-                    let killer = (k.kind == Report::Kill).then_some(k.killer);
-                    if let Some(killer) = killer {
-                        self.pay_kill(killer, Some(victim), k.of);
-                    }
-                    self.lives.insert(victim, Life { by: killer, ..Life::default() });
-                    self.streak_ends(victim);
-                    self.kill(killer, victim);
+                    self.defeated(k, victim);
                 }
                 None => i += 1,
             }
         }
+    }
+
+    /// `victim` died of this kill; it is the killer's if it was an enemy's.
+    fn defeated(&mut self, k: PendingKill, victim: CharacterId) {
+        let killer = (k.kind == Report::Kill).then_some(k.killer);
+        let kinds = kinds_of(&k.of);
+        if let Some(killer) = killer {
+            self.pay_kill(killer, Some(victim), k.of);
+        }
+        self.lives.insert(victim, Life { by: killer, ..Life::default() });
+        self.streak_ends(victim);
+        self.kill(killer, victim);
+        self.kind_points(killer, kinds);
     }
 
     /// Whose waiting assists are for `killer`'s defeat of `victim`.
@@ -1172,8 +1375,25 @@ impl MatchDriver {
 
     /// A Guardian defeated in the match, for the killer's XP and bounties; a bot has no store.
     fn pay_kill(&mut self, killer: CharacterId, victim: Option<CharacterId>, mut of: Vec<u32>) {
-        let assisted = victim.is_some_and(|v| !self.assists_of(killer, v).is_empty());
+        let helpers = victim.map_or_else(Vec::new, |v| self.assists_of(killer, v));
+        let fireteam = self.fireteam_of(killer);
+        let words = crate::reward_forward::kill_words(&of);
+        let has = |w: &str| words.contains(&w);
+        let held = |t: i32| self.zones.values().filter(|z| **z == Some(t)).count();
         let Some(m) = self.members.get(&killer).filter(|_| self.m.playing().is_some()) else { return };
+        let mates: Vec<CharacterId> = self.members.values().filter(|o| o.present && m.team.is_some() && o.team == m.team && o.id() != killer).map(Member::id).collect();
+        self.down.remove(&killer);
+        // (`primary` and the like are words of a kill too)
+        let sixth = WEAPON_TYPES.iter().filter(|t| has(t)).fold(false, |sixth, t| {
+            let n = self.with_type.entry((killer, *t)).or_default();
+            *n += 1;
+            sixth || *n == 6
+        });
+        let fireteam_fifth = !fireteam.is_empty() && {
+            let run = self.fireteam_runs.entry(m.fireteam).or_default();
+            *run += 1;
+            *run % 5 == 0
+        };
         if let Some(t) = m.team {
             let run = self.runs.entry(t).or_default();
             run.all.team_kills += 1;
@@ -1182,6 +1402,13 @@ impl MatchDriver {
         }
         let life = self.lives.entry(killer).or_default();
         life.kills += 1;
+        life.precision += u32::from(has("precision"));
+        life.heavy += u32::from(has("heavy"));
+        if has("super") || SUPERS.iter().any(|s| has(s)) {
+            life.supers = if life.supers > 0 && self.now.saturating_sub(life.super_at) <= SUPER_MS { life.supers + 1 } else { 1 };
+            life.super_at = self.now;
+        }
+        let super_multi = life.supers == 2 && life.super_at == self.now;
         life.rapid = if life.rapid > 0 && self.now.saturating_sub(life.last) <= RAPID_MS { life.rapid + 1 } else { 1 };
         life.last = self.now;
         let payback = victim.is_some() && life.by == victim;
@@ -1196,16 +1423,43 @@ impl MatchDriver {
             (leading, LEADING),
             (life.rapid == 3, THIRD_RAPID),
             (life.kills == 2, SECOND_IN_LIFE),
-            (assisted, ASSISTED),
+            (!helpers.is_empty(), ASSISTED),
+            (life.kills == 5, FIFTH_IN_LIFE),
+            (life.precision == 3 && has("precision"), THIRD_PRECISION_IN_LIFE),
+            (life.heavy == 2 && has("heavy"), SECOND_HEAVY_IN_LIFE),
+            (mates.len() > 1 && mates.iter().all(|p| !self.down.contains(p)), MATES_ALIVE),
+            (m.team.is_some_and(|t| held(t) > 1), ADVANTAGE),
+            (victim.is_some() && self.runner == victim, RUNNER_STOPPED),
+            (self.runner.is_some_and(|r| r == killer || mates.contains(&r)), WITH_RUNNER),
+            (super_multi, SUPER_MULTI),
+            (sixth, SIXTH_WITH_TYPE),
+            (helpers.iter().any(|h| fireteam.contains(h)), FIRETEAM_ASSISTED),
+            (fireteam_fifth, FIRETEAM_FIFTH),
         ] {
             if is {
                 of.push(fact);
             }
         }
+        self.share_kill(killer, &of);
+        let Some(m) = self.members.get(&killer) else { return };
         let Some(rewards) = self.shared.rewards.as_ref().filter(|_| !m.character.identity.starts_with(BOT)) else { return };
         if let Ok(mut rewards) = rewards.lock() {
             if let Err(e) = rewards.guardian_defeated(&m.character, self.playlist.hash, &of) {
                 tracing::warn!("a Guardian's defeat for {:?}: {e}", m.character);
+            }
+        }
+    }
+
+    /// Goals a fireteam, or in Doubles a team, has together: each of it has the kill, with what is known of it behind the word.
+    fn share_kill(&self, killer: CharacterId, of: &[u32]) {
+        let of = of.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        for p in self.fireteam_of(killer) {
+            self.deed(p, &format!("fireteam_kill:{of}"));
+        }
+        if self.mode.teams > 1 && self.mode.team_size == 2 {
+            let team = self.members.get(&killer).and_then(|m| m.team);
+            for m in self.members.values().filter(|m| m.present && team.is_some() && m.team == team) {
+                self.deed(m.id(), &format!("team_kill:{of}"));
             }
         }
     }
@@ -1220,6 +1474,14 @@ impl MatchDriver {
         }
     }
 
+    /// What the kinds of a kill bring on top ([`pvp::KILL_KINDS`]).
+    fn kind_points(&mut self, killer: Option<CharacterId>, kinds: Vec<&'static str>) {
+        for name in kinds.into_iter().filter(|_| killer.is_some()) {
+            let fx = self.m.handle(MatchEvent::Incident { name: name.into(), player: killer, team: None });
+            self.apply(fx);
+        }
+    }
+
     /// Unpaired reports past the window: a kill nobody died for still scores the kill; a death
     /// nobody claimed is a death with no killer.
     fn flush(&mut self, now: Millis) {
@@ -1230,6 +1492,7 @@ impl MatchDriver {
                 let fx = self.m.handle(MatchEvent::Incident { name: "player_kill".into(), player: Some(k.killer), team: None });
                 self.apply(fx);
                 self.zone_kill(Some(k.killer));
+                self.kind_points(Some(k.killer), kinds_of(&k.of));
                 self.pay_kill(k.killer, None, k.of);
             }
         }
@@ -1291,6 +1554,9 @@ impl MatchDriver {
                                 tracing::info!("⭐ crucible: host {:#018x} round {round}: its time is over, the zone decides", self.setup.host);
                                 self.zones.clear(); // what it said before it was open does not count
                                 self.published.push(Publish::Tiebreaker);
+                                for (index, _) in [incidents::OVERTIME, incidents::CAPTURE_THE_ZONE] {
+                                    self.published.push(Publish::Incident { index, team: None });
+                                }
                             }
                             _ => {}
                         }
@@ -1300,6 +1566,11 @@ impl MatchDriver {
                 },
                 MatchEffect::Scoreboard(_) => board = true,
                 MatchEffect::RoundWon { round, team } => self.round_ends(round, team),
+                MatchEffect::Mercy => {
+                    tracing::info!("⭐ crucible: host {:#018x}: the mercy rule is active", self.setup.host);
+                    self.published.push(Publish::Clock);
+                    self.published.push(Publish::Incident { index: incidents::MERCY_RULE.0, team: None });
+                }
                 MatchEffect::Ended(r) => {
                     // The final board goes out before the results: 0xAB9B80 reads the UI store at 6.
                     self.publish_board();
@@ -1344,6 +1615,11 @@ impl MatchDriver {
             let pr = pvp::rewards_for(r, id, &self.playlist, &data.rewards);
             let rep = pr.reputation.get(faction.name()).copied().unwrap_or(0).max(0);
             let standing = r.standings.iter().find(|s| s.player == id);
+            // the standings of the player and the rest of the fireteam
+            let own = |which: &dyn Fn(&pvp::Standing) -> bool| -> Vec<&pvp::Standing> {
+                let mates = self.fireteam_of(id);
+                r.standings.iter().filter(|s| (s.player == id || mates.contains(&s.player)) && which(s)).collect()
+            };
             let count = |of: fn(&pvp::Standing) -> f64| standing.map_or(0, |s| of(s).max(0.0) as u32);
             let card = (trials && !bots).then(|| self.shared.trials.lock().map(|mut t| t.record(id, pr.won, &data.trials)).ok()).flatten();
             let o = CrucibleOutcome {
@@ -1356,14 +1632,22 @@ impl MatchDriver {
                     if own.len() < 4 { 0 } else { 1 + own.iter().filter(|p| **p < s.place).count() as u8 }
                 }),
                 fireteam: m.fireteam != 0 && present.iter().any(|o| o.id() != id && o.fireteam == m.fireteam),
+                fireteam_place: u8::try_from(own(&|_| true).iter().map(|s| s.place).min().unwrap_or(0)).unwrap_or(u8::MAX),
+                podium: {
+                    let first = own(&|s| r.standings.iter().filter(|o| o.team == s.team && o.place < s.place).count() < 3);
+                    if first.iter().any(|s| s.player == id) { first.len() as u8 } else { 0 }
+                },
                 score: count(|s| s.score),
+                kills: count(|s| s.kills),
+                deaths: count(|s| s.deaths),
+                primary: self.with_type.get(&(id, "primary")).copied().unwrap_or(0),
                 assists: count(|s| s.assists),
                 rounds: standing.and_then(|s| r.round_wins.get(&s.team?).copied()).unwrap_or(0),
                 faction,
                 reputation: u32::try_from(rep).unwrap_or(0),
                 level_advantages: self.playlist.level_advantages,
                 trials: card,
-                tally: card.map(|_| Tally {
+                tally: self.mode.rounds.as_ref().map(|_| Tally {
                     revives: self.revives.get(&id).copied().unwrap_or(0),
                     ..m.team.and_then(|t| self.runs.get(&t)).map(|r| r.all).unwrap_or_default()
                 }),
@@ -1458,12 +1742,6 @@ impl MatchRegistry {
         Ok(())
     }
 
-    pub fn report(&mut self, host: u64, reporter: CharacterId, names: &[u32], of: &[u32], now: Millis) {
-        if let Some(d) = self.matches.get_mut(&host) {
-            d.report_kill(reporter, names, of, now);
-        }
-    }
-
     /// See [`MatchDriver::heard`].
     pub fn heard(&mut self, host: u64, reporter: CharacterId, heard: &Heard, now: Millis) {
         if let Some(d) = self.matches.get_mut(&host) {
@@ -1480,14 +1758,17 @@ impl MatchRegistry {
         })
     }
 
-    /// `victim`'s own game says they died by `killer`'s hand: a kill, or a betrayal on one team. `heard`: the whole report.
-    pub fn death(&mut self, host: u64, victim: CharacterId, killer: CharacterId, heard: &Heard, now: Millis) {
+    /// See [`MatchDriver::death`].
+    pub fn death(&mut self, host: u64, reporter: CharacterId, heard: &Heard, now: Millis) {
         if let Some(d) = self.matches.get_mut(&host) {
-            d.count(victim, heard);
-            let team = |id| d.member(id).and_then(|m| m.team);
-            let friendly = !d.mode.is_ffa() && team(killer) == team(victim);
-            d.report_kill(killer, &[if friendly { incidents::BETRAYAL } else { incidents::KILL }], &heard.of, now);
-            d.report(victim, &[incidents::PLAYER_DIED], now);
+            d.death(reporter, heard, now);
+        }
+    }
+
+    /// See [`MatchDriver::bot_report`].
+    pub fn bot_report(&mut self, host: u64, bot: CharacterId, names: &[u32], now: Millis) {
+        if let Some(d) = self.matches.get_mut(&host) {
+            d.bot_report(bot, names, now);
         }
     }
 
@@ -1566,12 +1847,13 @@ pub(crate) mod tests {
         for (control, players) in [(0x8431_E527, 12), (0xD94C_9686, 12)] {
             let m = rules(control, &Launched::default());
             assert_eq!((m.goal(), m.time_limit_s, m.max_players, m.team_size), (Some(20000), Some(720), players, 6));
-            assert_eq!((points(&m, "player_kill"), points(&m, "zone_captured"), points(&m, "player_assist")), (Some((100.0, Both)), Some((75.0, Both)), Some((50.0, Player))));
+            assert_eq!((points(&m, "player_kill"), points(&m, "zone_captured"), points(&m, "player_assist")), (Some((100.0, Both)), Some((75.0, Both)), Some((50.0, Both))));
+            assert_eq!((points(&m, "precision_kill"), points(&m, "super_kill"), points(&m, "player_revive"), m.mercy), (Some((10.0, Both)), Some((25.0, Both)), Some((50.0, Player)), Some([0.6, 0.2])));
         }
         let m = rules(0x5459_EC33, &Launched::default());
         let r = m.rounds.as_ref().unwrap();
         assert_eq!((r.wins_needed, r.time_limit_s, r.respawn, m.max_players), (5, Some(90), false, 6));
-        assert_eq!(points(&m, "player_kill"), None, "a round is won, not a score");
+        assert_eq!((points(&m, "player_kill"), points(&m, "precision_kill"), m.mercy), (None, None, None), "a round is won, not a score");
         // Crimson Doubles is played in rounds, two a side; Freelance plays the entry's mode, a Salvage here.
         let crimson = rules(0x5606_93E9, &Launched { record: Some(0xE432_E9B9), ..Default::default() });
         assert_eq!((crimson.id.as_str(), crimson.max_players, crimson.team_size, crimson.goal()), ("crimson_doubles", 4, 2, Some(5)));
@@ -1680,6 +1962,10 @@ pub(crate) mod tests {
             assert_eq!(cat.index_of_name(name), Some(index), "{name}");
             assert_eq!(cat.name_hash(index), Some(hash), "{name}");
         }
+        assert_eq!(crate::pvp::fnv1("pvp_sudden_death"), OVERTIME.1);
+        for (index, hash) in [OVERTIME, CAPTURE_THE_ZONE] {
+            assert_eq!((cat.name_hash(index), cat.payload_selector(index)), (Some(hash), Some(0)), "{index}: about nobody");
+        }
     }
 
     #[test]
@@ -1772,6 +2058,48 @@ pub(crate) mod tests {
         m.report(id(9), &[ANY_KILL, KILL], 15_500);
     }
 
+    /// What the goals ask of a match beside a kill's own words: lives, zones, and what a fireteam has together.
+    #[test]
+    fn a_match_tells_the_goals_what_was_done_in_it() {
+        use incidents::*;
+        use kill_facts::*;
+        let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+        let d = data();
+        let mut m = MatchDriver::new(
+            MatchSetup { host: 7, map: map(&d), playlist: playlist_of(&d, "control", None), expected_players: Some(4), fireteams: vec![] }, shared(&rewards), 0).unwrap();
+        for (n, fireteam) in [(1, 11), (2, 11), (3, 11), (4, 22)] {
+            m.join(Member::new(identity(n, fireteam), Some(n as usize - 1), fireteam), 0);
+        }
+        m.tick(10_000);
+        let defeat = |m: &mut MatchDriver, killer: u64, victim: u64, of: &[u32], at: u64| {
+            m.report_kill(id(killer), &[ANY_KILL, KILL], of, at);
+            m.report(id(victim), &[PLAYER_DIED], at + 10);
+            rewards.lock().unwrap().guardians.last().unwrap().2.clone()
+        };
+        m.zones = [(0, m.member(id(1)).unwrap().team), (1, m.member(id(1)).unwrap().team)].into();
+        // 2260.. are not known here; 3549 and 1423 are a heavy weapon's and a Super's kill of a Guardian (kill-kinds.tsv)
+        let told: Vec<Vec<u32>> = (0..5).map(|n| defeat(&mut m, 1, 4, if n < 2 { &[3549] } else { &[1423] }, 20_000 + 20_000 * n + if n > 2 { 0 } else { n })).collect();
+        assert!(told.iter().all(|t| t.contains(&ADVANTAGE) && t.contains(&MATES_ALIVE)), "{told:?}");
+        let with = |fact: u32| told.iter().map(|t| t.contains(&fact)).collect::<Vec<_>>();
+        assert_eq!((with(SECOND_HEAVY_IN_LIFE), with(FIFTH_IN_LIFE)), (vec![false, true, false, false, false], vec![false, false, false, false, true]));
+        assert_eq!((with(SUPER_MULTI), with(FIRETEAM_FIFTH)), (vec![false; 5], vec![false, false, false, false, true]), "20 s apart");
+        assert!(defeat(&mut m, 1, 4, &[1423], 101_000).contains(&SUPER_MULTI));
+        defeat(&mut m, 4, 2, &[], 110_000);
+        let after = defeat(&mut m, 1, 4, &[], 111_000);
+        assert!(!after.contains(&MATES_ALIVE) && !after.contains(&FIRETEAM_FIFTH), "2 is down: {after:?}");
+        m.heard(id(2), &Heard { names: vec![pvp::fnv1("player_spawned")], ..Heard::default() }, 112_000);
+        assert!(defeat(&mut m, 1, 4, &[], 113_000).contains(&MATES_ALIVE), "and stands again");
+        // B is the first zone taken; the fireteam's kills are everybody's in it, the lone player's nobody's.
+        for zone in [ZONE_B, ZONE_B, 0x9AB1_702B] {
+            m.report(id(3), &[zone], 114_000);
+        }
+        let medals = rewards.lock().unwrap().medals.clone();
+        let of = |n: u64, word: &str| medals.iter().filter(|e| e.0 == identity(n, if n == 4 { 22 } else { 11 }) && e.1.starts_with(word)).count();
+        assert_eq!([of(3, "zone_captured"), of(3, "zone_b_first"), of(1, "zone_captured")], [3, 1, 0]);
+        assert_eq!([of(1, "fireteam_kill:"), of(2, "fireteam_kill:"), of(4, "fireteam_kill:"), of(1, "team_kill:")], [8, 8, 0, 0]);
+        assert!(medals.iter().all(|e| e.2 == m.playlist.hash) && medals.iter().any(|e| e.1.starts_with("fireteam_kill:3549,")));
+    }
+
     /// Control's records alone give a kill more for the zones its side holds: 50, 100 and 200 on top of the 100. Player and side both have it.
     #[test]
     fn a_kill_in_control_is_worth_more_with_zones_held() {
@@ -1805,6 +2133,40 @@ pub(crate) mod tests {
         let mut m = play(0x5DBE_3FC3);
         m.zone(0, 3, Some(0), 10_100);
         assert_eq!(worth(&mut m, 1, 2), 0.0);
+    }
+
+    /// A kind of kill brings its points on top, for the side too; where a kill is worth nothing, so is its kind.
+    #[test]
+    fn a_kind_of_kill_brings_its_points() {
+        let c = pvp_objectives::tests::catalog();
+        // The bounties' table of what a kill was (`d1_kill_kinds.py`) says the same of every incident it has.
+        let table = include_str!("../../d1-responder/data/social/kill-kinds.tsv");
+        for (kind, rows) in pvp::KILL_KINDS {
+            for r in rows {
+                assert_eq!(c.payload_selector(*r), Some(1), "{r} is of a kill");
+                let Some(words) = table.lines().find_map(|l| l.strip_prefix(&format!("{r}\t"))) else { continue };
+                let melee = ["throwing_knife", "shoulder_charge", "burning_punch", "blink_strike", "scorch", "smoke_bomb"];
+                let said = |w: &str| words.split(',').any(|x| x == w);
+                assert!(if kind == "melee_kill" { melee.into_iter().any(said) } else { said(kind.trim_end_matches("_kill")) }, "{kind} {r}: {words}");
+            }
+        }
+        for (mode, flavour, each) in [("clash", None, [100.0, 110.0, 120.0, 125.0, 125.0]), ("mayhem", Some("mayhem"), [1000.0, 1100.0, 1200.0, 1250.0, 1250.0]), ("zone_control", None, [0.0; 5]), ("supremacy", None, [0.0; 5])] {
+            let d = data();
+            let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+            let mut m = MatchDriver::new(MatchSetup { host: 7, map: map(&d), playlist: playlist_of(&d, mode, flavour), expected_players: Some(2), fireteams: vec![] }, shared(&rewards), 0).unwrap();
+            m.join(Member::new(identity(1, 11), Some(0), 11), 0);
+            m.join(Member::new(identity(2, 22), Some(1), 22), 0);
+            m.tick(10_000);
+            // Plain, a headshot, a thrown knife to the head, a Super, a heavy weapon's headshot.
+            for (n, of) in [&[][..], &[3193, 665], &[2333, 428], &[1707], &[3549, 3193]].into_iter().enumerate() {
+                let was = (m.m.scoreboard.player_stat(id(1), pvp::score_hash()), m.m.scoreboard.team_score(0));
+                m.defeated(PendingKill { killer: id(1), kind: Report::Kill, of: of.to_vec(), at: 11_000 }, id(2));
+                let is = (m.m.scoreboard.player_stat(id(1), pvp::score_hash()), m.m.scoreboard.team_score(0));
+                assert_eq!((is.0 - was.0, is.1 - was.1), (each[n], each[n]), "{mode}: {of:?}");
+            }
+        }
+        assert_eq!(c.index_of(incidents::MERCY_RULE.1), Some(incidents::MERCY_RULE.0));
+        assert_eq!(c.payload_selector(incidents::MERCY_RULE.0), Some(0));
     }
 
     /// Zones score for the side whose they are, by the numbers of the mode's record.
@@ -1873,6 +2235,41 @@ pub(crate) mod tests {
         assert_eq!((own(&m, 2, pvp::score_hash()), own(&m, 3, pvp::score_hash()), m.m.scoreboard.team_score(0)), (100.0, 25.0, 75.0));
     }
 
+    /// In a Supremacy a kill is worth nothing and an enemy's Crest one to whoever takes it and one to whoever made the kill, and so two to
+    /// their side; one's own side's is denied.
+    #[test]
+    fn a_supremacy_counts_the_crests() {
+        use crate::pvp_objectives::tests::{catalog, crest_image};
+        let c = catalog();
+        let taken = |types: &[u32], killer, victim, picker| Heard::read(&crest_image(types, id(killer), id(victim), id(picker)), &c);
+        for mode in ["supremacy", "supremacy_rumble"] {
+            let d = data();
+            let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+            let mut m = MatchDriver::new(MatchSetup { host: 7, map: map(&d), playlist: playlist_of(&d, mode, None), expected_players: Some(3), fireteams: vec![] }, shared(&rewards), 0).unwrap();
+            for (n, fireteam) in [(1, 11), (2, 11), (3, 33)] {
+                m.join(Member::new(identity(n, fireteam), Some(n as usize - 1), fireteam), 0);
+            }
+            m.heard(id(1), &taken(&[1200, 2807], 1, 3, 2), 5_000);
+            m.tick(10_000);
+            let score = |m: &MatchDriver, n: u64| m.m.scoreboard.player_stat(id(n), pvp::score_hash());
+            let own = |m: &MatchDriver, n: u64, name_hash: u32| m.m.scoreboard.player_stat(id(n), name_hash);
+            assert_eq!(score(&m, 2), 0.0, "not before play");
+            m.report(id(1), &[incidents::KILL], 11_000);
+            m.report(id(3), &[incidents::PLAYER_DIED], 11_100);
+            assert_eq!(score(&m, 1), 0.0, "{mode}: a kill is worth nothing");
+            // 1 killed 3, and 2 takes the Crest: the simulating console says so of everybody.
+            m.heard(id(1), &taken(&[1200, 2807, 617], 1, 3, 2), 12_000);
+            assert_eq!((score(&m, 2), score(&m, 1)), (1.0, 1.0), "{mode}: who takes it and who made the kill");
+            let team = m.member(id(2)).unwrap().side();
+            assert_eq!(m.m.scoreboard.team_score(team), if mode == "supremacy" { 2.0 } else { 1.0 }, "{mode}: {team}");
+            // The mode's own columns: taken by 2, confirmed for 1, lost by 3.
+            assert_eq!((own(&m, 2, 0x4F37_72E3), own(&m, 1, 0x0A5C_E9A5), own(&m, 3, 0xCD68_51B5)), (1.0, 1.0, 1.0));
+            // 3 killed 1, and 2 saves the Crest of their own side.
+            m.heard(id(1), &taken(&[1200, 2956], 3, 1, 2), 13_000);
+            assert_eq!((score(&m, 2), own(&m, 2, 0x470B_8BA5)), (1.0, 1.0), "denied: no point");
+        }
+    }
+
     #[test]
     fn public_lobby_fills_each_playlist_after_one_minute() {
         let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
@@ -1938,7 +2335,7 @@ pub(crate) mod tests {
             m.finish(&pvp::MatchResult { winning_team: Some(0), team_scores: Default::default(), round_wins: Default::default(), standings: Vec::new(), mercy: false });
             let grants = &rewards.lock().unwrap().grants;
             let ActivityOutcome::Crucible(o) = &grants[0].2 else { panic!("{grants:?}") };
-            assert_eq!((o.trials.is_some(), o.tally.is_some()), (!bot, !bot), "bot: {bot}");
+            assert_eq!(o.trials.is_some(), !bot, "bot: {bot}");
         }
     }
 

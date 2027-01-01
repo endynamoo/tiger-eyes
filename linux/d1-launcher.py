@@ -691,12 +691,20 @@ def read_test_relay():
 
 
 def friends_call(key, op, name=""):
-    """GET (refresh) or POST <op> of the project's friends API with the tester key; (HTTP status, body), (0, b"") with no answer."""
+    return site_call(bridge.FRIENDS_URL, key, op, {"name": name})
+
+
+def clan_call(key, op, name="", tag=""):
+    return site_call(bridge.CLANS_URL, key, op, {"name": name, "tag": tag})
+
+
+def site_call(url, key, op, body):
+    """GET (refresh) or POST <op> of a project API with the tester key; (HTTP status, body), (0, b"") with no answer."""
     get = op == "refresh"
     headers = {"Authorization": "Bearer " + key, "Accept": "application/json", "User-Agent": f"ProjectTigerLinuxLauncher/{VERSION}"}
     if not get:
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(bridge.FRIENDS_URL + ("" if get else "/" + op), data=None if get else json.dumps({"name": name}).encode(),
+    req = urllib.request.Request(url + ("" if get else "/" + op), data=None if get else json.dumps(body).encode(),
                                  method="GET" if get else "POST", headers=headers)
     try:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=15) as r:
@@ -3991,6 +3999,13 @@ class Launcher(QMainWindow):
             return
         self.ui_call(friends_call, (key, act["op"], act.get("name", "")), lambda r: self.ui_send(bridge.friends_message(*(r or (0, b"")))))
 
+    def ui_clan_action(self, act):
+        key = read_key()
+        if not key:
+            self.ui_send(bridge.clan_message(0, b""))
+            return
+        self.ui_call(clan_call, (key, act["op"], act.get("name", ""), act.get("tag", "")), lambda r: self.ui_send(bridge.clan_message(*(r or (0, b"")))))
+
     # window/close
     def ui_window_close(self, act):
         self.close()
@@ -4224,6 +4239,8 @@ class Launcher(QMainWindow):
             cl.addWidget(toggle_row("Show what I'm playing in Discord", "Discord rich presence: \"Playing Project Tiger\" with where you are "
                                     "(In orbit, The Tower, a mission). Discord's own activity sharing must be on too. On by default.",
                                     self.f["D1_LAUNCHER_DISCORD"]))
+            self.f["D1_LAUNCHER_DIRECT"] = Switch()
+            cl.addWidget(toggle_row("Connect straight to other players", "Your game talks to the PCs of the players you play with, not only through Our servers: less delay. Your PC and theirs then see each other's internet address. On by default.", self.f["D1_LAUNCHER_DIRECT"]))
             self.f["D1_LAUNCHER_START_ITEMS"] = Switch()
             cl.addWidget(toggle_row("Start the item manager with the launcher", "With a Test server Play on This PC, starts the item manager too "
                                     "(in this older window without the web screen: when the launcher starts). It ends when the launcher closes. Off by default.", self.f["D1_LAUNCHER_START_ITEMS"]))
@@ -4598,7 +4615,7 @@ class Launcher(QMainWindow):
             elif isinstance(w, QComboBox):
                 w.setCurrentText(val)
             elif isinstance(w, QCheckBox):
-                w.setChecked(val != "0" if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS") else val == "1")
+                w.setChecked(val != "0" if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS", "D1_LAUNCHER_DIRECT") else val == "1")
         self.size_choice.set_value(f"{env.get('D1_LAUNCHER_WIDTH') or '1920'}x{env.get('D1_LAUNCHER_HEIGHT') or '1080'}")
         self.guard_changed()
         if not REL and (not self.f["D1_SRC"].text() or not self.f["D1_EMU"].text()):
@@ -4667,7 +4684,7 @@ class Launcher(QMainWindow):
             elif isinstance(w, QComboBox):
                 upd[k] = w.currentText().strip()
             elif isinstance(w, QCheckBox):
-                if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS"):
+                if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS", "D1_LAUNCHER_DIRECT"):
                     upd[k] = "" if w.isChecked() else "0"
                 else:
                     upd[k] = "1" if w.isChecked() else ""
