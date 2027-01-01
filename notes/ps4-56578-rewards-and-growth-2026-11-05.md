@@ -161,7 +161,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 Count:
 - 24 verified;
 - 21 community;
-- 23 placeholder.
+- 24 placeholder.
 
 ## Evidence needed, by rule
 
