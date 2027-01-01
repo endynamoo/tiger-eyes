@@ -54,4 +54,9 @@ script seq_cue_2():
     sleep_until(mission_pursuit.skolas_flee_dialog.is_done())
     sleep(2.3)
     mission_pursuit.mesa_dialog.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(kill_pit_generic_objective.seq_is_done())
+    mission_pursuit.music_cue3.cue_stop()
 # end of recorded sequences

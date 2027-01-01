@@ -329,6 +329,17 @@ export function installNatives56578(bs, log) {
         return bs.nativeRegistry.lookup("set_public_event_tier")(self, [self.objective.tier ?? 0], "set_public_event_tier");
       }
     );
+    // <player_objective>.nav_points_activate(a, b, ...): a waypoint on each. BullShcript has one, the client's objective ten (56578
+    // 0x3d87b0, records of 64 bytes). The first goes BullShcript's way, session.mjs puts the rest behind it (markers).
+    bs.nativeRegistry.rowVerb((self) => self.row?.typeId === self.types.PlayerObjective, (self, method, args) => {
+      const key = bs.api.itemKey(self.row.bundle, self.row.typeIndex);
+      if (method.startsWith("nav_point_")) waitStateByWriter.get(self.writer)?.markers?.delete(key); // one again, or none
+      if (method !== "nav_points_activate") return undefined;
+      const refs = args.map((a) => bs.boundObjectOf(a)?.row).filter(Boolean)
+        .map(({ bundle, typeId, typeIndex }) => ({ ref: { bundle, typeId, typeIndex } }));
+      waitStateByWriter.get(self.writer)?.markers?.set(key, refs);
+      return bs.nativeRegistry.lookup("nav_point_activate")(self, [args[0]], "nav_point_activate");
+    });
     // #945 (D1_AH_SCRIPTS_DEVICE_ROWS): BullShcript writes a device command only to an Object row. On a device row the position
     // goes out as that row's own change, its stamp one up per command; snap_device_position() is there at once, without moving
     // to it. Off, or on any other row, the shared verb answers.
@@ -397,6 +408,10 @@ export function installNatives56578(bs, log) {
     // #1290 Queen's Ransom can capture the captain while his squad still stands.
     if (!bs.nativeRegistry.lookup("capture_enabled")) {
       bs.nativeRegistry.verb("capture_enabled", () => process.env.D1_SCRIPTS_SKOLAS_CAPTURE === "1");
+    }
+    // is_activity(n): the activity being played is number n of the activity table, for worlds that several share. False when the host says none.
+    if (!bs.nativeRegistry.lookup("is_activity")) {
+      bs.nativeRegistry.verb("is_activity", (_self, [index]) => process.env.D1_SCRIPT_ACTIVITY_INDEX === String(index));
     }
     // was_away(): more than AWAY_SECONDS passed since this script last asked about this squad. Only the threads of bundles in a slice set
     // some present player is in run (active_bundles), so a pause means nobody was in the squad's area.
