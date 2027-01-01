@@ -832,6 +832,83 @@ pub(crate) fn zone_object(letter: u32, resets: u32) -> Vec<u8> {
     image
 }
 
+/// The one zone of a Relic, at the Relic's place: open, and another one each `turn`.
+pub(crate) fn relic_zone(turn: u32, place: u32, is: Turn) -> Vec<u8> {
+    let mut image = is.object(turn, place);
+    push_zone_command(&mut image, &serde_json::json!({"icon": 0, "locked": false, "lockStamp": 1, "resetStamp": 1}));
+    image
+}
+
+/// An object's side (`0x808014E4`, 8 bytes): `+0` the id of its team, `+4` the order's count, which has to rise (56578 `0x1da250`).
+pub const TAG_SIDE_COMMAND: u32 = 0x8080_14E4;
+
+/// Give the object of `image` to the team `id`, after the commands already in it. False when the list is full.
+pub fn push_side_command(image: &mut [u8], id: i8, stamp: u32) -> bool {
+    push_command(image, TAG_SIDE_COMMAND, 8).map(|at| {
+        image[at] = id as u8;
+        put_u32(image, at + 4, stamp);
+    }).is_some()
+}
+
+/// Who may use an object ([`TAG_INTERACTABLE_COMMAND`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Users {
+    Nobody,
+    Everybody,
+    /// The players of this filter row, and nobody else.
+    These(MappedRef),
+}
+
+/// Say who may use the object of `image` (its hold of a button).
+pub fn push_users_command(image: &mut [u8], users: Users, stamp: u32) -> bool {
+    push_command(image, TAG_INTERACTABLE_COMMAND, 20).map(|at| {
+        image[at] = if users == Users::Everybody { 2 } else { 1 };
+        put_ref(image, at + 4, if let Users::These(filter) = users { Some(filter) } else { None });
+        put_u32(image, at + 0xC, stamp);
+    }).is_some()
+}
+
+/// Show an object's marker with this number, its kind as the content has it ([`TAG_MARKER_COMMAND`]). A Spark's says 0 while it is on
+/// its way and 1 once it can be taken: the HUD shows the time it has left by it (56578 `0x3dc7de`).
+pub fn push_marker_number(image: &mut [u8], number: i32) -> bool {
+    push_command(image, TAG_MARKER_COMMAND, 32).map(|at| put_marker_command(image, at - 0x10, true, -1, NONE_HASH, number)).is_some()
+}
+
+/// An object's clock ([`TAG_COUNTDOWN_COMMAND`]) that fills in `seconds`, `gone` of them by the stamp `now`. In world ticks, as a match's
+/// own clock: by the host's stamps alone a second of it takes three.
+pub fn push_wait_command(image: &mut [u8], seconds: f64, gone: f64, now: u32) -> bool {
+    let ticks = |s: f64| (s * crate::pvp_wire::world_ticks_per_second()).round().max(0.0) as u32;
+    push_timer_command(image, ObjectTimer {
+        active: true, running: true, max: ticks(seconds), offset: ticks(gone), start: now, rate: world_ticks_per_stamp() as f32,
+    })
+}
+
+/// Where the payload of one more command goes in an image's list: `len` bytes, cleared, behind its tag.
+fn push_command(image: &mut [u8], tag: u32, len: usize) -> Option<usize> {
+    let n = u32_at(image, COMMAND_COUNT)? as usize;
+    let at = COMMAND_FIRST + n * COMMAND_STRIDE;
+    if n >= COMMAND_CAPACITY || image.len() < at + 0x10 + len {
+        return None;
+    }
+    let end = (at + COMMAND_STRIDE).min(image.len());
+    image[at..end].fill(0);
+    put_u32(image, COMMAND_COUNT, n as u32 + 1);
+    put_u32(image, at, tag);
+    Some(at + 0x10)
+}
+
+/// An object filter's image that holds the players of these bundle rows ([`TAG_PREDICATE_PLAYER`]), as many as fit.
+pub fn players_filter(players: &[MappedRef]) -> Vec<u8> {
+    let mut image = vec![0u8; 400];
+    put_u32(&mut image, 0, players.len().min(FILTER_CAPACITY) as u32);
+    for (i, p) in players.iter().take(FILTER_CAPACITY).enumerate() {
+        let at = FILTER_FIRST + FILTER_STRIDE * i;
+        put_u32(&mut image, at, TAG_PREDICATE_PLAYER);
+        put_ref(&mut image, at + 0x14, Some(*p));
+    }
+    image
+}
+
 /// The HUD's own row, kind 8, one beside the lifetime. Its A (`0x808023BA`, 128 bytes) is `+0` a bool nothing was found to read, `+4` a count of up to eight
 /// `{u32 name hash, f32}`, `+0x48` a count of up to four `{u32 name hash, row}` and `+0x7C` a name hash. What a Crucible mode plays
 /// for is drawn from the objects named here, by the mode's option `pvp_objective_hud` (56578 `0x3db790`): for `control` its zones in
@@ -861,6 +938,7 @@ pub fn hud_image(values: &[(u32, f32)], rows: &[(u32, Option<MappedRef>)]) -> Ve
 /// Where an object is that a match puts out once in each of its turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Turn {
+    ToCome,
     There,
     Gone,
 }
@@ -871,9 +949,15 @@ impl Turn {
     /// takes one away only for a higher number (`0x123991`). Out of the turn alone, so that every client has the same.
     pub fn number(self, turn: u32) -> u32 {
         match self {
+            Turn::ToCome => (2 * turn).saturating_sub(1),
             Turn::There => 2 * turn,
             Turn::Gone => 2 * turn + 1,
         }
+    }
+
+    /// The object at its `place`, there or not.
+    pub fn object(self, turn: u32, place: u32) -> Vec<u8> {
+        object_at(self.number(turn), place, self == Turn::There)
     }
 }
 
@@ -5094,6 +5178,29 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_has_a_side_and_its_users() {
+        let filter = MappedRef { group: 0x5A5A_0001, kind: KIND_OBJECT_FILTER, index: 48 };
+        let mut b = object_at(4, 6, true);
+        assert!(push_side_command(&mut b, 17, 4) && push_users_command(&mut b, Users::These(filter), 4));
+        assert_eq!((u32le(&b, 0), u32le(&b, 4), b[8], u32le(&b, 0x20)), (4, 6, 1, 2));
+        assert_eq!((u32le(&b, 0x30), b[0x40], u32le(&b, 0x44)), (TAG_SIDE_COMMAND, 17, 4));
+        assert_eq!((u32le(&b, 0x70), b[0x80], u32le(&b, 0x84), b[0x88], b[0x8A], u32le(&b, 0x8C)), (TAG_INTERACTABLE_COMMAND, 1, 0x5A5A_0001, 33, 48, 4));
+        assert!(push_side_command(&mut b, 16, 1) && !push_side_command(&mut b, 16, 1), "three is all a list holds");
+        // A Spark on its way: a third of its 15 s gone, nobody can take it, and its marker says 0.
+        let mut b = object_at(2, 0, true);
+        assert!(push_wait_command(&mut b, 15.0, 5.0, 700) && push_users_command(&mut b, Users::Nobody, 1) && push_marker_number(&mut b, 0));
+        assert_eq!((u32le(&b, 0x20), u32le(&b, 0x30), b[0x40], b[0x44]), (3, TAG_COUNTDOWN_COMMAND, 1, 1));
+        assert_eq!([0x4C, 0x50, 0x54, 0x58].map(|at| u32le(&b, at)), [450, 150, 300, 700], "world ticks, 30 a second");
+        assert_eq!((b[0x80], u32le(&b, 0x84)), (1, NONE_HASH));
+        assert_eq!((u32le(&b, 0xB0), b[0xC0], b[0xCC], u32le(&b, 0xD0), u32le(&b, 0xD4)), (TAG_MARKER_COMMAND, 1, 0xFF, NONE_HASH, 0));
+        let mut b = object_at(2, 0, true);
+        assert!(push_users_command(&mut b, Users::Everybody, 2) && b[0x40] == 2);
+        let who = [7, 8].map(|index| MappedRef { group: 0xC2DA_CAF7, kind: KIND_PLAYER_BUNDLE, index });
+        let f = players_filter(&who);
+        assert_eq!((u32le(&f, 0), u32le(&f, 0x10), f[0x20], u32le(&f, 0x24), f[0x28], f[0x2A], f[0x5A]), (2, TAG_PREDICATE_PLAYER, 0, 0xC2DA_CAF7, 12, 7, 8));
+    }
+
+    #[test]
     fn the_huds_row_names_its_values_and_objects() {
         let zone = MappedRef { group: 0x5A5A_0001, kind: KIND_OBJECT, index: 16 };
         let b = hud_image(&[(7, 2.0)], &[(NONE_HASH, Some(zone)), (9, None)]);
@@ -5117,6 +5224,14 @@ mod tests {
         };
         survives(TAG_HUD, hud_image(&[(7, 2.0), (8, 0.0), (9, 1.0)], &[(NONE_HASH, Some(row(KIND_OBJECT, 16))), (9, None)]), "the HUD's row");
         survives(TAG_OBJECT, zone_object(2, 1), "a zone");
+        survives(TAG_OBJECT, relic_zone(4, 6, Turn::There), "a Relic's zone");
+        let mut probe = object_at(4, 6, true);
+        assert!(push_side_command(&mut probe, 17, 1) && push_users_command(&mut probe, Users::These(row(KIND_OBJECT_FILTER, 48)), 1));
+        survives(TAG_OBJECT, probe, "a probe");
+        survives(TAG_OBJECT_FILTER, players_filter(&[row(KIND_PLAYER_BUNDLE, 7), row(KIND_PLAYER_BUNDLE, 18)]), "who may stop it");
+        let mut spark = object_at(2, 0, true);
+        assert!(push_wait_command(&mut spark, 15.0, 5.0, 700) && push_users_command(&mut spark, Users::Nobody, 1) && push_marker_number(&mut spark, 0));
+        survives(TAG_OBJECT, spark, "a Spark on its way");
     }
 
     #[test]
