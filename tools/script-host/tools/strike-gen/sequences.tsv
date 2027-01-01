@@ -253,6 +253,9 @@ act_cosmo_m6_rasputin	ef78ad7a	seq_dialog_delta_sea_transition	start	objective_u
 act_cosmo_m6_rasputin	ef78ad7a	seq_dialog_rasputin_activate_controls	start	report	o_core_lights	1.5	1	a report our scripts do not wait for
 act_cosmo_m6_rasputin	ef78ad7a	seq_dialog_rasputin_find_controls	start	monitor	vestige.pf_vestige[1].pm_vestige	2.0	1	a report our scripts do not wait for
 act_cosmo_m6_rasputin	ef78ad7a	seq_dialog_rasputin_hive	start	report	o_wizard_spawn	2.3	1	a report our scripts do not wait for
+# seq_dialog_rasputin_hive (its recorded line is above; the one here is what is written): recorded 2.3 s after the report of o_wizard_spawn, the cloud Omnigul comes out of
+# (content: it lies on her place). Our script brings her without the cloud, so the line counts from her (ours).
+act_cosmo_m6_rasputin	ef78ad7a	seq_dialog_rasputin_hive	start	placed	sq_omnigul	2.3	1	-
 act_cosmo_m6_rasputin	ef78ad7a	seq_dialog_rasputin_hive_cleanse	start	order	o_rasputin_controls	8.9	1	nothing recorded within 3 s before it
 # seq_dialog_rasputin_activate_controls (its recorded line is above; the one here is what is written) and seq_dialog_rasputin_outro: the recording has each after a report of
 # o_core_lights and does not say of which position. Inferred: the client reports the light our order moved; 0.5, the alarm as the controls are reached, for the first, and 1,

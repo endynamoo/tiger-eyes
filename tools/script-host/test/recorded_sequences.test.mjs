@@ -445,6 +445,19 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
     assert.ok(outro[0][3] > controls[0][3] + 7 && Math.abs(outro[0][3] - completeAt) < 30, `${outro[0][3]} s, the end at ${completeAt} s`);
   });
 
+  it("replay: Siege of the Warmind's line about Omnigul's screams is said as she comes", async () => {
+    const world = "act_cosmo_m6_rasputin";
+    const comes = ({ tick, hz, send, rows }) => {
+      if (tick !== 20 * hz) return;
+      const her = rows.find((r) => r.name === "sq_omnigul");
+      send({ type: "squad_alive", bundle: her.bundle, type_index: her.typeIndex, count: 1 });
+    };
+    const said = (await replay(world, { seconds: 40, phaseIndex: 2, script: comes })).plays("seq_dialog_rasputin_hive");
+    assert.equal(said.length, 1);
+    assert.ok(said[0][3] >= 22.2 && said[0][3] < 23, `${said[0][3]} s, she stands at 20 s`);
+    assert.equal((await replay(world, { seconds: 40, phaseIndex: 2 })).plays("seq_dialog_rasputin_hive").length, 0, "nobody has seen her");
+  });
+
   it("replay: Lost to Light's line aboard the Ketch is said once the party is aboard", async () => {
     const ketch = ({ tick, hz, send }) => { if (tick === 20 * hz) send({ type: "active_bundles", bundles: [0x96e58c53] }); };
     const { plays } = await replay("mission_deja", { seconds: 80, phaseIndex: 9, kinds: ["ready"], script: ketch });
