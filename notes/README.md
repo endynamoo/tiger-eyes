@@ -20,6 +20,7 @@ is the current summary. Titles below are the notes' own.
 - [PS4 56578: multiplayer infrastructure on one local server (5 November 2026)](ps4-56578-multiplayer-2026-11-05.md)
 - [PS4 56578: public instances and the bubble host (5 November 2026)](ps4-56578-public-instances-2026-11-05.md)
 - [PS4 56578: the complete client incident catalogue (5 November 2026)](ps4-56578-incident-catalog-2026-11-05.md)
+- [PS4 56578: the cooldowns of consumables (31 December 2026)](ps4-56578-cooldowns-2026-12-31.md)
 - [PS4 56578: the Trials Passage (28 December 2026)](ps4-56578-trials-passage-2026-12-28.md)
 - [PS4 56578: what the content says about the Crucible (28 December 2026)](ps4-56578-crucible-content-2026-12-28.md)
 - [PS4 56578: what the Crucible's modes play for (28 December 2026)](ps4-56578-crucible-objectives-2026-12-28.md)
