@@ -50,6 +50,11 @@ pub fn score_hash() -> u32 {
 pub const ROUND_WON: &str = "round_won";
 pub const IS_ALIVE: &str = "is_alive";
 
+/// A player's kills in this life, and the most they had in one, whose name is not known: the definitions count the first with each
+/// kill, and keep the larger of the two in the second.
+pub const KILLING_SPREE: &str = "killing_spree";
+pub const BEST_SPREE: u32 = 0x925B_3DC8;
+
 // ---------------------------------------------------------------------------------------------
 // Data (crucible.json)
 // ---------------------------------------------------------------------------------------------
@@ -979,6 +984,7 @@ impl CrucibleMatch {
         if self.mode.rounds.is_some() {
             for p in self.players.keys().copied().collect::<Vec<_>>() {
                 self.scoreboard.set_player_stat(p, fnv1(IS_ALIVE), 1.0);
+                self.scoreboard.set_player_stat(p, fnv1(KILLING_SPREE), 0.0);
             }
             for t in self.teams() {
                 self.scoreboard.set_team_stat(t, fnv1(ROUND_WON), 0.0);
@@ -1147,6 +1153,18 @@ impl CrucibleMatch {
         for r in self.rules.iter().filter(|r| r.incident_name == h) {
             self.scoreboard.apply_rule(r, players, team);
             any = true;
+        }
+        for &p in players {
+            match incident {
+                "player_kill" => {
+                    self.count(p, fnv1(KILLING_SPREE));
+                    let best = self.scoreboard.player_stat(p, BEST_SPREE).max(self.scoreboard.player_stat(p, fnv1(KILLING_SPREE)));
+                    self.scoreboard.set_player_stat(p, BEST_SPREE, best);
+                }
+                // Here with the death; the definitions, when the next life begins.
+                "player_death" => self.scoreboard.set_player_stat(p, fnv1(KILLING_SPREE), 0.0),
+                _ => {}
+            }
         }
         any
     }

@@ -1225,8 +1225,11 @@ impl MatchDriver {
         self.count(victim, heard);
         let team = |id| self.members.get(&id).and_then(|m| m.team);
         let friendly = !self.mode.is_ffa() && team(killer) == team(victim);
-        if !friendly {
+        if !friendly && self.m.playing().is_some() {
             self.assists.extend(helped);
+            for (_, stat) in crate::scoreboard_rows::KILLS_WITH.iter().filter(|(incident, _)| heard.names.contains(incident)) {
+                self.m.count(killer, pvp::fnv1(stat));
+            }
         }
         let kind = if friendly { Report::Betrayal } else { Report::Kill };
         self.defeated(PendingKill { killer, kind, of: heard.of.clone(), at: now }, victim);
@@ -2098,6 +2101,49 @@ pub(crate) mod tests {
         assert_eq!([of(3, "zone_captured"), of(3, "zone_b_first"), of(1, "zone_captured")], [3, 1, 0]);
         assert_eq!([of(1, "fireteam_kill:"), of(2, "fireteam_kill:"), of(4, "fireteam_kill:"), of(1, "team_kill:")], [8, 8, 0, 0]);
         assert!(medals.iter().all(|e| e.2 == m.playlist.hash) && medals.iter().any(|e| e.1.starts_with("fireteam_kill:3549,")));
+    }
+
+    /// Kills by deaths on the board of a mode with sides, of one without, and of one played in rounds, where it is another list.
+    #[test]
+    fn the_board_has_the_ratio_and_the_sprees_in_every_kind_of_mode() {
+        use crate::scoreboard_rows::{image, Columns, PLAYER_ROWS, PLAYER_STRIDE, ROW_STATS};
+        for mode in ["clash", "rumble", "elimination"] {
+            let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+            let d = data();
+            let setup = MatchSetup { host: 7, map: map(&d), playlist: playlist_of(&d, mode, None), expected_players: Some(4), fireteams: vec![11, 22] };
+            let mut m = MatchDriver::new(setup, shared(&rewards), 0).unwrap();
+            for n in 1..=4u64 {
+                let fireteam = if n < 3 { 11 } else { 22 };
+                m.join(Member::new(identity(n, fireteam), Some(n as usize - 1), fireteam), 0);
+                m.arrived(id(n), 0);
+            }
+            m.tick(0);
+            m.tick(10_500);
+            assert_eq!(m.lifetime(), 3, "{mode}");
+            let primary = 0xA0AD_4E14;
+            let killed = |m: &mut MatchDriver, killer: u64, victim: u64, now: Millis| {
+                let names = vec![incidents::ANY_KILL, incidents::KILL, incidents::PLAYER_DIED, primary];
+                m.death(id(victim), &Heard { names, killer: Some(id(killer)), victim: Some(id(victim)), ..Heard::default() }, now);
+            };
+            let stands = |m: &mut MatchDriver, who: u64, now: Millis| m.report(id(who), &[incidents::PLAYER_RESURRECTED], now);
+            killed(&mut m, 1, 3, 11_000);
+            stands(&mut m, 3, 12_500);
+            killed(&mut m, 1, 3, 14_000);
+            killed(&mut m, 4, 1, 15_000);
+            stands(&mut m, 1, 16_500);
+            killed(&mut m, 4, 1, 18_000);
+            let columns = if m.mode().rounds.is_some() { Columns::rounds() } else { Columns::crucible() };
+            let keys: Vec<String> = (1..=4).map(|n| id(n).to_string()).collect();
+            let b = image(&m.scoreboard(), &columns, &|k| keys.iter().position(|x| x == k).map(|i| [i as u8; 8]));
+            let row = |n: usize| (0..4).map(|i| PLAYER_ROWS + PLAYER_STRIDE * i).find(|at| b[*at] == n as u8 - 1).unwrap();
+            let column = |n: usize, c: usize| f32::from_le_bytes(b[row(n) + ROW_STATS + 4 * c..][..4].try_into().unwrap());
+            // Kills less deaths, kills by deaths, this life's kills, the most in one, and the share made with a primary weapon.
+            let of = |n: usize| [23, 24, 22, 26, 9].map(|c| column(n, c));
+            assert_eq!(of(1), [0.0, 1.0, 0.0, 2.0, 1.0], "{mode}: two kills, two deaths");
+            assert_eq!(of(2), [0.0; 5], "{mode}");
+            assert_eq!(of(3), [-2.0, 0.0, 0.0, 0.0, 0.0], "{mode}: two deaths");
+            assert_eq!(of(4), [2.0, 2.0, 2.0, 2.0, 1.0], "{mode}: two kills, and no death");
+        }
     }
 
     /// Control's records alone give a kill more for the zones its side holds: 50, 100 and 200 on top of the 100. Player and side both have it.
