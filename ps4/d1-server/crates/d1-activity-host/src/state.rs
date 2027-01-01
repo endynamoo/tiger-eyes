@@ -1080,6 +1080,8 @@ pub struct ActivityInstance {
     public: Option<crate::public_host::PublicHost>,
     /// D1: the Reef's ambient life (`social_ambient`), sent on the public instance's delta path.
     social_ambient: Option<crate::social_ambient::SocialAmbient>,
+    /// The Tower's jukebox (`jukebox`), on the same path.
+    jukebox: Option<crate::jukebox::Jukebox>,
     /// For [`Self::own_list_held`]: the client reported a slice set since its join,
     in_world: bool,
     /// the list ([`Self::frames_installed`]) sent since it did, and how often,
@@ -1405,6 +1407,7 @@ impl ActivityInstance {
             shared_scripts: None,
             public: None,
             social_ambient: None,
+            jukebox: None,
             in_world: false,
             list_sends: (0, 0),
             list_answered: None,
@@ -2024,6 +2027,9 @@ impl ActivityInstance {
                         types.push(t);
                         tracing::info!("incident {t} reported by the client");
                         self.incidents.push((t, now));
+                        if t == INCIDENT_INTERACTION && self.jukebox.as_mut().is_some_and(|j| j.used(self.ah_id, interaction_place(struct_image), crate::social_ambient::seed(), now)) {
+                            tracing::info!("⭐ {}: the jukebox was used", self.activity_name);
+                        }
                         if t == INCIDENT_INTERACTION && self.interactable {
                             self.forward_interaction(struct_image);
                         }
@@ -2373,6 +2379,10 @@ impl ActivityInstance {
                 return self.sensor_heartbeat(now);
             }
             Some(_) if self.sensor_sent && self.own_list_held() => return self.sensor_heartbeat(now),
+            // A repeat would stop the jukebox's track, which plays again only from the next rows on.
+            Some(_) if self.sensor_sent && self.list_there() && self.jukebox.as_ref().is_some_and(|j| j.playing()) => {
+                return self.sensor_heartbeat(now);
+            }
             // Repeat mode: pace on the interval since the last send.
             Some(every) => {
                 if let Some(last) = self.sensor_last_sent {
@@ -2449,6 +2459,9 @@ impl ActivityInstance {
         if let Some(a) = self.social_ambient.as_mut() {
             a.mark_resend();
         }
+        if let Some(j) = self.jukebox.as_mut() {
+            j.tell_again();
+        }
         // The full list put the client's copy of the mission's rows back to the list's defaults:
         // they go out again as the routed delta on the next poll (run rst24).
         // A repeat built from the routed rows (above) needs no such re-send.
@@ -2504,15 +2517,20 @@ impl ActivityInstance {
         }
     }
 
-    /// D1: the Reef's ambient rows (`social_ambient`) as one udt 5 delta, `init = 0`, after the
+    /// D1: the Reef's ambient rows (`social_ambient`), or the Tower's jukebox (`jukebox`), as one udt 5 delta, `init = 0`, after the
     /// full list went out. A social space is its own host (not a public instance), so these ride
     /// their own delta, encoded by the connection's public host and stamped like every frame
     /// (stamp mode, `D1_AH_SENSOR_STAMP`); without either nothing is sent.
     fn ambient_rows_due(&mut self, now: Instant) -> Option<AhPush> {
-        let ambient = self.social_ambient.as_mut()?;
+        // The jukebox waits until the client surely has the list: its rows mean nothing before.
+        let there = self.list_there();
         let public = self.public.as_ref()?;
         let stamp = self.sensor_stamp.as_mut()?;
-        let clients = ambient.due(self.ah_id, now, stamp.tick(now));
+        let clients = match (self.social_ambient.as_mut(), self.jukebox.as_mut().filter(|_| there)) {
+            (Some(ambient), _) => ambient.due(self.ah_id, now, stamp.tick(now)),
+            (None, Some(jukebox)) => jukebox.due(self.ah_id, now, stamp.tick(now)),
+            (None, None) => return None,
+        };
         if clients.is_empty() {
             return None;
         }
@@ -2529,7 +2547,12 @@ impl ActivityInstance {
             }
             Err(e) => {
                 tracing::warn!("{} ambient rows not sent: {e}", self.activity_name);
-                ambient.resend_rows();
+                if let Some(a) = self.social_ambient.as_mut() {
+                    a.resend_rows();
+                }
+                if let Some(j) = self.jukebox.as_mut() {
+                    j.tell_again();
+                }
                 None
             }
         }
@@ -2974,6 +2997,7 @@ impl ActivityInstance {
                     if self.social_ambient.is_some() {
                         tracing::info!("⭐ {}: the outpost's ambient life is served (social_ambient)", self.activity_name);
                     }
+                    self.jukebox = crate::jukebox::Jukebox::for_world(&self.activity_name);
                     // The PAH region record must name the same region the client will wait on.
                     self.start_region = w.start_region.map(|r| (r, self.start_spawn(r)));
                     let region = w.start_region.unwrap_or(0);
@@ -4043,12 +4067,15 @@ impl ActivityInstance {
     /// 2026, on patrol and in Restoration).
     // shortcut: a step-driven activity still repeats its list (none starts in such an area); when one does
     fn own_list_held(&self) -> bool {
-        self.list_answered == Some(self.frames_installed)
-            && self.list_sends.0 == self.frames_installed
-            && self.list_sends.1 >= 2
+        self.list_there()
             && (self.activity_name.contains("patrol") || self.start_region.is_some_and(|(r, _)| self.region_is_public(r)))
             && !self.mission_steps.contains_key(&self.activity_index)
             && self.public.as_ref().is_some_and(|p| !p.is_public_instance() && p.selected().is_none() && p.runs_ambient())
+    }
+
+    /// The client, inside the world, was sent the list twice and answered.
+    fn list_there(&self) -> bool {
+        self.list_answered == Some(self.frames_installed) && self.list_sends.0 == self.frames_installed && self.list_sends.1 >= 2
     }
 
     /// Tests: replaces the knob `D1_AH_SCRIPTS_READY_ON_SENSE`.
@@ -8526,6 +8553,86 @@ mod tests {
         assert_eq!(begins(622, wrath, "aksis", week, player), Some(72));
         assert_eq!(begins(15, crota, "crota", week - 1, player), None, "last week's");
         assert_eq!(begins(15, crota, "crota", week, player + 1), None, "somebody else's");
+    }
+
+    /// #1860: whoever uses the Tower's jukebox, everybody in that Tower is sent the track, a guest under the host's id too, and no
+    /// repeated list stops it.
+    #[test]
+    fn the_towers_jukebox_plays_for_everybody_there() {
+        use crate::public_host::{PublicHost, JOIN_IDENTITY};
+        use std::sync::{Arc, Mutex};
+        const HOST: u64 = 0xD1A0_0000_0000_1862;
+        let now = Instant::now();
+        let groups = crate::group::InstanceGroups::shared();
+        let member = |conn: u64| {
+            let sent: Arc<Mutex<Vec<Vec<i16>>>> = Arc::default();
+            let told = sent.clone();
+            let encode: crate::public_host::PersonalEncoder = Arc::new(move |_, rows| {
+                told.lock().unwrap().push(rows.iter().map(|r| r.name_sub).collect());
+                Ok(vec![0; 8])
+            });
+            let mut i = ActivityInstance::new(HOST + conn, "d1ah-jukebox", now);
+            i.set_group(crate::group::GroupLink::new(groups.clone(), conn));
+            i.set_public_host(PublicHost::new(Arc::default(), Arc::new(Mutex::new(crate::public_registry::PublicRegistry::new(1)))).with_personal_frames(&[], encode));
+            i.set_sensor_stamp();
+            i.set_sensor_payload(vec![1, 0, 0, 0, 0, 0, 0, 0]);
+            i.set_sensor_repeat(Duration::from_secs(10));
+            let world = ServedWorld { name: "city_tower_default1".into(), team0: vec![1, 0, 0, 0, 0, 0, 0, 0], team_minus1: vec![1, 0, 0, 0, 0, 0, 0, 0], ..served_world(None) };
+            i.set_world_table(std::collections::HashMap::from([(i.activity_index(), world)]));
+            i.on_connect(now);
+            let mut img = vec![0u8; 0x100];
+            img[8..16].copy_from_slice(&HOST.to_le_bytes());
+            img[JOIN_IDENTITY..JOIN_IDENTITY + 8].fill(0xA0 + conn as u8);
+            img[0x20..0x28].copy_from_slice(&(0xA + conn).to_le_bytes());
+            i.on_client_message(&ClientMessage::JoinRequest { struct_image: img }, now);
+            i.heartbeats = 1;
+            sent.lock().unwrap().clear();
+            (i, sent)
+        };
+        let use_at = |place: [f32; 3]| {
+            let mut body = vec![0u8; 64];
+            for (n, word) in [0x811C_9DC5, place[0].to_bits(), place[1].to_bits(), place[2].to_bits()].into_iter().enumerate() {
+                for k in (0..32).filter(|k| word >> (31 - k) & 1 == 1) {
+                    let bit = 303 + 32 * n + k;
+                    body[bit / 8] |= 0x80 >> (bit % 8);
+                }
+            }
+            ClientMessage::Other { user_defined_type: 18, struct_image: incident_image(INCIDENT_INTERACTION, &body) }
+        };
+        let (mut a, heard_a) = member(0);
+        let (mut b, heard_b) = member(1);
+        assert_eq!((a.ah_id, b.ah_id), (HOST, HOST));
+        let at = |s: u64| now + Duration::from_secs(s);
+        // Still loading: used by somebody else meanwhile, it is not told of a row it cannot have yet.
+        a.in_world = true;
+        lists_sent(&mut a, now, 0..20);
+        lists_sent(&mut b, now, 0..20);
+        assert_eq!((a.list_sends.1, b.list_sends.1), (2, 0));
+        a.on_client_message(&use_at([0.0; 3]), at(20));
+        a.on_client_message(&use_at([120.6, 106.1, -11.2]), at(21));
+        a.sensor_due(at(21));
+        b.sensor_due(at(21));
+        let first = heard_a.lock().unwrap().clone();
+        assert!(matches!(&first[..], [one] if one.len() == 1 && (43..54).contains(&one[0])), "{first:?}");
+        assert!(heard_b.lock().unwrap().is_empty());
+        // There, it hears it as well; then both are left in peace until it is over.
+        b.in_world = true;
+        (b.list_sends, b.list_answered) = ((b.frames_installed, 2), Some(b.frames_installed));
+        b.sensor_due(at(22));
+        assert_eq!(*heard_b.lock().unwrap(), first);
+        // `(second, a list; a row of the jukebox)`, of each second with one of them.
+        let mut went = Vec::new();
+        for k in 22..70 {
+            let before = (a.list_sends.1, heard_a.lock().unwrap().len());
+            lists_sent(&mut a, now, k..k + 1);
+            let after = (a.list_sends.1, heard_a.lock().unwrap().len());
+            if after != before {
+                went.push((k, after.0 - before.0, after.1 - before.1));
+            }
+        }
+        // No list while it plays; its end, 25 s after the use; then the lists go on.
+        assert_eq!(went, [(46, 0, 1), (47, 1, 0), (57, 1, 0), (67, 1, 0)]);
+        assert_eq!(heard_a.lock().unwrap()[1], first[0], "the same row, stopped");
     }
 
     /// #1306: one player runs each area of a shared social space. Stub frames with bit 8 clear

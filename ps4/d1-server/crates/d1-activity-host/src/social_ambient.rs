@@ -410,7 +410,7 @@ fn key(kind: u8, index: i16) -> RowKey {
     RowKey { group: REEF_GROUP, kind, index }
 }
 
-fn seed() -> u64 {
+pub(crate) fn seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
