@@ -46,7 +46,7 @@ export function pool(levels, rounds) {
 
 // Our travel allowance starts with the open door. A missing monitor report
 // must never pull someone already inside. Let the client filter by volume.
-function transfer(pm, tv, filter, effect) {
+export function transfer(pm, tv, filter, effect) {
   return `    sleep_until_timeout(${pm}.test_any_inside() and ${pm}.test_all_inside(), 30)
     if not ${pm}.test_any_inside() or not ${pm}.test_all_inside():
         ${filter}.clear()
@@ -58,7 +58,8 @@ function transfer(pm, tv, filter, effect) {
         sleep_until(${pm}.test_any_inside())`;
 }
 
-export function room(f, field) {
+// One room of the arena. The Taken world (taken.mjs) has the same rows, and its own class for the gift.
+export function room(f, field, world = "arena_champion") {
   return `trigger_volume tv_${f}
 player_monitor pm_${f} bind(tv_${f})
 object_filter of_teleport
@@ -66,7 +67,7 @@ hop_on ho_teleport_${f}
 ${places.map(p => `object ${p}`).join("\n")}
 object ${f}_dome
 object o_warden  # Variks' Servitor, 3 m past the field door: in the way until he has spoken
-arena_champion_gift wardens_gift
+${world}_gift wardens_gift
 
 def world_up():
     if not ${field}.is_alive():
