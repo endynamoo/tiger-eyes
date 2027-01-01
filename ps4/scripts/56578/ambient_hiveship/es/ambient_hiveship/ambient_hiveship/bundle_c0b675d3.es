@@ -6,9 +6,11 @@
 # The Court of Oryx (bundle 0xc0b675d3, slice set 72 of the Dreadnaught). Whoever presents a rune at one
 # of three statues summons somebody of Oryx's Court, and everybody who is there can fight:
 #
-#   statue_a  Reciprocal Rune   one of six champions, by lot, 3 minutes
-#   statue_b  Stolen Rune       two of them at once, one of the eight pairs there are rows for, 4 minutes
+#   statue_a  Reciprocal Rune   one of five champions, by lot, 3 minutes
+#   statue_b  Stolen Rune       two of them at once, one of five pairs, 4 minutes
 #   statue_c  Antiquated Rune   one of three great ones, another every week, 5 minutes
+#
+# There are rows for a sixth champion and three more pairs, all with Bracus Horu'usk: they are written and not drawn (drawn_champions).
 #
 # The statues rest while a fight is on, and the summoner has to stay in the Court: after 15 s away it is
 # over. Won, the rune is spent, a chest comes and everybody who fought is paid, the summoner best; their
@@ -140,6 +142,14 @@ def somebody_presents():
             summoner = player
     return tier > 0
 
+# Bracus Horu'usk (champion 1) is not drawn: nothing we know takes his shield down, so nobody could beat him (tried in the game on
+# 1 January 2027). That leaves five champions, and five of the eight pairs. With his number in these lists again he is back.
+def drawn_champions():
+    return [0, 2, 3, 4, 5]
+
+def drawn_pairs():
+    return [1, 2, 5, 6, 7]
+
 def another_of(n):
     this = mathlib.random_int_inclusive(0, n - 1)
     if this == last:
@@ -154,11 +164,11 @@ def court():
         statue.rests()
     ring_of_blood_core.is_summoned_by(summoner)
     if tier == 1:
-        this = another_of(6)
+        this = drawn_champions()[another_of(5)]
         feed.announce(champion_lines()[this], summoner)
         faces([champions()[this]], champions()[this]._player_objective, 180)
     elif tier == 2:
-        this = another_of(8)
+        this = drawn_pairs()[another_of(5)]
         two = pair_of(this)
         feed.announce(champion_lines()[two[0]], summoner)
         feed.announce(champion_lines()[two[1]], summoner)

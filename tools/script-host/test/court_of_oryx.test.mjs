@@ -140,6 +140,20 @@ it("the second tier: two of them at once, in four minutes", { skip }, async () =
   assert.ok(met.size > 2, `by lot: ${[...met]}`);
 });
 
+it("Bracus Horu'usk, whom nobody can beat yet, is never drawn, alone or in a pair", { skip }, async () => {
+  const met = new Set();
+  for (let seed = 1; seed <= 24; seed++) {
+    for (const statue of ["statue_a", "statue_b"]) {
+      const w = await court({ seed, fierce: true });
+      w.uses(statue, "p1");
+      w.run(8);
+      w.objectives.forEach((o) => met.add(o));
+    }
+  }
+  assert.ok(met.size >= 8, `many others are: ${[...met]}`);
+  assert.deepEqual([...met].filter((o) => /taken_shields|_shields_/.test(o)), []);
+});
+
 it("the third tier: one of three, another every week", { skip }, async () => {
   const now = Date.now;
   const met = new Set();
