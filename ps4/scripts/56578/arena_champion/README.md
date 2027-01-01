@@ -93,8 +93,7 @@ areas of the vip twist, squad groups, the skulls (`script_skulls`), the step-sta
 
 ## Not built
 
-The Taken world (`arena_goldfish`), and the skulls.
-The Challenge of the Elders (`arena_angelfish`) has a generator of its own, `elders.mjs`.
+The skulls. The Challenge of the Elders (`arena_angelfish`) and the Taken world (`arena_goldfish`) have generators of their own, `elders.mjs` and `taken.mjs`.
 
 Regenerate: `D1_BUNDLES_DIR=<export> node tools/script-host/tools/arena-gen/gen.mjs`. The replay test is `test/arena_champion.test.mjs`. Offline
 results only: nothing here says how the arena plays in game.
