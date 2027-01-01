@@ -145,18 +145,27 @@ it("the second tier: two of them at once, in four minutes", { skip }, async () =
   assert.ok(met.size > 2, `by lot: ${[...met]}`);
 });
 
-it("Bracus Horu'usk, whom nobody can beat yet, is never drawn, alone or in a pair", { skip }, async () => {
-  const met = new Set();
+// His shield takes damage of kind 4 only. What deals it is a sequence of his own, and a script has to order it.
+it("Bracus Horu'usk is drawn, and his shield breaks each time a wave of his Taken is dead", { skip }, async () => {
+  let met = 0;
   for (let seed = 1; seed <= 24; seed++) {
-    for (const statue of ["statue_a", "statue_b"]) {
-      const w = await court({ seed, fierce: true });
-      w.uses(statue, "p1");
-      w.run(8);
-      w.objectives.forEach((o) => met.add(o));
+    const w = await court({ seed });
+    w.uses("statue_a", "p1");
+    w.summonerIsIn(true);
+    w.run(8);
+    if (!w.objectives.has("ring_of_blood_taken_shields._player_objective")) continue;
+    met++;
+    w.run(180, () => w.objective > 2);
+    const waves = w.placed.filter((p) => /taken_shields\.wave_(one|two|three)_fodder_squad$/.test(p.name)).map((p) => p.at);
+    const breaks = w.orders.filter((o) => o.name === "ring_of_blood_taken_shields.boss_squad__centurion");
+    assert.ok(waves.length > 1 && breaks.length > 0, `waves at ${waves}, shield at ${breaks.map((b) => b.at)}`);
+    for (const [i, b] of breaks.entries()) {
+      assert.equal(b.sequence, 0xbcb10cf6, "stunned_shield");
+      assert.ok(b.at >= waves[i] + 12, "not while they stand");
+      if (waves[i + 1] !== undefined) assert.ok(b.at + 15 < waves[i + 1], "and there is time before the next");
     }
   }
-  assert.ok(met.size >= 8, `many others are: ${[...met]}`);
-  assert.deepEqual([...met].filter((o) => /taken_shields|_shields_/.test(o)), []);
+  assert.ok(met > 0, "he is drawn");
 });
 
 it("the third tier: one of three, another every week", { skip }, async () => {

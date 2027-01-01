@@ -4,14 +4,15 @@
 # es\ambient_hiveship\ambient_hiveship_court_taken_shields.esu
 #
 # Bracus Horu'usk (rows ring_of_blood_taken_shields.*): a Taken Centurion whose shield nothing gets
-# through while his Taken stand ("Minions shield their commander.", the row's text). They come in three
-# waves, over and over: Acolytes, Phalanxes, Knights with a Wizard. Rows: who is in which wave and where
-# they come out. Ours: how many, and the pause after a wave in which he can be hurt.
+# through ("Minions shield their commander.", the row's text). His Taken come in three waves, over and
+# over: Acolytes, Phalanxes, Knights with a Wizard. With a wave dead his shield breaks and he stands stunned
+# (players' knowledge of the original); the next wave comes and so does his shield.
 #
-# Open: what takes his shield down. It is in his character (a shield of 250 that is back after 8 s, and
-# his stagger when it breaks), and no row of this fight is an effect on him. So nothing here switches it;
-# if his shield stays up in the game while his Taken are dead, this is the place. Not written:
-# shadow_thrall_squad (it has no place of its own: somebody has to let it out). Our name for the class.
+# Content: his shield takes damage of kind 4 only, and is back 8 s after the last hit. A sequence of his deals
+# just that, 500 of it (shield_stunned.sequence, by the name stunned_shield), and nothing in his own behaviour
+# starts it. Inferred: that kinds 0 to 3 are what weapons deal (kinetic, Arc, Solar, Void), and that a script
+# orders the sequence. Rows: who is in which wave and where they come out. Ours: how many, and the pause. Not
+# written: shadow_thrall_squad (it has no place of its own: somebody has to let it out). Our name for the class.
 
 squad boss_squad
 squad_member boss_squad__centurion
@@ -38,6 +39,9 @@ def out_of_a_blight(sq, enemies):
     sq.activate_temperament("temper_blight_spawn")
     sq.place(enemies)
 
+command_script cs_shield_breaks():
+    scripted_sequence("stunned_shield")
+
 script sc_waves():
     wave = 0
     while true:
@@ -62,6 +66,7 @@ script sc_waves():
             wave_three_fodder_squad.deactivate_temperament("temper_blight_spawn")
             wave_three_wizard_squad.deactivate_temperament("temper_blight_spawn")
             sleep_until(wave_three_fodder_squad.held_down(1) and wave_three_wizard_squad.held_down(1), 1)
+        boss_squad__centurion.execute(cs_shield_breaks())
         sleep(pause)
 
 def is_beaten():
