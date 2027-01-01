@@ -81,6 +81,7 @@ script sc_recorded():
     arena_spawn_override_toggle.deactivate()
     pit_high_spawn_override_toggle.deactivate()
     pit_low_spawn_override_toggle.deactivate()
+    ring_of_blood_aod_floor.is_cold()
     open_recorded()
 
 # The champions of the first tier by their number, the line that says who was summoned, and the pairs.

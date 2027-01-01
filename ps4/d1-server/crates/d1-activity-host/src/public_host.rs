@@ -708,6 +708,8 @@ pub struct PublicRows {
     ahead: i64,
     /// This connection's player takes part in the area's public event ([`PublicHost::follow_event`]).
     takes_part: bool,
+    /// In an arena's fight: who takes part, one bit for each peer slot. 0 where that isn't told apart, and the row says everybody.
+    fighters: u32,
     /// Keys the mission bridge has routed here: the mission's rows win over the ambient run's.
     mission_keys: BTreeSet<RowKey>,
     /// `D1_AH_PUBLIC_GROW` is on: park unlisted routed rows (off: they are dropped, as before).
@@ -948,8 +950,12 @@ impl PublicRows {
         if self.ambient_registered && self.routed.contains(&key) && !self.mission_keys.contains(&key) {
             if let Some((_, image)) = c.a_value.as_mut() {
                 crate::row_encoders::shift_clock(key.kind, image, self.ahead);
-                if key.kind == crate::row_encoders::KIND_PLAYER_OBJECTIVE && !self.takes_part {
-                    crate::row_encoders::takes_no_part(image);
+                if key.kind == crate::row_encoders::KIND_PLAYER_OBJECTIVE {
+                    match self.fighters {
+                        _ if !self.takes_part => crate::row_encoders::takes_no_part(image),
+                        0 => {}
+                        players => crate::row_encoders::takes_part_with(image, players),
+                    }
                 }
             }
         }
@@ -1759,14 +1765,33 @@ impl PublicHost {
         if b.event_enemy_is_hurt() {
             self.takes_part(&self.identity, &mut b);
         }
-        let engaged = self.ambient_runs.lock().is_ok_and(|r| r.engaged.get(&self.host_id).is_some_and(|e| e.contains(&self.identity)));
+        let all = self.ambient_runs.lock().ok().and_then(|r| r.engaged.get(&self.host_id).cloned()).unwrap_or_default();
+        let engaged = all.contains(&self.identity);
         let takes_part = engaged || (self.routed.takes_part && b.event_is_over());
+        let arena = b.is_arena();
         drop(b);
-        if std::mem::replace(&mut self.routed.takes_part, takes_part) != takes_part {
+        let fighters = match (arena, engaged) {
+            (true, true) => self.slots_of(&all),
+            // The result stays on the screen with the number it had.
+            (true, false) if takes_part => self.routed.fighters,
+            _ => 0,
+        };
+        let before = (self.routed.takes_part, self.routed.fighters);
+        (self.routed.takes_part, self.routed.fighters) = (takes_part, fighters);
+        if before != (takes_part, fighters) {
             let shown = |k: &&RowKey| k.kind == crate::row_encoders::KIND_PLAYER_OBJECTIVE && !self.routed.mission_keys.contains(k);
             let rows: Vec<_> = self.routed.routed.iter().filter(shown).filter(|k| self.routed.values.contains_key(k)).copied().collect();
             self.routed.dirty.extend(rows);
         }
+    }
+
+    /// The peer slots of `members`, one bit each; this connection's own is always among them.
+    fn slots_of(&self, members: &[crate::rewards::CharacterRef]) -> u32 {
+        let keys: Vec<_> = members.iter().filter_map(|m| crate::row_encoders::player_key_of_identity(&m.identity)).collect();
+        let Ok(records) = self.records.lock() else { return 0 };
+        let named = |slot: &usize| records.image(self.host_id, *slot).is_some_and(|i| keys.iter().any(|k| i.get(0x40..0x48) == Some(&k[..])));
+        let own = self.peer_slot.unwrap_or(0);
+        (0..PUBLIC_PLAYER_RECORDS).filter(|slot| *slot == own || named(slot)).fold(0, |mask, slot| mask | 1 << slot)
     }
 
     /// Whether the area's public event is on (its fight, not its announcement).
@@ -3065,11 +3090,18 @@ mod tests {
         assert_eq!(run.lock().unwrap().area_rows(), [(who.clone(), crate::row_encoders::KIND_PLAYER_BUNDLE, 1)]);
 
         // The fight: he takes part from the start, another by what he does, the third not at all. The scripts hear how many.
+        // And the objective itself has one bit for each of them: the HUD counts these for "Guardians Engaged".
+        let players = |p: &mut PublicHost| {
+            let row = p.take_routed_delta().into_iter().rfind(|c| c.name_i8 == 32)?;
+            Some(u32::from_le_bytes(row.a_value?.1[0x2C0..0x2C4].try_into().unwrap()))
+        };
         objective(json!({"state": 2}), 11);
         a.tick(at(11));
+        assert_eq!([players(&mut a), players(&mut b), players(&mut c)], [Some(0), Some(0b10), Some(0)], "he alone");
         a.event_report(Some((t::AMBIENT_BUNDLE, 29, 5)), None, false);
         a.tick(at(12));
         a.tick(at(13));
+        assert_eq!([players(&mut a), players(&mut b), players(&mut c)], [Some(0b11), Some(0b11), None], "both, and both are told");
         let told: Vec<_> = sidecar.lock().unwrap().sent.iter().filter_map(|m| if let HostMsg::EventIncident { count, .. } = m { Some(*count) } else { None }).collect();
         assert_eq!(told, [1, 2], "once each");
         says(json!({"type": "reward", "prize": "court:1", "player": who}), 20);

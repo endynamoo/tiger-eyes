@@ -750,6 +750,14 @@ pub fn takes_no_part(image: &mut [u8]) {
     }
 }
 
+/// An objective as it goes to somebody who takes part in it, with the bit of each player who does (bit n: peer slot n). The HUD counts
+/// the bits for a title with a number in it: "Guardians Engaged" before the Court of Oryx said 32 with every bit set.
+pub fn takes_part_with(image: &mut [u8], players: u32) {
+    if image.len() >= OBJECTIVE_PLAYERS + 4 {
+        put_u32(image, OBJECTIVE_PLAYERS, players);
+    }
+}
+
 /// Write an object's countdown (#1343, [`TAG_COUNTDOWN_COMMAND`]) into its image as its only command:
 /// (0, max, 0, max, start, 1.0) running, (0, max, elapsed, left, stop, 0.0) once `stopped` after
 /// `elapsed` seconds.

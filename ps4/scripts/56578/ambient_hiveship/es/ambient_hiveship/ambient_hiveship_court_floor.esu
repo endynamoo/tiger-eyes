@@ -83,6 +83,13 @@ def burns():
         burns_again(i)
     is_safe(bottom)
 
+# Nobody fights: a switch nobody has ordered is on, and whoever walked in burned to death. Recorded: all twelve go off.
+def is_cold():
+    for fire in between():
+        fire.deactivate()
+    for fire in fires():
+        fire.deactivate()
+
 def is_safe(i):
     fires()[i].deactivate()
     aod_floor_device[i].set_device_position(0)
@@ -94,10 +101,8 @@ def burns_again(i):
     fires()[i].activate()
 
 def goes_out():
-    for fire in between():
-        fire.deactivate()
+    is_cold()
     for i in range(0, 5):
-        fires()[i].deactivate()
         safe_areas()[i].deactivate()
         aod_floor_device[i].set_device_position(0)
     aod_floor_base_device.set_device_position(0)

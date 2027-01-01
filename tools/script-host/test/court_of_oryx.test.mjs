@@ -43,7 +43,7 @@ async function court({ seed = 1, fierce = false } = {}) {
     activity: WORLD, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts, seed,
   });
   assert.deepEqual(session.loaded().compile_errors, []);
-  const w = { said: [], objective: undefined, clock: undefined, objectives: new Set(), here: new Map(), positions: new Map(), now: 0 };
+  const w = { said: [], objective: undefined, clock: undefined, objectives: new Set(), here: new Map(), positions: new Map(), switches: new Map(), rows: rows.map((r) => r.name), now: 0 };
   const later = [];
   const lives = new Map();
   const seconds = () => w.now / session.tickHz;
@@ -57,6 +57,7 @@ async function court({ seed = 1, fierce = false } = {}) {
     }
     if (kind === "object") w.here.set(name, state.present);
     if (kind === "device") w.positions.set(name, state.position);
+    if (kind === "triggerGroup") w.switches.set(name, state.state);
     if (fierce) return;
     if (kind === "squad" && state.bodies > 0 && state.placedAt === w.now) {
       at(1, { type: "squad_alive", type_index: item.typeIndex, count: state.bodies });
@@ -95,6 +96,9 @@ async function court({ seed = 1, fierce = false } = {}) {
   w.run(5);
   return w;
 }
+
+// The floor's fires that are on. A switch nobody has ordered is on in the client.
+const fires = (w) => w.rows.filter((n) => /^ring_of_blood_aod_floor\.(fire_floor|center|bottom|stairs|top_volume)\w*_toggle$/.test(n) && w.switches.get(n) !== 0);
 
 const statuesWait = (w) => Object.keys(STATUES).every((s) => w.here.get(`${s}.rune_object`) && w.positions.get(`${s}.statue_device`) === 0);
 
@@ -148,6 +152,28 @@ it("the third tier: one of three, another every week", { skip }, async () => {
     Date.now = now;
   }
   assert.deepEqual([...met].sort(), ["mini_crota", "turret_ogre", "vestige"].map((n) => `ring_of_blood_${n}._player_objective`));
+});
+
+it("the floor burns while the great one it belongs to is there, and only then", { skip }, async () => {
+  const now = Date.now;
+  const most = [];
+  try {
+    for (const week of [0, 1, 2]) {
+      Date.now = () => now() + week * 7 * 24 * 3600 * 1000;
+      const w = await court();
+      assert.deepEqual(fires(w), [], "whoever walks in lives");
+      w.uses("statue_c", "p1");
+      w.summonerIsIn(true);
+      w.run(12);
+      most.push(fires(w).length);
+      w.run(300, () => w.objective > 2);
+      w.run(5);
+      assert.deepEqual(fires(w), [], "and it goes out");
+    }
+  } finally {
+    Date.now = now;
+  }
+  assert.deepEqual(most.sort((a, b) => a - b), [0, 0, 11], "all twelve but the one under the platform");
 });
 
 it("a fight nobody wins in time pays nothing, and the statues take runes again", { skip }, async () => {
