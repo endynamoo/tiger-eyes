@@ -83,6 +83,12 @@ pub const CRUX_DROP_PER_CENT: u32 = 5;
 /// many after the second in a row that gave none, and so on. ⚠ OURS: it comes to one for 5.3 coins, where players counted about five.
 pub const COIN_PER_MILLE: u32 = 50;
 
+/// `husk.kills`: the steps a year 3 Husk gains for a kill of its kind, of 500 (Knights, Wizards) and 1000 (Thrall). ⚠ OURS:
+/// players remember about 40 Knights, 20 Wizards and 500 Thrall; no guide read gives a number.
+pub const HUSK_KNIGHT: u32 = 13;
+pub const HUSK_WIZARD: u32 = 25;
+pub const HUSK_THRALL: u32 = 2;
+
 /// `relic.drop`: of 1000 kills, those that leave a relic of the Sleeper Simulant. ⚠ OURS: "pretty common" in a guide.
 pub const RELIC_PER_MILLE: u32 = 10;
 
@@ -108,6 +114,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("item.stat_roll", "uniform between the manifest minimum and maximum"),
     ("husk.drop", "HUSK_DROP_PER_CENT = 10"),
     ("coins.exotic", "COIN_PER_MILLE = 50, times the coins used since the last Exotic"),
+    ("husk.kills", "HUSK_KNIGHT = 13, HUSK_WIZARD = 25, HUSK_THRALL = 2"),
     ("relic.drop", "RELIC_PER_MILLE = 10"),
     ("crux.drop", "CRUX_DROP_PER_CENT = 5"),
     ("records.book_points", "BOOK_POINTS_PER_RECORD = 1000"),
